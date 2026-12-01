@@ -190,7 +190,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessi
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.11.3" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.12.0" });
 const reply = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }], structuredContent: value as Record<string, unknown> });
 const guarded = <T>(operation: () => Promise<T>) => operation().then(reply).catch((error: Error) => ({ isError: true, content: [{ type: "text" as const, text: error.message }] }));
 const guardedFinalization = <T>(operation: () => Promise<T>, args: { finalization_id?: string; session_id: string; worktree: string }) => operation().then(reply).catch((error: Error) => {
@@ -332,7 +332,7 @@ server.registerTool("captain_bookkeeping_status", {
   inputSchema: { finalization_id: z.string().regex(/^[A-Za-z0-9_-]+$/), session_id: z.string().min(1).max(256), worktree: z.string().optional() }
 }, async args => guarded(() => finalizations.status(args)));
 const mergePrepConfig = {
-  description: "Merge Prep: pin and pull the local target into the existing source worktree, retain conflicts for resolution, run captured merge-policy checks after an authorized source commit, and stop at signed readiness with the target unchanged. Reuse merge_id to continue; readiness is separate from implementation Captain green.",
+  description: "Merge Prep: temporarily stash ordinary untracked files, pin and pull the local target into the existing source worktree, retain conflicts for resolution, run captured merge-policy checks, and stop at signed readiness before integration. Reuse merge_id to continue.",
   inputSchema: {
     session_id: z.string().min(1).max(256), source_worktree: z.string().min(1), target_worktree: z.string().min(1), target_branch: z.string().min(1), merge_id: z.string().optional(), finalization: mergeFinalizationSchema,
     commit: z.object({ paths: z.array(z.string().min(1)).min(1), subject: z.string().min(1), task_outcome: z.enum(["Implements", "Completes", "Needs-QA"]).optional(), task_id: taskIdSchema.optional() }).optional()

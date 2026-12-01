@@ -20,7 +20,7 @@ gates and frozen/legacy acceptance criteria stay unchanged.
 
 Merge Begin (`merge begin` or `merge-begin`) is an alias for this workflow.
 `captain_merge_begin` and `captain_merge_prep` accept the same arguments and share
-the same operation and `merge_id`. Either tool stops at readiness with the target unchanged.
+the same operation and `merge_id`. Either tool stops at readiness before integrating into the target branch.
 
 Resolve the task's existing source worktree and the exact local target branch/worktree.
 For a new operation, use the user's explicitly selected target and the task's recorded identity.
@@ -54,6 +54,11 @@ Without opt-in, finish necessary owned records with the ordinary authorized comm
 workflow before clean checks. Do not request the same task's approval again.
 
 Call `captain_merge_prep` with the source, target, target branch, and current client session ID.
+At the start of Prep, Captain temporarily stashes ordinary untracked files in each worktree
+and records their paths and Git stash OIDs in `temporary_stashes`. Use the same merge ID so Back
+can restore the files to their original worktrees. Resolve tracked or staged edits, source
+files from an unfinished task, worktree control files, and `changes.md` through their normal
+workflows before Prep. Prep still checks for changes made during verification.
 Retain its `merge_id` and use that same operation for subsequent Prep calls. Captain pins the
 target revision, prepares the audited source merge, and reports conflicts or a pending commit.
 Resolve conflicts and authorized verification errors in the source. Supply commit metadata
@@ -80,8 +85,7 @@ When Prep returns `ready`, continue through [Merge Back](../merge-back/SKILL.md)
 if matching integration authorization already applies. A Prep-only or Begin-only request stops
 at readiness; preparation alone does not grant Back authority. Honor an explicit human stop.
 Report the signed merge ID, source/target revisions, gate outcomes, and remaining blockers.
-The Prep tool leaves the target unchanged. Merge readiness is separate from implementation proof,
-human acceptance, and release proof.
+Merge readiness is separate from implementation proof, human acceptance, and release proof.
 
 For a legacy target reservation with no discoverable owning run/merge, use
 `captain_branch_lease_diagnose` with the exact project root, target checkout,

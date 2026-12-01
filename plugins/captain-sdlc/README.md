@@ -95,11 +95,13 @@ tools. Either spelling can continue an operation started with the other spelling
 
 - `captain_merge_prep` pins the local target, pulls it into the source through an audited
   no-commit merge, retains conflicts for source-side resolution, and runs the existing
-  strictness checks after the result is committed. It stops at signed `ready` with the
-  target unchanged. Continue the same `merge_id`; do not replace the task worktree.
+  strictness checks after the result is committed. Prep temporarily stashes ordinary
+  untracked files and stops at signed `ready`. Continue with the same `merge_id`.
 - `captain_merge_back` consumes that readiness, checks the exact prepared pair and current
-  inputs, then fast-forwards the target without repeating Prep checks. Run it only with
-  matching user integration authorization. `captain_merge_status` exposes the current record.
+  inputs, then fast-forwards the target without repeating Prep checks. Back restores each
+  temporary stash to its original checkout and reports any paths needing manual recovery.
+  Run Back with matching user integration authorization. `captain_merge_status` exposes the
+  current record, including the temporary stash OIDs.
 - `captain_recover_merge_lease` releases stale merge-operation and its associated
   integration-worktree/branch leases after checking the merge ID, signed revision,
   source/target identity, session, pinned bindings, and exact operation lease token. New

@@ -52,6 +52,11 @@ workflow before clean checks. Do not request the same task's approval again.
 Call `captain_merge_back` for that operation and the current client session ID. Captain checks
 the prepared identities, revisions, policy and dependency inputs before fast-forwarding the
 target. Back retains the test/build evidence from Prep and does not repeat those checks.
+After integration, Back restores temporary Prep stashes to their original worktrees before
+cleanup. Check `temporary_stashes` in the result. If an incoming tracked path or a local edit
+blocks restoration, Captain retains the stash and reports the affected worktree and stash
+OID. Resolve the obstruction and retry the same Back, or use that OID to recover the file
+under a different name. Git keeps the stash available after restoration.
 
 If a stale operation lease blocks Back, read `captain_merge_status.operation_lease`, including
 owner information and `recovery.args`. Verify the previous owner is stopped and call

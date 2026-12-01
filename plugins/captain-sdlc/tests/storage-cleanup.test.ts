@@ -71,6 +71,23 @@ test("Merge Back removes only its newly managed completed source and preserves r
   assert.equal((await f.store.status({ merge_id: prep.merge_id, session_id: f.args.session_id })).receipt_valid, true);
 });
 
+test("cleanup retains a restored stray that became ignored in a generated directory", async t => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.source, "Logs"));
+  const file = path.join(f.source, "Logs", "local-draft.txt");
+  await writeFile(file, "local notes\n");
+  const prep = await f.store.prep(f.args);
+  assert.equal(prep.state, "ready");
+  assert.equal(prep.temporary_stashes?.[0].state, "parked");
+  await writeFile(path.join(f.target, ".git", "info", "exclude"), "/Logs/\n");
+
+  const back = await f.store.back({ merge_id: prep.merge_id, session_id: f.args.session_id });
+  assert.equal(back.state, "merged");
+  assert.equal(back.temporary_stashes?.[0].state, "restored");
+  assert.equal(await readFile(file, "utf8"), "local notes\n");
+  assert.match(back.cleanup?.retained_worktrees[0].reason ?? "", /restored local files/);
+});
+
 test("legacy unregistered worktrees are excluded from automatic cleanup", async t => {
   const f = await fixture(t, false), prep = await f.store.prep(f.args);
   const back: any = await f.store.back({ merge_id: prep.merge_id, session_id: f.args.session_id });

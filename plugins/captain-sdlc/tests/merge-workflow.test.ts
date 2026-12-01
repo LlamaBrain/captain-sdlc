@@ -29,6 +29,61 @@ test("Prep stops ready; Back alone integrates without repeating gates", async ()
   const prep = await store.prep(f.args); assert.equal(prep.state, "ready"); assert.deepEqual(gates, ["trusted build"]); assert.equal(await git(f.target, "rev-parse", "HEAD"), before);
   const back = await store.back({ merge_id: prep.merge_id, session_id: f.args.session_id }); assert.equal(back.state, "merged"); assert.equal(await git(f.target, "rev-parse", "HEAD"), await git(f.source, "rev-parse", "HEAD")); assert.equal(gates.length, 1); assert.equal((await store.back({ merge_id: prep.merge_id, session_id: f.args.session_id })).state, "merged"); assert.equal(gates.length, 1);
 });
+test("Prep parks untracked files in both worktrees and Back restores them to their original checkout", async () => {
+  const f = await fixture();
+  await commit(f.source, "task.txt", "task\n");
+  const targetHead = await git(f.target, "rev-parse", "HEAD");
+  const stray = " local draft [1].txt";
+  const sourceDraft = Buffer.from("source draft\r\n");
+  await writeFile(path.join(f.source, stray), sourceDraft);
+  await writeFile(path.join(f.target, stray), "target draft\n");
+  let gates = 0;
+  const store = new MergeWorkflowStore(f.data, async () => {
+    gates++;
+    assert.equal(await git(f.source, "status", "--porcelain"), "");
+    assert.equal(await git(f.target, "status", "--porcelain"), "");
+    return ok;
+  });
+
+  const prep = await store.prep(f.args);
+  assert.equal(prep.state, "ready");
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), targetHead);
+  await writeFile(path.join(f.target, "other.txt"), "separate stash\n");
+  await git(f.target, "stash", "push", "--include-untracked", "--message", "user stash");
+  const unrelated = await git(f.target, "rev-parse", "refs/stash");
+
+  const args = { merge_id: prep.merge_id, session_id: f.args.session_id };
+  const back = await store.back(args);
+  assert.equal(back.state, "merged");
+  assert.equal(back.receipt_valid, true);
+  assert.deepEqual(await readFile(path.join(f.source, stray)), sourceDraft);
+  assert.equal(await readFile(path.join(f.target, stray), "utf8"), "target draft\n");
+  assert.equal(await git(f.target, "rev-parse", "refs/stash"), unrelated);
+  await assert.rejects(readFile(path.join(f.target, "other.txt")), { code: "ENOENT" });
+  assert.equal((await store.back(args)).revision, back.revision);
+  assert.equal(gates, 1);
+});
+
+test("Back integrates when a parked path becomes tracked and retains the original in its stash", async () => {
+  const f = await fixture();
+  const file = "incoming.txt";
+  await writeFile(path.join(f.target, file), "local draft\n");
+  await commit(f.source, file, "committed file\n");
+  const store = new MergeWorkflowStore(f.data, async () => ok);
+  const prep = await store.prep(f.args);
+  assert.equal(prep.state, "ready");
+
+  const args = { merge_id: prep.merge_id, session_id: f.args.session_id };
+  const back = await store.back(args);
+  assert.equal(back.state, "merged");
+  assert.equal(back.receipt_valid, true);
+  assert.equal(await readFile(path.join(f.target, file), "utf8"), "committed file\n");
+  const retained = back.temporary_stashes?.find(stash => stash.side === "target");
+  assert.equal(retained?.state, "restore_blocked");
+  assert.match(retained?.failure ?? "", /incoming\.txt/);
+  assert.equal(await git(f.target, "show", retained?.stash_oid + "^3:" + file), "local draft");
+  assert.equal((await store.status(args)).receipt_valid, true);
+});
 test("Prep remains ready when Unity regenerates ignored Addressables build outputs", async () => {
   const f = await fixture();
   const policyPath = path.join(f.source, ".captain-sdlc", "codex-policy.json");
@@ -431,6 +486,28 @@ test("Back can park declared target bookkeeping dirt with an exact retained stas
   const receipt = back.finalizations[0];
   assert.match(receipt.stash_oid, /^[0-9a-f]{40}$/);
   assert.equal(await git(f.target, "show", `${receipt.stash_oid}:.captain-sdlc/notebook/notes.json`), '{"humanRecord":true}');
+});
+
+test("Initial Prep imports a finalized target record with source stray files parked", async () => {
+  const f = await bookkeepingFixture();
+  const file = ".captain-sdlc/notebook/notes.json";
+  await commit(f.source, "task.txt", "implemented task\n");
+  await writeFile(path.join(f.source, "local.txt"), "source draft\n");
+  await writeFile(path.join(f.target, file), '{"targetRecord":true}\n');
+  const store = new MergeWorkflowStore(f.data, async () => ok);
+  const pending = await store.prep({ ...f.args, finalization: { target: {
+    paths: [file], subject: "docs(captain): retain target record", task_id: "records", disposition: "commit",
+  } } });
+  assert.equal(pending.state, "needs_commit");
+  assert.equal(pending.target_binding.head, await git(f.target, "rev-parse", "HEAD"));
+  assert.equal(pending.temporary_stashes?.[0].state, "parked");
+  const ready = await store.prep({ ...f.args, merge_id: pending.merge_id, commit: {
+    paths: [file], subject: "docs(captain): reconcile target record",
+  } });
+  assert.equal(ready.state, "ready");
+  const back = await store.back({ merge_id: ready.merge_id, session_id: f.args.session_id });
+  assert.equal(back.state, "merged");
+  assert.equal(await readFile(path.join(f.source, "local.txt"), "utf8"), "source draft\n");
 });
 
 test("Prep and Back each park newly changed target records with separate retained stashes", async () => {

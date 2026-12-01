@@ -2,6 +2,7 @@ import { type FinalizationArgs, type FinalizationReceipt } from "./bookkeeping-f
 import { type GateRunner, type ProjectPolicy, type Run } from "./lifecycle.js";
 import { assertWorktreeBinding, sourceState, type PreparedCommitCore, type PreparedMerge } from "./workspace.js";
 import { type WorktreeCleanupResult } from "./worktree-cleanup.js";
+import { type TemporaryMergeStash } from "./merge-strays.js";
 export type MergeCommitInput = {
     paths: string[];
     subject: string;
@@ -74,6 +75,7 @@ export type MergeRecord = {
     conflicts: string[];
     gates: GateEvidence[];
     finalizations?: FinalizationReceipt[];
+    temporary_stashes?: TemporaryMergeStash[];
     finalization_requests?: Partial<Record<"source" | "target", {
         selection: MergeFinalizationSelection;
         expected_head: string;
@@ -179,6 +181,9 @@ export declare class MergeWorkflowStore {
     private assertInputs;
     private assertReady;
     private deliveryInputs;
+    private parkInitialStrays;
+    private restoreParkedStrays;
+    private updateTemporaryStash;
     /** Rules captured by Prep can excuse records, never new product or dependency inputs. */
     private associateBookkeepingInputs;
     private advanceBookkeepingTarget;

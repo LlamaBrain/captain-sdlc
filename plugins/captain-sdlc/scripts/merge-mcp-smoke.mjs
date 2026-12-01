@@ -66,10 +66,16 @@ try {
   await call("captain_merge_finish", { merge_id: "never-prepared", session_id }, true);
   await call("captain_merge_back", { merge_id: "never-prepared", session_id }, true);
   const args = { source_worktree: source, target_worktree: target, target_branch: "main", session_id };
+  const stray = "local draft [1].txt";
+  await writeFile(path.join(source, stray), "source draft\n");
+  await writeFile(path.join(target, stray), "target draft\n");
   const ready = await call("captain_merge_prep", args);
   assert.equal(ready.state, "ready");
   assert.equal(ready.receipt_valid, true);
   assert.equal(ready.captain_green, false);
+  assert.deepEqual(ready.temporary_stashes.map(stash => [stash.side, stash.state]), [["source", "parked"], ["target", "parked"]]);
+  await assert.rejects(readFile(path.join(source, stray)), { code: "ENOENT" });
+  await assert.rejects(readFile(path.join(target, stray)), { code: "ENOENT" });
   assert.equal(await git(target, "rev-parse", "HEAD"), originalTarget);
   const status = await call("captain_merge_status", { merge_id: ready.merge_id, session_id });
   assert.equal(status.receipt_valid, true);
@@ -101,6 +107,9 @@ try {
   await call("captain_merge_finish", { merge_id: ready.merge_id, session_id: "another-session" }, true);
   const merged = await call("captain_merge_finish", { merge_id: ready.merge_id, session_id });
   assert.equal(merged.state, "merged");
+  assert.deepEqual(merged.temporary_stashes.map(stash => [stash.side, stash.state]), [["source", "restored"], ["target", "restored"]]);
+  assert.equal(await readFile(path.join(source, stray), "utf8"), "source draft\n");
+  assert.equal(await readFile(path.join(target, stray), "utf8"), "target draft\n");
   assert.equal(await git(target, "rev-parse", "HEAD"), await git(source, "rev-parse", "HEAD"));
   assert.equal((await call("captain_merge_back", { merge_id: ready.merge_id, session_id })).state, "merged");
   assert.equal((await call("captain_merge_finish", { merge_id: ready.merge_id, session_id })).state, "merged");
