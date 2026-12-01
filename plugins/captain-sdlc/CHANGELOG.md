@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Retain the signed merge changelog for temporary stray-file preservation (v0.12.1).
+
 ### Fixed
 
 - Verify a deterministic absent PID in the synthetic Windows stopped-owner recovery fixture while preserving live and foreign-owner rejection checks (v0.11.3).
