@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, unlink, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { once } from "node:events";
 import path from "node:path";
 import { promisify } from "node:util";
-import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLease, releaseAuthorizedLease } from "../src/authority.js";
+import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLease, readAuthorizedLeaseState, releaseAuthorizedLease } from "../src/authority.js";
 import { LifecycleStore } from "../src/lifecycle.js";
 import { assertWorktreeBinding, commitAtomic, commitEvidence, sourceState, loadPolicy } from "../src/workspace.js";
 import { MergeWorkflowStore } from "../src/merge-workflow.js";
@@ -180,6 +180,110 @@ async function abandonedMerge(owner: Record<string, unknown> = {}) {
   await acquireAuthorizedLease(f.data, leaseId, { intentId: ready.merge_id, sessionId: f.args.session_id, operation: "integration", leaseToken, ...owner });
   return { ...f, store, ready, leaseId, leaseToken, gates, statusArgs: { merge_id: ready.merge_id, session_id: f.args.session_id } };
 }
+
+test("Merge Back replaces abandoned merge leases at 48 hours and retains the original gate proof", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await abandonedMerge({ ownerPid: process.pid, ownerHost: hostname() });
+  const { branch, commonGitDir, head } = f.ready.target_binding;
+  const targetLease = createHash("sha256").update(`${path.resolve(commonGitDir)}\0refs/heads/${branch}`.toLowerCase()).digest("hex");
+  await acquireAuthorizedLease(f.data, targetLease, { intentId: f.ready.merge_id, leaseToken: "abandoned-target",
+    sessionId: f.args.session_id, operation: "integration-branch", commonGitDir, targetBranch: branch, targetOid: head });
+  t.mock.timers.tick(48 * 60 * 60 * 1000 - 1);
+  assert.equal((await f.store.status(f.statusArgs)).operation_lease?.state, "held");
+  await assert.rejects(() => f.store.back(f.statusArgs), /already leased/);
+  t.mock.timers.tick(1);
+  assert.equal((await f.store.back(f.statusArgs)).state, "merged");
+  assert.equal((await readAuthorizedLeaseState(f.data, f.leaseId))?.state, "released");
+  assert.equal((await readAuthorizedLeaseState(f.data, targetLease))?.state, "released");
+  assert.deepEqual(f.gates, ["trusted build"]);
+});
+
+test("a legacy merge lease releases at expiry when a new implementation reserves the branch", async () => {
+  const f = await abandonedMerge();
+  const { commonGitDir, head } = f.ready.target_binding;
+  // Use a separate branch key in the raw format written by older runtimes.
+  const legacyBranch = "legacy-target";
+  const legacyId = createHash("sha256").update(`${path.resolve(commonGitDir)}\0refs/heads/${legacyBranch}`.toLowerCase()).digest("hex");
+  await putAuthorizedOnceExact(f.data, "leases", legacyId, { intentId: f.ready.merge_id, leaseToken: "legacy-target-generation",
+    sessionId: f.args.session_id, operation: "integration-branch", commonGitDir, targetBranch: legacyBranch, targetOid: head });
+  const past = new Date(Date.now() - 49 * 60 * 60 * 1000);
+  await utimes(path.join(f.data, "leases", `${legacyId}.json`), past, past);
+  const lifecycle = new LifecycleStore(f.data, async () => ok);
+  const lease = await lifecycle.acquireTargetLease("new-task", commonGitDir, legacyBranch, head);
+  assert.equal((await readAuthorizedLease(f.data, lease.leaseId)).intentId, "new-task");
+});
+
+test("a finished Merge Back closes leftover operation and target leases before the 48-hour cutoff", async () => {
+  const f = await fixture();
+  await commit(f.source, "task.txt", "task\n");
+  const store = new MergeWorkflowStore(f.data, async () => ok);
+  const ready = await store.prep(f.args);
+  const args = { merge_id: ready.merge_id, session_id: f.args.session_id };
+  assert.equal((await store.back(args)).state, "merged");
+
+  const operation = createHash("sha256").update(`merge-operation\0${ready.merge_id}`).digest("hex");
+  const { branch, commonGitDir, head } = ready.target_binding;
+  const target = createHash("sha256").update(`${path.resolve(commonGitDir)}\0refs/heads/${branch}`.toLowerCase()).digest("hex");
+  // Simulate an interruption after the final merge receipt but before release publication.
+  for (const id of [operation, target]) {
+    const release = `${id}-3.json`;
+    for (const bucket of ["lease-watermarks", "lease-revisions"]) await unlink(path.join(f.data, bucket, release));
+  }
+  assert.equal((await store.status(args)).operation_lease?.state, "released");
+  const lifecycle = new LifecycleStore(f.data, async () => ok);
+  await lifecycle.acquireTargetLease("next-task", commonGitDir, branch, head);
+  assert.equal((await readAuthorizedLease(f.data, target)).intentId, "next-task");
+  assert.equal((await store.back(args)).state, "merged");
+  for (const bucket of ["lease-watermarks", "lease-revisions"]) await unlink(path.join(f.data, bucket, `${operation}-5.json`));
+  assert.equal((await store.status(args)).operation_lease?.state, "released");
+});
+
+test("a fresh Merge Prep takes over an expired target lease without a merge ID or recovery command", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await abandonedMerge();
+  const { branch, commonGitDir, head } = f.ready.target_binding;
+  const id = createHash("sha256").update(`${path.resolve(commonGitDir)}\0refs/heads/${branch}`.toLowerCase()).digest("hex");
+  await acquireAuthorizedLease(f.data, id, { intentId: f.ready.merge_id, leaseToken: "expired-prep-target",
+    sessionId: f.args.session_id, operation: "integration-branch", commonGitDir, targetBranch: branch, targetOid: head });
+  const newPrepArgs = { ...f.args, session_id: "next-session" };
+  await assert.rejects(() => f.store.prep(newPrepArgs), /target branch is already leased/);
+  t.mock.timers.tick(48 * 60 * 60 * 1000);
+  const prep = await f.store.prep(newPrepArgs);
+  assert.equal(prep.state, "ready");
+  assert.notEqual(prep.merge_id, f.ready.merge_id);
+  assert.equal((await f.store.status(f.statusArgs)).operation_lease?.state, "released");
+  assert.equal((await readAuthorizedLeaseState(f.data, id))?.state, "released");
+});
+
+test("an expired in-process Prep cannot publish gate results after a replacement", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await fixture();
+  await commit(f.source, "task.txt", "task\n");
+  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let calls = 0;
+  const store = new MergeWorkflowStore(f.data, async () => {
+    if (++calls === 1) { entered.resolve(); await finish.promise; }
+    return ok;
+  });
+  const first = store.prep(f.args);
+  const evicted = assert.rejects(first, /lease is not held|lease ownership changed/);
+  try {
+    await Promise.race([entered.promise, first]);
+    const file = (await readdir(path.join(f.data, "merge-revisions"))).find(name => name.endsWith("-0.json"))!;
+    const mergeId = file.slice(0, -"-0.json".length);
+    t.mock.timers.tick(48 * 60 * 60 * 1000);
+    const ready = await store.prep({ ...f.args, merge_id: mergeId });
+    assert.equal(ready.state, "ready");
+    finish.resolve();
+    await evicted;
+    const status = await store.status({ merge_id: mergeId, session_id: f.args.session_id });
+    assert.equal(status.state, "ready");
+    assert.equal(status.revision, ready.revision);
+  } finally {
+    finish.resolve();
+    await evicted;
+  }
+});
 
 async function stoppedOwnerPid(t: TestContext) {
   if (process.platform !== "win32") {

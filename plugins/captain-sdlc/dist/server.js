@@ -7187,7 +7187,7 @@ var require_dist = __commonJS({
 
 // src/authority.ts
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { link, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path2 from "node:path";
 function decodeKey(value) {
   const normalized2 = value.trim(), decoded = Buffer.from(normalized2, "base64");
@@ -7262,12 +7262,12 @@ async function leaseState(root, id) {
   const leaseId = safe(id), dir = path2.join(root, "lease-revisions"), expression = new RegExp(`^${leaseId}-([0-9]+)\\.json$`);
   let names = [], watermarkNames = [];
   try {
-    names = await readdir(dir);
+    watermarkNames = await readdir(path2.join(root, "lease-watermarks"));
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
   }
   try {
-    watermarkNames = await readdir(path2.join(root, "lease-watermarks"));
+    names = await readdir(dir);
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
   }
@@ -7276,6 +7276,7 @@ async function leaseState(root, id) {
     if (watermarks.length) throw new Error("authorized lease revision tail regressed behind its signed watermark");
     try {
       const legacy = await readAuthorized(root, "leases", leaseId), initial = { schemaVersion: 1, leaseId, revision: 0, state: "held", payload: legacy };
+      if (isMergeLease(legacy)) initial.acquiredAt = (await stat(path2.join(root, "leases", `${leaseId}.json`))).mtimeMs;
       await putAuthorizedOnceExact(root, "lease-revisions", `${leaseId}-0`, initial);
       return leaseState(root, leaseId);
     } catch (error2) {
@@ -7301,13 +7302,84 @@ async function writeLeaseWatermark(root, revision) {
 }
 async function appendLeaseRevision(root, id, previous, state, payload) {
   const revision = (previous?.revision ?? -1) + 1, value = { schemaVersion: 1, leaseId: safe(id), revision, ...previous ? { previousSha256: digest(previous) } : {}, state, payload };
+  if (state === "held" && isMergeLease(payload)) value.acquiredAt = Date.now();
   const stored = await putAuthorizedOnceExact(root, "lease-revisions", `${safe(id)}-${revision}`, value);
   await writeLeaseWatermark(root, stored);
   return stored;
 }
+async function mergeLeaseRetired(root, id, current) {
+  const { payload, revision } = current;
+  if (current.state !== "held" || !isMergeLease(payload)) return false;
+  const heldFile = path2.join(
+    root,
+    revision === null ? "leases" : "lease-revisions",
+    revision === null ? `${safe(id)}.json` : `${safe(id)}-${revision}.json`
+  );
+  let acquiredAt = current.acquiredAt;
+  if (acquiredAt === void 0) {
+    acquiredAt = (await stat(heldFile)).mtimeMs;
+    if (revision === 0) {
+      const legacyId = safe(id);
+      try {
+        const legacy = await readAuthorizedReadOnly(root, "leases", legacyId);
+        if (digest(legacy) === digest(payload)) acquiredAt = (await stat(path2.join(root, "leases", `${legacyId}.json`))).mtimeMs;
+      } catch (error2) {
+        if (error2.code !== "ENOENT") throw error2;
+      }
+    }
+  }
+  if (Date.now() - acquiredAt >= mergeLeaseLifetimeMs) return true;
+  const operationId = createHash("sha256").update(`merge-operation\0${payload.intentId}`).digest("hex");
+  const operationToken = payload.operation === "integration" ? payload.leaseToken : payload.mergeOperationToken;
+  if (payload.operation !== "integration" && typeof operationToken === "string") {
+    const parent = await readAuthorizedLeaseSnapshotReadOnly(root, operationId);
+    if (!parent || parent.state === "released" || parent.payload.operation !== "integration" || parent.payload.sessionId !== payload.sessionId || parent.payload.leaseToken !== operationToken || await mergeLeaseRetired(root, operationId, parent)) return true;
+    return false;
+  }
+  if (typeof operationToken === "string" && /^[a-zA-Z0-9_-]+$/.test(operationToken)) {
+    try {
+      const closure = await readAuthorizedReadOnly(root, "merge-lease-closures", operationToken);
+      if (closure.merge_id !== payload.intentId || closure.session_id !== payload.sessionId) throw new Error("signed merge lease closure binding is invalid");
+      return true;
+    } catch (error2) {
+      if (error2.code !== "ENOENT") throw error2;
+    }
+  }
+  const mergeId = safe(payload.intentId), watermarkDir = path2.join(root, "merge-watermarks");
+  let names;
+  try {
+    names = await readdir(watermarkDir);
+  } catch (error2) {
+    if (error2.code === "ENOENT" || error2.code === "ENOTDIR") return false;
+    throw error2;
+  }
+  const expression = new RegExp(`^${mergeId}-([0-9]+)\\.json$`);
+  const revisions = names.flatMap((name) => {
+    const match = expression.exec(name);
+    return match ? [Number(match[1])] : [];
+  });
+  if (!revisions.length) return false;
+  const latest = Math.max(...revisions), checkpoint = `${mergeId}-${latest}`;
+  const mark = await readAuthorizedReadOnly(root, "merge-watermarks", checkpoint);
+  const record3 = await readAuthorizedReadOnly(root, "merge-revisions", checkpoint);
+  if (mark.merge_id !== mergeId || record3.merge_id !== mergeId || mark.revision !== latest || record3.revision !== latest || mark.sha256 !== digest(record3)) throw new Error("signed merge watermark binding is invalid");
+  if (record3.session_id !== payload.sessionId || record3.state !== "merged" || !record3.cleanup || record3.temporary_stashes?.some((stash) => stash.state !== "restored")) return false;
+  if (record3.cleanup_lease_token && operationToken) return record3.cleanup_lease_token === operationToken;
+  return (await stat(path2.join(watermarkDir, `${checkpoint}.json`))).mtimeMs > (await stat(heldFile)).mtimeMs;
+}
+async function leasableState(root, id) {
+  const current = await leaseState(root, id);
+  if (!current || !await mergeLeaseRetired(root, id, current)) return current;
+  try {
+    await appendLeaseRevision(root, id, current, "released", current.payload);
+  } catch (error2) {
+    if (!String(error2.message).includes("checkpoint does not match")) throw error2;
+  }
+  return leaseState(root, id);
+}
 async function readAuthorizedLease(root, id) {
   const current = await leaseState(root, id);
-  if (!current || current.state !== "held") {
+  if (!current || current.state !== "held" || await mergeLeaseRetired(root, id, current)) {
     const error2 = new Error("authorized lease is not held");
     error2.code = "ENOENT";
     throw error2;
@@ -7315,12 +7387,12 @@ async function readAuthorizedLease(root, id) {
   return current.payload;
 }
 async function readAuthorizedLeaseState(root, id) {
-  const current = await leaseState(root, id);
+  const current = await leasableState(root, id);
   return current && { state: current.state, payload: current.payload };
 }
 async function ensureAuthorizedLease(root, id, payload) {
   for (let attempt = 0; attempt < 4; attempt++) {
-    const current = await leaseState(root, id);
+    const current = await leasableState(root, id);
     if (current?.state === "held") {
       if (JSON.stringify(current.payload) === JSON.stringify(payload)) return current.payload;
       throw new Error("authorized resource is already leased by another Captain operation");
@@ -7336,7 +7408,7 @@ async function ensureAuthorizedLease(root, id, payload) {
   throw new Error("authorized resource is already leased by another Captain operation");
 }
 async function acquireAuthorizedLease(root, id, payload) {
-  const current = await leaseState(root, id);
+  const current = await leasableState(root, id);
   if (current?.state === "held") throw new Error("authorized resource is already leased by another Captain operation");
   try {
     await appendLeaseRevision(root, id, current, "held", payload);
@@ -7401,7 +7473,7 @@ async function readAuthorizedReadOnly(root, bucket3, id) {
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw new Error("Captain authority tag is invalid");
   return envelope.payload;
 }
-async function readAuthorizedLeaseSnapshotReadOnly(root, id) {
+async function readAuthorizedLeaseSnapshotReadOnly(root, id, options) {
   const leaseId = safe(id);
   decodeKey(await readFile(path2.join(root, "authority.key"), "utf8"));
   const expression = new RegExp(`^${leaseId}-([0-9]+)\\.json$`);
@@ -7414,7 +7486,7 @@ async function readAuthorizedLeaseSnapshotReadOnly(root, id) {
     }
   };
   const numbers = (entries2) => entries2.map((name) => expression.exec(name)).filter((match) => Boolean(match)).map((match) => Number(match[1])).sort((a, b) => a - b);
-  const revisions = numbers(await names("lease-revisions")), watermarks = numbers(await names("lease-watermarks"));
+  const watermarks = numbers(await names("lease-watermarks")), revisions = numbers(await names("lease-revisions"));
   const validPayload = (value) => Boolean(value && typeof value === "object" && typeof value.intentId === "string" && typeof value.leaseToken === "string");
   if (!revisions.length) {
     if (watermarks.length) throw new Error("authorized lease revision tail regressed behind its signed watermark");
@@ -7426,24 +7498,27 @@ async function readAuthorizedLeaseSnapshotReadOnly(root, id) {
       return void 0;
     }
     if (!validPayload(legacy)) throw new Error("authorized legacy lease payload is invalid");
-    return { state: "held", payload: legacy, revision: null, legacy: true };
+    const snapshot2 = { state: "held", payload: legacy, revision: null, legacy: true };
+    return options?.effective && await mergeLeaseRetired(root, id, snapshot2) ? { ...snapshot2, state: "released" } : snapshot2;
   }
-  if (revisions[0] !== 0 || revisions.some((revision, index) => revision !== index)) throw new Error("authorized lease revision chain is not contiguous");
-  if (watermarks.some((revision) => revision > revisions[revisions.length - 1])) throw new Error("authorized lease revision tail regressed behind its signed watermark");
+  if (revisions[0] !== 0 || revisions.some((revision2, index) => revision2 !== index)) throw new Error("authorized lease revision chain is not contiguous");
+  if (watermarks.some((revision2) => revision2 > revisions[revisions.length - 1])) throw new Error("authorized lease revision tail regressed behind its signed watermark");
   let previous;
-  for (const revision of revisions) {
-    const current = await readAuthorizedReadOnly(root, "lease-revisions", `${leaseId}-${revision}`);
-    if (current.schemaVersion !== 1 || current.leaseId !== leaseId || current.revision !== revision || (revision === 0 ? current.previousSha256 !== void 0 : current.previousSha256 !== digest(previous))) throw new Error("authorized lease revision chain is invalid");
+  for (const revision2 of revisions) {
+    const current = await readAuthorizedReadOnly(root, "lease-revisions", `${leaseId}-${revision2}`);
+    if (current.schemaVersion !== 1 || current.leaseId !== leaseId || current.revision !== revision2 || (revision2 === 0 ? current.previousSha256 !== void 0 : current.previousSha256 !== digest(previous))) throw new Error("authorized lease revision chain is invalid");
     if (!validPayload(current.payload) || !["held", "released"].includes(current.state)) throw new Error("authorized lease revision payload is invalid");
-    const existing = await readAuthorizedReadOnly(root, "lease-watermarks", `${leaseId}-${revision}`);
-    const expected = { schemaVersion: 1, leaseId, revision, revisionSha256: digest(current), ...current.previousSha256 ? { previousSha256: current.previousSha256 } : {} };
+    const existing = await readAuthorizedReadOnly(root, "lease-watermarks", `${leaseId}-${revision2}`);
+    const expected = { schemaVersion: 1, leaseId, revision: revision2, revisionSha256: digest(current), ...current.previousSha256 ? { previousSha256: current.previousSha256 } : {} };
     if (JSON.stringify(existing) !== JSON.stringify(expected)) throw new Error("signed lease watermark checkpoint does not match its revision");
     previous = current;
   }
-  return { state: previous.state, payload: previous.payload, revision: previous.revision, legacy: false };
+  const { state, payload, revision, acquiredAt } = previous;
+  const snapshot = { state, payload, revision, legacy: false, ...acquiredAt === void 0 ? {} : { acquiredAt } };
+  return options?.effective && await mergeLeaseRetired(root, id, snapshot) ? { ...snapshot, state: "released" } : snapshot;
 }
 async function readAuthorizedLeaseStateReadOnly(root, id) {
-  const snapshot = await readAuthorizedLeaseSnapshotReadOnly(root, id);
+  const snapshot = await readAuthorizedLeaseSnapshotReadOnly(root, id, { effective: true });
   return snapshot && { state: snapshot.state, payload: snapshot.payload };
 }
 async function releaseAuthorizedLegacyLeaseAtGeneration(root, id, intentId, leaseToken, resourceGeneration, afterMigration, afterRevision) {
@@ -7506,12 +7581,14 @@ async function assertIntentNotRepossessed(root, intentId) {
   if (result && (result.schema_version !== 1 || result.old_intent_id !== intentId || result.recovery_id !== marker.recovery_id || result.state !== "released")) throw new Error("signed repossessed intent result is invalid");
   throw new Error("implementation intent was repossessed and revoked; retain the existing task checkout and use its normal operation");
 }
-var tag, digest, safe;
+var tag, digest, mergeLeaseLifetimeMs, isMergeLease, safe;
 var init_authority = __esm({
   "src/authority.ts"() {
     "use strict";
     tag = (payload, secret) => createHmac("sha256", secret).update(JSON.stringify(payload)).digest("hex");
     digest = (payload) => createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    mergeLeaseLifetimeMs = 48 * 60 * 60 * 1e3;
+    isMergeLease = (payload) => payload.operation === "integration" || payload.operation === "integration-branch" || payload.operation === "integration-worktree";
     safe = (id) => {
       if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("unsafe id");
       return id;
@@ -8110,8 +8187,8 @@ async function processStart(pid) {
   }
   if (process.platform === "linux") {
     try {
-      const [stat3, boot] = await Promise.all([readFile3(`/proc/${pid}/stat`, "utf8"), readFile3("/proc/sys/kernel/random/boot_id", "utf8")]);
-      const fields = stat3.slice(stat3.lastIndexOf(")") + 2).trim().split(/\s+/);
+      const [stat4, boot] = await Promise.all([readFile3(`/proc/${pid}/stat`, "utf8"), readFile3("/proc/sys/kernel/random/boot_id", "utf8")]);
+      const fields = stat4.slice(stat4.lastIndexOf(")") + 2).trim().split(/\s+/);
       if (!/^\d+$/.test(fields[19] ?? "") || !boot.trim()) throw new Error("client process start identity unavailable");
       return `linux:${boot.trim()}:${fields[19]}`;
     } catch (error2) {
@@ -8568,7 +8645,7 @@ var init_user_request = __esm({
 // src/user-request-source.ts
 import { createHash as createHash7 } from "node:crypto";
 import path9 from "node:path";
-import { stat } from "node:fs/promises";
+import { stat as stat2 } from "node:fs/promises";
 function assertSelectors(input) {
   if (![input.projectRoot, input.sessionId, input.turnId].every((value) => typeof value === "string" && value.trim()))
     throw new Error("User request source requires exact repository, session and turn selectors");
@@ -8590,7 +8667,7 @@ async function readUserRequestSource(data, query) {
   if (query.sourceId !== void 0 && query.sourceId !== binding.id)
     throw new Error("User request source id does not match the exact repository, session and turn");
   try {
-    await stat(path9.join(data, bucket2, binding.id + ".json"));
+    await stat2(path9.join(data, bucket2, binding.id + ".json"));
   } catch (error2) {
     if (error2.code === "ENOENT") return void 0;
     throw error2;
@@ -26494,7 +26571,7 @@ var BookkeepingFinalizationStore = class {
     try {
       await this.assertNoOwner(record3.before, record3.finalization_id);
       for (const spec of record3.lease_specs) {
-        const payload = this.leasePayload(record3, spec), existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, spec.id);
+        const payload = this.leasePayload(record3, spec), existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, spec.id, { effective: true });
         if (existing?.state === "held") {
           if (existing.legacy || digest7(existing.payload) !== digest7(payload)) throw new Error("bookkeeping branch or worktree resource is already leased by another owner");
         } else await acquireAuthorizedLease(this.dataRoot, spec.id, payload);
@@ -26981,12 +27058,12 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
       const attempt = { schema_version: 1, cleanup_id: id, registration, head };
       const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...owners.map((owner) => digest8(`worktree-mutation\0${owner.runId}`))].sort();
       for (const leaseId of leaseIds) {
-        const existing = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId);
+        const existing = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId, { effective: true });
         if (existing?.state === "held" && (!originalAttempt || digest8(originalAttempt) !== digest8(attempt))) throw new Error("worktree branch or mutation authority is leased without a matching original cleanup attempt journal");
       }
       await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-attempts", id, attempt);
       for (const leaseId of leaseIds) {
-        const stale = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId);
+        const stale = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId, { effective: true });
         if (stale?.state === "held") {
           const payload = stale.payload;
           if (!originalAttempt || digest8(originalAttempt) !== digest8(attempt) || stale.legacy || stale.revision === null || payload.intentId !== id || payload.operation !== "worktree-cleanup" || payload.ownerHost !== os3.hostname() || !Number.isSafeInteger(payload.ownerPid) || payload.ownerPid <= 0) throw new Error("worktree branch or mutation authority is still leased");
@@ -27248,7 +27325,7 @@ var MergeWorkflowStore = class {
     this.dataRoot = dataRoot;
     this.runner = runner;
   }
-  activeOperations = /* @__PURE__ */ new Set();
+  activeOperations = /* @__PURE__ */ new Map();
   async diagnose(args) {
     this.session(args.session_id);
     const source = await readOnlyBinding(args.source_worktree), target = await readOnlyBinding(args.target_worktree, args.target_branch, source.commonGitDir);
@@ -27278,7 +27355,7 @@ var MergeWorkflowStore = class {
     const mergeId = safeId3(args.merge_id ?? `merge-${randomUUID4()}`);
     let durableMergeId;
     try {
-      return await this.lock(mergeId, args.session_id, async (assertOperation) => {
+      return await this.lock(mergeId, args.session_id, async (assertOperation, operationToken) => {
         let record3;
         if (args.merge_id) {
           record3 = await this.read(mergeId);
@@ -27296,17 +27373,19 @@ var MergeWorkflowStore = class {
           if (mergePolicy.schema_version !== 1 || !["low", "standard", "strict"].includes(mergePolicy.strictness)) throw new Error("trusted merge policy must configure schema_version 1 and low, standard, or strict");
           const scopes = mergePolicy.strictness === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...mergePolicy.strictness === "strict" ? ["super-smoke"] : []];
           for (const scope of scopes) if (!policy.commands[scope]) throw new Error(`trusted merge policy is missing ${scope} command`);
+          await assertOperation();
           record3 = await this.initial({ schema_version: 1, merge_id: mergeId, revision: 0, session_id: args.session_id, state: "preparing", source_worktree: sourceRoot, target_worktree: targetRoot, target_branch: args.target_branch, source_binding: source, target_binding: target, captured_policy: policy, policy_sha256: digest9({ policy, mergePolicyText }), strictness: mergePolicy.strictness, scopes, conflicts: [], gates: [] });
         }
         durableMergeId = record3.merge_id;
         if (record3.state === "merged") return this.output(record3);
         record3 = await this.finalizeSelected(record3, args.finalization, assertOperation);
-        return this.resources(record3, async (assertResources, sourceHasUnfinishedRun) => {
+        return this.resources(record3, operationToken, async (assertResources, sourceHasUnfinishedRun) => {
           const assertAuthority = async () => {
             await assertOperation();
             await assertResources();
           };
-          record3 = await this.advanceBookkeepingTarget(record3);
+          const update = (next) => this.update(next, assertAuthority);
+          record3 = await this.advanceBookkeepingTarget(record3, assertAuthority);
           if (record3.state === "preparing" && !record3.prepared_merge && !record3.prepared_commit && !record3.ready_inputs && !record3.attempted_inputs) {
             record3 = await this.parkInitialStrays(record3, assertAuthority, sourceHasUnfinishedRun);
           }
@@ -27327,13 +27406,13 @@ var MergeWorkflowStore = class {
                 if (digest9((await this.read(record3.merge_id)).prepared_commit) !== digest9(candidate)) throw new Error("signed integration commit recovery authority changed");
               });
             } else throw new Error("prepared commit recovery found diverged source HEAD");
-            record3 = await this.update({ ...record3, prepared_commit: void 0, prepared_commit_request: void 0, prepared_merge: void 0, state: "preparing", conflicts: [] });
+            record3 = await update({ ...record3, prepared_commit: void 0, prepared_commit_request: void 0, prepared_merge: void 0, state: "preparing", conflicts: [] });
             recoveredCommit = true;
           }
           if (record3.prepared_merge && !await optionalGit2(["rev-parse", "--verify", "MERGE_HEAD"], record3.source_worktree)) {
             await assertAuthority();
             await reconcilePreparedMerge(record3.source_worktree, record3.prepared_merge);
-            record3 = await this.update({ ...record3, prepared_merge: void 0, state: "preparing" });
+            record3 = await update({ ...record3, prepared_merge: void 0, state: "preparing" });
           }
           if (record3.prepared_merge) {
             const mergeHead = await optionalGit2(["rev-parse", "--verify", "MERGE_HEAD"], record3.source_worktree), head = await git(["rev-parse", "HEAD"], record3.source_worktree);
@@ -27355,10 +27434,10 @@ var MergeWorkflowStore = class {
                 pending.preMergeHead,
                 record3.source_binding.gitDir,
                 async (prepared) => {
-                  record3 = await this.update({ ...record3, prepared_commit: prepared, prepared_commit_request: args.commit });
+                  record3 = await update({ ...record3, prepared_commit: prepared, prepared_commit_request: args.commit });
                 },
                 async () => {
-                  record3 = await this.update({ ...record3, prepared_commit: void 0, prepared_commit_request: void 0 });
+                  record3 = await update({ ...record3, prepared_commit: void 0, prepared_commit_request: void 0 });
                 },
                 void 0,
                 async (prepared) => {
@@ -27368,10 +27447,10 @@ var MergeWorkflowStore = class {
                   await this.bindings(record3, false);
                 }
               );
-              record3 = await this.update({ ...record3, prepared_commit: void 0, prepared_commit_request: void 0, prepared_merge: void 0, state: "preparing", conflicts: [] });
+              record3 = await update({ ...record3, prepared_commit: void 0, prepared_commit_request: void 0, prepared_merge: void 0, state: "preparing", conflicts: [] });
             } else {
               const conflicts = lines(await git(["diff", "--name-only", "--diff-filter=U"], record3.source_worktree));
-              record3 = await this.update({ ...record3, state: conflicts.length ? "needs_resolution" : "needs_commit", conflicts });
+              record3 = await update({ ...record3, state: conflicts.length ? "needs_resolution" : "needs_commit", conflicts });
               return this.output(record3);
             }
           } else if (args.commit && !recoveredCommit) throw new Error("Merge Prep commit metadata is only valid for its signed pending target merge");
@@ -27385,10 +27464,10 @@ var MergeWorkflowStore = class {
               record3.target_binding.head,
               "ort",
               async (prepared) => {
-                record3 = await this.update({ ...record3, state: "preparing", prepared_merge: prepared, ...record3.ready_inputs ? {} : { ready_inputs: void 0, integration_inputs: void 0, gates: [] } });
+                record3 = await update({ ...record3, state: "preparing", prepared_merge: prepared, ...record3.ready_inputs ? {} : { ready_inputs: void 0, integration_inputs: void 0, gates: [] } });
               },
               async () => {
-                record3 = await this.update({ ...record3, prepared_merge: void 0, state: "failed", failure: "target merge preparation was rejected" });
+                record3 = await update({ ...record3, prepared_merge: void 0, state: "failed", failure: "target merge preparation was rejected" });
               },
               record3.source_binding.branch,
               record3.source_binding.commonGitDir,
@@ -27403,7 +27482,7 @@ var MergeWorkflowStore = class {
                 if (digest9(latest.prepared_merge) !== digest9(prepared)) throw new Error("signed target merge authority changed");
               }
             );
-            record3 = await this.update({ ...record3, state: result.status === "conflicts" ? "needs_resolution" : "needs_commit", conflicts: result.conflicts });
+            record3 = await update({ ...record3, state: result.status === "conflicts" ? "needs_resolution" : "needs_commit", conflicts: result.conflicts });
             return this.output(record3);
           }
           const inputs = await captureInputs(record3.source_worktree, record3.captured_policy);
@@ -27411,13 +27490,13 @@ var MergeWorkflowStore = class {
             const retained = await this.associateBookkeepingInputs(record3, inputs);
             if (retained) {
               const ready = { ...retained, state: "ready", failure: void 0 };
-              if (digest9(ready) !== digest9(record3)) record3 = await this.update(ready);
+              if (digest9(ready) !== digest9(record3)) record3 = await update(ready);
               await this.assertReady(record3);
               return this.output(record3, true);
             }
           }
           if (record3.state === "failed" && digest9(inputs) === digest9(record3.attempted_inputs)) throw new Error("failed prep inputs are unchanged; repair a relevant source or dependency input before retrying");
-          record3 = await this.update({ ...record3, state: "verifying", ready_inputs: void 0, integration_inputs: void 0, attempted_inputs: inputs, gates: [], failure: void 0 });
+          record3 = await update({ ...record3, state: "verifying", ready_inputs: void 0, integration_inputs: void 0, attempted_inputs: inputs, gates: [], failure: void 0 });
           try {
             await git(["diff", "--check", record3.target_binding.head, inputs.source.head], record3.source_worktree);
             for (const scope of record3.scopes) {
@@ -27426,16 +27505,17 @@ var MergeWorkflowStore = class {
               await this.assertInputs(record3, inputs);
               await prepareScopeOutputs(record3.source_worktree, record3.captured_policy, scope);
               const command = record3.captured_policy.commands[scope], result = await this.runner(command, record3.source_worktree);
-              record3 = await this.update({ ...record3, gates: [...record3.gates, { scope, commandSha256: hash6(command), exitCode: result.exitCode, stdoutSha256: hash6(result.stdout), stderrSha256: hash6(result.stderr) }] });
+              record3 = await update({ ...record3, gates: [...record3.gates, { scope, commandSha256: hash6(command), exitCode: result.exitCode, stdoutSha256: hash6(result.stdout), stderrSha256: hash6(result.stderr) }] });
               if (result.exitCode !== 0) throw new Error(`${scope} merge prep gate failed (exit ${result.exitCode})`);
               await assertAuthority();
               await this.bindings(record3, false);
               await this.assertInputs(record3, inputs);
             }
-            record3 = await this.update({ ...record3, state: "ready", ready_inputs: inputs });
+            record3 = await update({ ...record3, state: "ready", ready_inputs: inputs });
             return this.output(record3, true);
           } catch (error2) {
-            record3 = await this.update({ ...record3, state: "failed", ready_inputs: void 0, failure: error2.message });
+            await assertAuthority();
+            record3 = await update({ ...record3, state: "failed", ready_inputs: void 0, failure: error2.message });
             return this.output(record3, false);
           }
         });
@@ -27450,10 +27530,10 @@ var MergeWorkflowStore = class {
     this.session(args.session_id);
     safeId3(args.merge_id);
     safeId3(args.intent_id);
-    return this.lock(args.merge_id, args.session_id, async (assertOperation) => {
+    return this.lock(args.merge_id, args.session_id, async (assertOperation, operationToken) => {
       const record3 = await this.read(args.merge_id);
       this.match(record3, args);
-      return this.resources(record3, async (assertResources) => {
+      return this.resources(record3, operationToken, async (assertResources) => {
         const assertAuthority = async () => {
           await assertOperation();
           await assertResources();
@@ -27502,48 +27582,50 @@ var MergeWorkflowStore = class {
   async back(args) {
     this.session(args.session_id);
     safeId3(args.merge_id);
-    return this.lock(args.merge_id, args.session_id, async (assertOperation) => {
+    return this.lock(args.merge_id, args.session_id, async (assertOperation, operationToken) => {
       let record3 = await this.read(args.merge_id);
       this.match(record3, args);
       if (!["ready", "integrating", "merged"].includes(record3.state) || !record3.ready_inputs) throw new Error("Merge Back requires a successful current ready Merge Prep");
       if (record3.state === "merged") {
         await this.assertHistoricalMerge(record3);
         if (record3.temporary_stashes?.some((stash) => stash.state !== "restored")) {
-          record3 = await this.resources(record3, async (assertResources) => this.restoreParkedStrays(record3, async () => {
+          record3 = await this.resources(record3, operationToken, async (assertResources) => this.restoreParkedStrays(record3, async () => {
             await assertOperation();
             await assertResources();
           }));
         }
-        if (record3.cleanup?.removed_worktrees.length && record3.cleanup.retained_worktrees.length === 0) return this.output(record3, true);
-        return this.cleanupMergedChain(record3, assertOperation);
+        if (record3.cleanup?.removed_worktrees.length && record3.cleanup.retained_worktrees.length === 0) {
+          await this.closeCompletedRetry(record3, assertOperation, operationToken);
+          return this.output(record3, true);
+        }
+        return this.cleanupMergedChain(record3, assertOperation, operationToken);
       }
       record3 = await this.finalizeSelected(record3, args.finalization, assertOperation);
-      record3 = await this.resources(record3, async (assertResources) => {
-        await assertOperation();
-        await assertResources();
+      record3 = await this.resources(record3, operationToken, async (assertResources) => {
+        const assertAuthority = async () => {
+          await assertOperation();
+          await assertResources();
+        };
+        await assertAuthority();
         if (record3.state !== "merged") {
           const inputs = await captureInputs(record3.source_worktree, record3.captured_policy);
           const retained = await this.associateBookkeepingInputs(record3, inputs);
           if (!retained) throw new Error("merge prep product or dependency inputs changed; readiness is stale; continue the same Merge Prep");
-          if (digest9(retained) !== digest9(record3)) record3 = await this.update(retained);
+          if (digest9(retained) !== digest9(record3)) record3 = await this.update(retained, assertAuthority);
         }
         const targetHead = await git(["rev-parse", "HEAD"], record3.target_worktree), sourceHead = this.deliveryInputs(record3).source.head;
         await this.assertReady(record3, targetHead === sourceHead);
         if (targetHead !== sourceHead) {
-          record3 = await this.update({ ...record3, state: "integrating" });
-          await assertOperation();
-          await assertResources();
+          record3 = await this.update({ ...record3, state: "integrating" }, assertAuthority);
           await this.assertReady(record3);
+          await assertAuthority();
           await git(["merge", "--ff-only", sourceHead], record3.target_worktree);
           await this.assertReady(record3, true);
         }
-        record3 = await this.update({ ...record3, state: "merged", integrated_head: sourceHead });
-        return this.restoreParkedStrays(record3, async () => {
-          await assertOperation();
-          await assertResources();
-        });
+        record3 = await this.update({ ...record3, state: "merged", integrated_head: sourceHead }, assertAuthority);
+        return this.restoreParkedStrays(record3, assertAuthority);
       });
-      return this.cleanupMergedChain(record3, assertOperation);
+      return this.cleanupMergedChain(record3, assertOperation, operationToken);
     });
   }
   async status(args) {
@@ -27678,7 +27760,7 @@ var MergeWorkflowStore = class {
     }
     return [...candidates.values()];
   }
-  async cleanupMergedChain(record3, assertOperation) {
+  async cleanupMergedChain(record3, assertOperation, operationToken) {
     let cleanup;
     try {
       const candidates = await this.cleanupCandidates(record3);
@@ -27687,8 +27769,14 @@ var MergeWorkflowStore = class {
       cleanup = { removed_worktrees: record3.cleanup?.removed_worktrees ?? [], retained_worktrees: [{ worktree: record3.source_worktree, reason: error2.message }] };
     }
     await assertOperation();
-    if (digest9(cleanup) !== digest9(record3.cleanup ?? null)) record3 = await this.update({ ...record3, cleanup });
+    if (digest9(cleanup) !== digest9(record3.cleanup ?? null)) record3 = await this.update({ ...record3, cleanup, cleanup_lease_token: operationToken }, assertOperation);
+    else await this.closeCompletedRetry(record3, assertOperation, operationToken);
     return this.output(record3, true);
+  }
+  async closeCompletedRetry(record3, assertOperation, operationToken) {
+    if (record3.temporary_stashes?.some((stash) => stash.state !== "restored")) return;
+    await assertOperation();
+    await putAuthorizedOnceExact(this.dataRoot, "merge-lease-closures", operationToken, { merge_id: record3.merge_id, session_id: record3.session_id });
   }
   async operationLeaseStatus(record3) {
     const leaseId = hash6(`merge-operation\0${record3.merge_id}`), operation = await readAuthorizedLeaseState(this.dataRoot, leaseId);
@@ -27836,24 +27924,22 @@ var MergeWorkflowStore = class {
         }
       }
       if (!stashes.length) return record3;
-      await assertAuthority();
-      record3 = await this.update({ ...record3, temporary_stashes: stashes });
+      record3 = await this.update({ ...record3, temporary_stashes: stashes }, assertAuthority);
     }
     for (const stash of record3.temporary_stashes) {
       if (stash.state !== "parking") continue;
       if (stash.side === "source" && sourceHasUnfinishedRun) throw new Error("Resolve untracked files in the unfinished source task before Merge Prep");
       const { side } = stash, worktree = record3[`${side}_worktree`], binding = record3[`${side}_binding`];
-      await assertAuthority();
       await assertWorktreeBinding(worktree, binding.branch, binding.commonGitDir, stash.head, false, binding.gitDir);
       await assertNoOperation2(worktree);
-      const stash_oid = await parkMergeStrays(worktree, stash);
       await assertAuthority();
+      const stash_oid = await parkMergeStrays(worktree, stash);
       const remaining = await remainingStrayPath(worktree, stash);
       if (remaining) {
-        if (stash_oid !== stash.stash_oid) record3 = await this.updateTemporaryStash(record3, { ...stash, stash_oid });
+        if (stash_oid !== stash.stash_oid) record3 = await this.updateTemporaryStash(record3, { ...stash, stash_oid }, assertAuthority);
         throw new Error("Temporary merge stash " + stash_oid + " is retained. Resolve the file still at " + JSON.stringify(remaining) + " in " + worktree + " before retrying");
       }
-      record3 = await this.updateTemporaryStash(record3, { ...stash, state: "parked", stash_oid });
+      record3 = await this.updateTemporaryStash(record3, { ...stash, state: "parked", stash_oid }, assertAuthority);
     }
     return record3;
   }
@@ -27866,18 +27952,18 @@ var MergeWorkflowStore = class {
       try {
         await assertWorktreeBinding(worktree, binding.branch, binding.commonGitDir, record3.integrated_head, false, binding.gitDir);
         await assertNoOperation2(worktree);
+        await assertAuthority();
         await restoreMergeStrays(worktree, stash);
       } catch (error2) {
         restored.state = "restore_blocked";
         restored.failure = error2.message;
       }
-      await assertAuthority();
-      if (digest9(stash) !== digest9(restored)) record3 = await this.updateTemporaryStash(record3, restored);
+      if (digest9(stash) !== digest9(restored)) record3 = await this.updateTemporaryStash(record3, restored, assertAuthority);
     }
     return record3;
   }
-  async updateTemporaryStash(record3, updated) {
-    return this.update({ ...record3, temporary_stashes: record3.temporary_stashes.map((stash) => stash.side === updated.side ? updated : stash) });
+  async updateTemporaryStash(record3, updated, assertAuthority) {
+    return this.update({ ...record3, temporary_stashes: record3.temporary_stashes.map((stash) => stash.side === updated.side ? updated : stash) }, assertAuthority);
   }
   /** Rules captured by Prep can excuse records, never new product or dependency inputs. */
   async associateBookkeepingInputs(record3, inputs) {
@@ -27892,7 +27978,7 @@ var MergeWorkflowStore = class {
       { kind: "source", from_head: current.source.head, to_head: inputs.source.head }
     ] };
   }
-  async advanceBookkeepingTarget(record3) {
+  async advanceBookkeepingTarget(record3, assertAuthority) {
     const before = record3.target_binding, actual = await assertWorktreeBinding(
       record3.target_worktree,
       record3.target_branch,
@@ -27908,7 +27994,7 @@ var MergeWorkflowStore = class {
     return this.update({ ...record3, target_binding: actual, bookkeeping_extensions: [
       ...record3.bookkeeping_extensions ?? [],
       { kind: "target", from_head: before.head, to_head: actual.head }
-    ] });
+    ] }, assertAuthority);
   }
   async finalizeSelected(record3, requested, assertOperation) {
     if (!requested && !record3.finalization_requests) return record3;
@@ -27927,8 +28013,7 @@ var MergeWorkflowStore = class {
       let pending = record3.finalization_requests?.[side];
       const selection = requested?.[side];
       if (pending && !selection && !record3.finalizations?.some((receipt2) => receipt2.finalization_id === pending.selection.finalization_id) && !await new BookkeepingFinalizationStore(this.dataRoot).hasStarted({ finalization_id: pending.selection.finalization_id, session_id: record3.session_id, worktree }) && await git(["rev-parse", "HEAD"], worktree) === pending.expected_head && !await git(["status", "--porcelain"], worktree)) {
-        await assertOperation();
-        record3 = await this.retireFinalizationRequest(record3, side);
+        record3 = await this.retireFinalizationRequest(record3, side, assertOperation);
         pending = void 0;
       }
       if (pending && selection && record3.finalizations?.some((receipt2) => receipt2.finalization_id === pending.selection.finalization_id)) {
@@ -27947,7 +28032,7 @@ var MergeWorkflowStore = class {
         if (expected && actualHead !== expected && !await bookkeepingHistoryValid(worktree2, expected, actualHead, record3.captured_policy.commit))
           throw new Error("finalization cannot adopt changed product HEAD; continue Merge Prep");
         pending = { selection: { ...selection, finalization_id: selection.finalization_id ?? `finalization-${record3.merge_id}-${side}-${record3.revision}` }, expected_head: actualHead };
-        record3 = await this.update({ ...record3, finalization_requests: { ...record3.finalization_requests, [side]: pending } });
+        record3 = await this.update({ ...record3, finalization_requests: { ...record3.finalization_requests, [side]: pending } }, assertOperation);
       }
       if (!pending || record3.finalizations?.some((receipt2) => receipt2.finalization_id === pending.selection.finalization_id)) continue;
       await assertOperation();
@@ -27963,20 +28048,18 @@ var MergeWorkflowStore = class {
         );
       } catch (error2) {
         if (!await new BookkeepingFinalizationStore(this.dataRoot).hasStarted({ finalization_id: pending.selection.finalization_id, session_id: record3.session_id, worktree })) {
-          await assertOperation();
-          record3 = await this.retireFinalizationRequest(record3, side);
+          record3 = await this.retireFinalizationRequest(record3, side, assertOperation);
         }
         throw error2;
       }
-      await assertOperation();
-      record3 = await this.update({ ...record3, finalizations: [...record3.finalizations ?? [], receipt] });
+      record3 = await this.update({ ...record3, finalizations: [...record3.finalizations ?? [], receipt] }, assertOperation);
     }
     return record3;
   }
-  async retireFinalizationRequest(record3, side) {
+  async retireFinalizationRequest(record3, side, assertOperation) {
     const requests = { ...record3.finalization_requests };
     delete requests[side];
-    return this.update({ ...record3, finalization_requests: Object.keys(requests).length ? requests : void 0 });
+    return this.update({ ...record3, finalization_requests: Object.keys(requests).length ? requests : void 0 }, assertOperation);
   }
   assertRecordContinuity(current, previous) {
     const identity = (r) => [
@@ -28001,22 +28084,26 @@ var MergeWorkflowStore = class {
   }
   async lock(id, session, action2) {
     const leaseId = hash6(`merge-operation\0${id}`), leaseToken = randomUUID4(), payload = { intentId: id, leaseToken, sessionId: session, operation: "integration", ownerPid: process.pid, ownerHost: os4.hostname() };
-    if (this.activeOperations.has(leaseId)) throw new Error("merge operation is already active in this process");
-    this.activeOperations.add(leaseId);
+    await acquireAuthorizedLease(this.dataRoot, leaseId, payload);
+    this.activeOperations.set(leaseId, leaseToken);
     try {
-      await acquireAuthorizedLease(this.dataRoot, leaseId, payload);
-      try {
-        return await action2(async () => {
-          if (digest9(await readAuthorizedLease(this.dataRoot, leaseId)) !== digest9(payload)) throw new Error("integration operation lease ownership changed");
-        });
-      } finally {
-        await releaseAuthorizedLease(this.dataRoot, leaseId, id, leaseToken);
-      }
+      return await action2(async () => {
+        if (digest9(await readAuthorizedLease(this.dataRoot, leaseId)) !== digest9(payload)) throw new Error("integration operation lease ownership changed");
+      }, leaseToken);
     } finally {
-      this.activeOperations.delete(leaseId);
+      if (this.activeOperations.get(leaseId) === leaseToken) this.activeOperations.delete(leaseId);
+      await this.releaseLease(leaseId, id, leaseToken);
     }
   }
-  async resources(record3, action2) {
+  async releaseLease(id, mergeId, token) {
+    try {
+      await releaseAuthorizedLease(this.dataRoot, id, mergeId, token);
+    } catch (error2) {
+      const current = await readAuthorizedLeaseState(this.dataRoot, id);
+      if (!current || current.state === "held" && current.payload.leaseToken === token) throw error2;
+    }
+  }
+  async resources(record3, operationToken, action2) {
     const held = [];
     try {
       const lifecycle = new LifecycleStore(this.dataRoot, this.runner), active = (await lifecycle.doctor()).activeRuns;
@@ -28028,13 +28115,13 @@ var MergeWorkflowStore = class {
         if (owner.branch !== record3.source_binding.branch || !samePath8(owner.commonGitDir, record3.source_binding.commonGitDir) || !samePath8(owner.gitDir, record3.source_binding.gitDir)) throw new Error("source Captain owner Git binding diverged");
         const fenceId = hash6(`worktree-mutation\0${owner.runId}`);
         if (held.some((lease) => lease.id === fenceId)) return;
-        const fence = { intentId: record3.merge_id, leaseToken: randomUUID4(), sessionId: record3.session_id, operation: "integration-worktree", ownerPid: process.pid, ownerHost: os4.hostname() };
+        const fence = { intentId: record3.merge_id, leaseToken: randomUUID4(), sessionId: record3.session_id, operation: "integration-worktree", ownerPid: process.pid, ownerHost: os4.hostname(), mergeOperationToken: operationToken };
         await acquireAuthorizedLease(this.dataRoot, fenceId, fence);
         held.push({ id: fenceId, payload: fence, borrowed: false });
       };
       for (const owner of sourceOwners) await reserveFence(await lifecycle.status(owner.intentId));
       for (const binding of [record3.source_binding, record3.target_binding].sort((a, b) => resourceId(a.commonGitDir, a.branch).localeCompare(resourceId(b.commonGitDir, b.branch)))) {
-        const id = resourceId(binding.commonGitDir, binding.branch), payload = { intentId: record3.merge_id, leaseToken: randomUUID4(), sessionId: record3.session_id, operation: "integration-branch", commonGitDir: binding.commonGitDir, targetBranch: binding.branch, targetOid: binding.head, ownerPid: process.pid, ownerHost: os4.hostname() };
+        const id = resourceId(binding.commonGitDir, binding.branch), payload = { intentId: record3.merge_id, leaseToken: randomUUID4(), sessionId: record3.session_id, operation: "integration-branch", commonGitDir: binding.commonGitDir, targetBranch: binding.branch, targetOid: binding.head, ownerPid: process.pid, ownerHost: os4.hostname(), mergeOperationToken: operationToken };
         let existing;
         try {
           existing = await readAuthorizedLease(this.dataRoot, id);
@@ -28056,7 +28143,9 @@ var MergeWorkflowStore = class {
         for (const lease of held) if (digest9(await readAuthorizedLease(this.dataRoot, lease.id)) !== digest9(lease.payload)) throw new Error("source or target branch lease ownership changed before integration mutation");
       }, sourceOwners.length > 0);
     } finally {
-      for (const lease of held.reverse()) if (!lease.borrowed) await releaseAuthorizedLease(this.dataRoot, lease.id, lease.payload.intentId, lease.payload.leaseToken);
+      const releases = await Promise.allSettled(held.filter((lease) => !lease.borrowed).map((lease) => this.releaseLease(lease.id, lease.payload.intentId, lease.payload.leaseToken)));
+      const errors = releases.flatMap((release) => release.status === "rejected" ? [release.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "could not release every merge resource lease");
     }
   }
   async initial(record3) {
@@ -28068,10 +28157,11 @@ var MergeWorkflowStore = class {
       throw new MergeWorkflowError(stored.merge_id, error2);
     }
   }
-  async update(record3) {
+  async update(record3, assertAuthority) {
     const current = await this.read(record3.merge_id);
     if (current.revision !== record3.revision) throw new Error("signed merge workflow changed concurrently");
     const next = JSON.parse(JSON.stringify({ ...record3, revision: current.revision + 1, previous_sha256: digest9(current) }));
+    await assertAuthority();
     const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record3.merge_id}-${next.revision}`, next);
     await this.watermark(stored);
     return stored;
@@ -29327,7 +29417,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.12.1" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.12.2" });
   const reply = (value) => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }], structuredContent: value });
   const guarded = (operation) => operation().then(reply).catch((error2) => ({ isError: true, content: [{ type: "text", text: error2.message }] }));
   const guardedFinalization = (operation, args) => operation().then(reply).catch((error2) => {

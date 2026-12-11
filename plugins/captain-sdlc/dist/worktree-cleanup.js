@@ -300,13 +300,13 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
             const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...owners.map(owner => digest(`worktree-mutation\0${owner.runId}`))].sort();
             // A rejected recovery must never manufacture the historical journal it lacked.
             for (const leaseId of leaseIds) {
-                const existing = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId);
+                const existing = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId, { effective: true });
                 if (existing?.state === "held" && (!originalAttempt || digest(originalAttempt) !== digest(attempt)))
                     throw new Error("worktree branch or mutation authority is leased without a matching original cleanup attempt journal");
             }
             await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-attempts", id, attempt);
             for (const leaseId of leaseIds) {
-                const stale = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId);
+                const stale = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId, { effective: true });
                 if (stale?.state === "held") {
                     const payload = stale.payload;
                     if (!originalAttempt || digest(originalAttempt) !== digest(attempt) || stale.legacy || stale.revision === null || payload.intentId !== id || payload.operation !== "worktree-cleanup" ||

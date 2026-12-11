@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { link, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 function decodeKey(value) {
     const normalized = value.trim(), decoded = Buffer.from(normalized, "base64");
@@ -37,6 +37,8 @@ async function key(root) {
 }
 const tag = (payload, secret) => createHmac("sha256", secret).update(JSON.stringify(payload)).digest("hex");
 const digest = (payload) => createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+const mergeLeaseLifetimeMs = 48 * 60 * 60 * 1000;
+const isMergeLease = (payload) => payload.operation === "integration" || payload.operation === "integration-branch" || payload.operation === "integration-worktree";
 export async function writeAuthorized(root, bucket, id, payload) {
     const dir = path.join(root, bucket);
     await mkdir(dir, { recursive: true });
@@ -85,14 +87,14 @@ async function leaseState(root, id) {
     const leaseId = safe(id), dir = path.join(root, "lease-revisions"), expression = new RegExp(`^${leaseId}-([0-9]+)\\.json$`);
     let names = [], watermarkNames = [];
     try {
-        names = await readdir(dir);
+        watermarkNames = await readdir(path.join(root, "lease-watermarks"));
     }
     catch (error) {
         if (error.code !== "ENOENT")
             throw error;
     }
     try {
-        watermarkNames = await readdir(path.join(root, "lease-watermarks"));
+        names = await readdir(dir);
     }
     catch (error) {
         if (error.code !== "ENOENT")
@@ -104,6 +106,8 @@ async function leaseState(root, id) {
             throw new Error("authorized lease revision tail regressed behind its signed watermark");
         try {
             const legacy = await readAuthorized(root, "leases", leaseId), initial = { schemaVersion: 1, leaseId, revision: 0, state: "held", payload: legacy };
+            if (isMergeLease(legacy))
+                initial.acquiredAt = (await stat(path.join(root, "leases", `${leaseId}.json`))).mtimeMs;
             await putAuthorizedOnceExact(root, "lease-revisions", `${leaseId}-0`, initial);
             return leaseState(root, leaseId);
         }
@@ -132,13 +136,103 @@ async function leaseState(root, id) {
 async function writeLeaseWatermark(root, revision) { const value = { schemaVersion: 1, leaseId: revision.leaseId, revision: revision.revision, revisionSha256: digest(revision), ...(revision.previousSha256 ? { previousSha256: revision.previousSha256 } : {}) }; await putAuthorizedOnceExact(root, "lease-watermarks", `${revision.leaseId}-${revision.revision}`, value); }
 async function appendLeaseRevision(root, id, previous, state, payload) {
     const revision = (previous?.revision ?? -1) + 1, value = { schemaVersion: 1, leaseId: safe(id), revision, ...(previous ? { previousSha256: digest(previous) } : {}), state, payload };
+    if (state === "held" && isMergeLease(payload))
+        value.acquiredAt = Date.now();
     const stored = await putAuthorizedOnceExact(root, "lease-revisions", `${safe(id)}-${revision}`, value);
     await writeLeaseWatermark(root, stored);
     return stored;
 }
+async function mergeLeaseRetired(root, id, current) {
+    const { payload, revision } = current;
+    if (current.state !== "held" || !isMergeLease(payload))
+        return false;
+    const heldFile = path.join(root, revision === null ? "leases" : "lease-revisions", revision === null ? `${safe(id)}.json` : `${safe(id)}-${revision}.json`);
+    let acquiredAt = current.acquiredAt;
+    if (acquiredAt === undefined) {
+        acquiredAt = (await stat(heldFile)).mtimeMs;
+        // Earlier runtimes could migrate a raw lease without carrying its original timestamp.
+        if (revision === 0) {
+            const legacyId = safe(id);
+            try {
+                const legacy = await readAuthorizedReadOnly(root, "leases", legacyId);
+                if (digest(legacy) === digest(payload))
+                    acquiredAt = (await stat(path.join(root, "leases", `${legacyId}.json`))).mtimeMs;
+            }
+            catch (error) {
+                if (error.code !== "ENOENT")
+                    throw error;
+            }
+        }
+    }
+    if (Date.now() - acquiredAt >= mergeLeaseLifetimeMs)
+        return true;
+    const operationId = createHash("sha256").update(`merge-operation\0${payload.intentId}`).digest("hex");
+    const operationToken = payload.operation === "integration" ? payload.leaseToken : payload.mergeOperationToken;
+    if (payload.operation !== "integration" && typeof operationToken === "string") {
+        const parent = await readAuthorizedLeaseSnapshotReadOnly(root, operationId);
+        if (!parent || parent.state === "released" || parent.payload.operation !== "integration" ||
+            parent.payload.sessionId !== payload.sessionId || parent.payload.leaseToken !== operationToken ||
+            await mergeLeaseRetired(root, operationId, parent))
+            return true;
+        return false;
+    }
+    if (typeof operationToken === "string" && /^[a-zA-Z0-9_-]+$/.test(operationToken)) {
+        try {
+            const closure = await readAuthorizedReadOnly(root, "merge-lease-closures", operationToken);
+            if (closure.merge_id !== payload.intentId || closure.session_id !== payload.sessionId)
+                throw new Error("signed merge lease closure binding is invalid");
+            return true;
+        }
+        catch (error) {
+            if (error.code !== "ENOENT")
+                throw error;
+        }
+    }
+    // Back writes cleanup evidence only after its last authorized mutation.
+    // Older receipts lack a token, so only retire generations that predate that checkpoint.
+    const mergeId = safe(payload.intentId), watermarkDir = path.join(root, "merge-watermarks");
+    let names;
+    try {
+        names = await readdir(watermarkDir);
+    }
+    catch (error) {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR")
+            return false;
+        throw error;
+    }
+    const expression = new RegExp(`^${mergeId}-([0-9]+)\\.json$`);
+    const revisions = names.flatMap(name => { const match = expression.exec(name); return match ? [Number(match[1])] : []; });
+    if (!revisions.length)
+        return false;
+    const latest = Math.max(...revisions), checkpoint = `${mergeId}-${latest}`;
+    const mark = await readAuthorizedReadOnly(root, "merge-watermarks", checkpoint);
+    const record = await readAuthorizedReadOnly(root, "merge-revisions", checkpoint);
+    if (mark.merge_id !== mergeId || record.merge_id !== mergeId || mark.revision !== latest ||
+        record.revision !== latest || mark.sha256 !== digest(record))
+        throw new Error("signed merge watermark binding is invalid");
+    if (record.session_id !== payload.sessionId || record.state !== "merged" || !record.cleanup ||
+        record.temporary_stashes?.some(stash => stash.state !== "restored"))
+        return false;
+    if (record.cleanup_lease_token && operationToken)
+        return record.cleanup_lease_token === operationToken;
+    return (await stat(path.join(watermarkDir, `${checkpoint}.json`))).mtimeMs > (await stat(heldFile)).mtimeMs;
+}
+async function leasableState(root, id) {
+    const current = await leaseState(root, id);
+    if (!current || !await mergeLeaseRetired(root, id, current))
+        return current;
+    try {
+        await appendLeaseRevision(root, id, current, "released", current.payload);
+    }
+    catch (error) {
+        if (!String(error.message).includes("checkpoint does not match"))
+            throw error;
+    }
+    return leaseState(root, id);
+}
 export async function readAuthorizedLease(root, id) {
     const current = await leaseState(root, id);
-    if (!current || current.state !== "held") {
+    if (!current || current.state !== "held" || await mergeLeaseRetired(root, id, current)) {
         const error = new Error("authorized lease is not held");
         error.code = "ENOENT";
         throw error;
@@ -146,12 +240,12 @@ export async function readAuthorizedLease(root, id) {
     return current.payload;
 }
 export async function readAuthorizedLeaseState(root, id) {
-    const current = await leaseState(root, id);
+    const current = await leasableState(root, id);
     return current && { state: current.state, payload: current.payload };
 }
 export async function ensureAuthorizedLease(root, id, payload) {
     for (let attempt = 0; attempt < 4; attempt++) {
-        const current = await leaseState(root, id);
+        const current = await leasableState(root, id);
         if (current?.state === "held") {
             if (JSON.stringify(current.payload) === JSON.stringify(payload))
                 return current.payload;
@@ -171,7 +265,7 @@ export async function ensureAuthorizedLease(root, id, payload) {
     throw new Error("authorized resource is already leased by another Captain operation");
 }
 export async function acquireAuthorizedLease(root, id, payload) {
-    const current = await leaseState(root, id);
+    const current = await leasableState(root, id);
     if (current?.state === "held")
         throw new Error("authorized resource is already leased by another Captain operation");
     try {
@@ -261,7 +355,7 @@ export async function readAuthorizedReadOnly(root, bucket, id) {
     return envelope.payload;
 }
 /** Inspect signed lease ownership without migration, watermark publication or recovery. */
-export async function readAuthorizedLeaseSnapshotReadOnly(root, id) {
+export async function readAuthorizedLeaseSnapshotReadOnly(root, id, options) {
     const leaseId = safe(id);
     // Absence is meaningful only in an existing authenticated authority store.
     decodeKey(await readFile(path.join(root, "authority.key"), "utf8"));
@@ -277,7 +371,7 @@ export async function readAuthorizedLeaseSnapshotReadOnly(root, id) {
         }
     };
     const numbers = (entries) => entries.map(name => expression.exec(name)).filter((match) => Boolean(match)).map(match => Number(match[1])).sort((a, b) => a - b);
-    const revisions = numbers(await names("lease-revisions")), watermarks = numbers(await names("lease-watermarks"));
+    const watermarks = numbers(await names("lease-watermarks")), revisions = numbers(await names("lease-revisions"));
     const validPayload = (value) => Boolean(value && typeof value === "object" && typeof value.intentId === "string" && typeof value.leaseToken === "string");
     if (!revisions.length) {
         if (watermarks.length)
@@ -293,7 +387,8 @@ export async function readAuthorizedLeaseSnapshotReadOnly(root, id) {
         }
         if (!validPayload(legacy))
             throw new Error("authorized legacy lease payload is invalid");
-        return { state: "held", payload: legacy, revision: null, legacy: true };
+        const snapshot = { state: "held", payload: legacy, revision: null, legacy: true };
+        return options?.effective && await mergeLeaseRetired(root, id, snapshot) ? { ...snapshot, state: "released" } : snapshot;
     }
     if (revisions[0] !== 0 || revisions.some((revision, index) => revision !== index))
         throw new Error("authorized lease revision chain is not contiguous");
@@ -312,11 +407,13 @@ export async function readAuthorizedLeaseSnapshotReadOnly(root, id) {
             throw new Error("signed lease watermark checkpoint does not match its revision");
         previous = current;
     }
-    return { state: previous.state, payload: previous.payload, revision: previous.revision, legacy: false };
+    const { state, payload, revision, acquiredAt } = previous;
+    const snapshot = { state, payload, revision, legacy: false, ...(acquiredAt === undefined ? {} : { acquiredAt }) };
+    return options?.effective && await mergeLeaseRetired(root, id, snapshot) ? { ...snapshot, state: "released" } : snapshot;
 }
 /** Preserve the existing public read-only lease result shape. */
 export async function readAuthorizedLeaseStateReadOnly(root, id) {
-    const snapshot = await readAuthorizedLeaseSnapshotReadOnly(root, id);
+    const snapshot = await readAuthorizedLeaseSnapshotReadOnly(root, id, { effective: true });
     return snapshot && { state: snapshot.state, payload: snapshot.payload };
 }
 /** Migrate and release only one fully bound inspected raw legacy generation. */

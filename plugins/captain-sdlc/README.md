@@ -102,10 +102,13 @@ tools. Either spelling can continue an operation started with the other spelling
   temporary stash to its original checkout and reports any paths needing manual recovery.
   Run Back with matching user integration authorization. `captain_merge_status` exposes the
   current record, including the temporary stash OIDs.
-- `captain_recover_merge_lease` releases stale merge-operation and its associated
+- Merge operation, branch and worktree leases expire after 48 hours. A fresh Merge
+  Prep can reclaim expired resources without the previous merge ID. A finished Back
+  closes its leases as soon as the completion evidence is recorded.
+- `captain_recover_merge_lease` releases an unexpired merge operation and its associated
   integration-worktree/branch leases after checking the merge ID, signed revision,
   source/target identity, session, pinned bindings, and exact operation lease token. New
-  leases include owner process metadata and cannot be recovered while that process is alive.
+  leases include owner process metadata. Manual recovery requires the owner to stop.
   Legacy leases require explicit confirmation that their owner stopped. Resume with the same
   `merge_id`; recovery leaves the merge ledger and Git refs unchanged.
 

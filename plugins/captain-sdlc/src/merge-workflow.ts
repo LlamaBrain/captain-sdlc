@@ -34,6 +34,7 @@ export type MergeRecord = {
   integration_inputs?: Inputs;
   attempted_inputs?: Inputs; ready_inputs?: Inputs; failure?: string; integrated_head?: string;
   cleanup?: WorktreeCleanupResult;
+  cleanup_lease_token?: string;
 };
 export type MergeLeaseOwner = { pid?: number; host?: string; state: "stopped" | "live" | "foreign_host" | "unknown" | "legacy" };
 export type MergeOperationLeaseStatus = {
@@ -66,7 +67,7 @@ const resourceId = (common: string, branch: string) => hash(`${path.resolve(comm
 
 /** Independent integration ledger. Signed candidates may append intermediate phase evidence; prior proof is retained. */
 export class MergeWorkflowStore {
-  private readonly activeOperations = new Set<string>();
+  private readonly activeOperations = new Map<string, string>();
   constructor(private readonly dataRoot: string, private readonly runner: GateRunner = gateRunner) {}
 
   async diagnose(args: MergeDiagnosticArgs): Promise<MergeDiagnostic> {
@@ -97,7 +98,7 @@ export class MergeWorkflowStore {
   async prep(args: MergePrepArgs): Promise<MergeStatus> {
     this.session(args.session_id); const mergeId = safeId(args.merge_id ?? `merge-${randomUUID()}`);
     let durableMergeId: string | undefined;
-    try { return await this.lock(mergeId, args.session_id, async assertOperation => {
+    try { return await this.lock(mergeId, args.session_id, async (assertOperation, operationToken) => {
       let record: MergeRecord;
       if (args.merge_id) { record = await this.read(mergeId); this.match(record, args); }
       else {
@@ -110,14 +111,16 @@ export class MergeWorkflowStore {
         if (mergePolicy.schema_version !== 1 || !["low", "standard", "strict"].includes(mergePolicy.strictness)) throw new Error("trusted merge policy must configure schema_version 1 and low, standard, or strict");
         const scopes = mergePolicy.strictness === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...(mergePolicy.strictness === "strict" ? ["super-smoke"] : [])];
         for (const scope of scopes) if (!policy.commands[scope]) throw new Error(`trusted merge policy is missing ${scope} command`);
+        await assertOperation();
         record = await this.initial({ schema_version: 1, merge_id: mergeId, revision: 0, session_id: args.session_id, state: "preparing", source_worktree: sourceRoot, target_worktree: targetRoot, target_branch: args.target_branch, source_binding: source, target_binding: target, captured_policy: policy, policy_sha256: digest({ policy, mergePolicyText }), strictness: mergePolicy.strictness, scopes, conflicts: [], gates: [] });
       }
       durableMergeId = record.merge_id;
       if (record.state === "merged") return this.output(record);
       record = await this.finalizeSelected(record, args.finalization, assertOperation);
-      return this.resources(record, async (assertResources, sourceHasUnfinishedRun) => {
+      return this.resources(record, operationToken, async (assertResources, sourceHasUnfinishedRun) => {
         const assertAuthority = async () => { await assertOperation(); await assertResources(); };
-        record = await this.advanceBookkeepingTarget(record);
+        const update = (next: MergeRecord) => this.update(next, assertAuthority);
+        record = await this.advanceBookkeepingTarget(record, assertAuthority);
         if (record.state === "preparing" && !record.prepared_merge && !record.prepared_commit && !record.ready_inputs && !record.attempted_inputs) {
           record = await this.parkInitialStrays(record, assertAuthority, sourceHasUnfinishedRun);
         }
@@ -132,12 +135,12 @@ export class MergeWorkflowStore {
             const prepared = record.prepared_commit;
             await applyPreparedCommit(record.source_worktree, prepared, record.source_binding.branch, record.source_binding.commonGitDir, record.source_binding.gitDir, async candidate => { await assertAuthority(); await this.bindings(record, false); if (digest((await this.read(record.merge_id)).prepared_commit) !== digest(candidate)) throw new Error("signed integration commit recovery authority changed"); });
           } else throw new Error("prepared commit recovery found diverged source HEAD");
-          record = await this.update({ ...record, prepared_commit: undefined, prepared_commit_request: undefined, prepared_merge: undefined, state: "preparing", conflicts: [] });
+          record = await update({ ...record, prepared_commit: undefined, prepared_commit_request: undefined, prepared_merge: undefined, state: "preparing", conflicts: [] });
           recoveredCommit = true;
         }
         if (record.prepared_merge && !await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], record.source_worktree)) {
           await assertAuthority(); await reconcilePreparedMerge(record.source_worktree, record.prepared_merge);
-          record = await this.update({ ...record, prepared_merge: undefined, state: "preparing" });
+          record = await update({ ...record, prepared_merge: undefined, state: "preparing" });
         }
         if (record.prepared_merge) {
           const mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], record.source_worktree), head = await git(["rev-parse", "HEAD"], record.source_worktree);
@@ -147,13 +150,13 @@ export class MergeWorkflowStore {
             const pending = record.prepared_merge;
             await assertAuthority();
             await commitAtomic(record.source_worktree, args.commit.paths, args.commit.subject, args.commit.task_outcome, args.commit.task_id, record.captured_policy.commit, [pending], record.source_binding.branch, record.source_binding.commonGitDir, pending.preMergeHead, record.source_binding.gitDir,
-              async prepared => { record = await this.update({ ...record, prepared_commit: prepared, prepared_commit_request: args.commit }); },
-              async () => { record = await this.update({ ...record, prepared_commit: undefined, prepared_commit_request: undefined }); }, undefined,
+              async prepared => { record = await update({ ...record, prepared_commit: prepared, prepared_commit_request: args.commit }); },
+              async () => { record = await update({ ...record, prepared_commit: undefined, prepared_commit_request: undefined }); }, undefined,
               async prepared => { await assertAuthority(); const latest = await this.read(record.merge_id); if (digest(latest.prepared_commit) !== digest(prepared)) throw new Error("signed integration commit authority changed"); await this.bindings(record, false); });
-            record = await this.update({ ...record, prepared_commit: undefined, prepared_commit_request: undefined, prepared_merge: undefined, state: "preparing", conflicts: [] });
+            record = await update({ ...record, prepared_commit: undefined, prepared_commit_request: undefined, prepared_merge: undefined, state: "preparing", conflicts: [] });
           } else {
             const conflicts = lines(await git(["diff", "--name-only", "--diff-filter=U"], record.source_worktree));
-            record = await this.update({ ...record, state: conflicts.length ? "needs_resolution" : "needs_commit", conflicts });
+            record = await update({ ...record, state: conflicts.length ? "needs_resolution" : "needs_commit", conflicts });
             return this.output(record);
           }
         } else if (args.commit && !recoveredCommit) throw new Error("Merge Prep commit metadata is only valid for its signed pending target merge");
@@ -162,11 +165,11 @@ export class MergeWorkflowStore {
         if (!await ancestor(record.target_binding.head, await git(["rev-parse", "HEAD"], record.source_worktree), record.source_worktree)) {
           const currentHead = await git(["rev-parse", "HEAD"], record.source_worktree);
           const result = await prepareMerge(record.source_worktree, record.target_binding.head, "ort",
-            async prepared => { record = await this.update({ ...record, state: "preparing", prepared_merge: prepared, ...(record.ready_inputs ? {} : { ready_inputs: undefined, integration_inputs: undefined, gates: [] }) }); },
-            async () => { record = await this.update({ ...record, prepared_merge: undefined, state: "failed", failure: "target merge preparation was rejected" }); },
+            async prepared => { record = await update({ ...record, state: "preparing", prepared_merge: prepared, ...(record.ready_inputs ? {} : { ready_inputs: undefined, integration_inputs: undefined, gates: [] }) }); },
+            async () => { record = await update({ ...record, prepared_merge: undefined, state: "failed", failure: "target merge preparation was rejected" }); },
             record.source_binding.branch, record.source_binding.commonGitDir, currentHead, record.source_binding.gitDir, undefined, mergeId,
             async prepared => { await assertAuthority(); await this.bindings(record, false); const latest = await this.read(mergeId); if (digest(latest.prepared_merge) !== digest(prepared)) throw new Error("signed target merge authority changed"); });
-          record = await this.update({ ...record, state: result.status === "conflicts" ? "needs_resolution" : "needs_commit", conflicts: result.conflicts });
+          record = await update({ ...record, state: result.status === "conflicts" ? "needs_resolution" : "needs_commit", conflicts: result.conflicts });
           return this.output(record);
         }
         const inputs = await captureInputs(record.source_worktree, record.captured_policy);
@@ -174,26 +177,27 @@ export class MergeWorkflowStore {
           const retained = await this.associateBookkeepingInputs(record, inputs);
           if (retained) {
             const ready = { ...retained, state: "ready" as const, failure: undefined };
-            if (digest(ready) !== digest(record)) record = await this.update(ready);
+            if (digest(ready) !== digest(record)) record = await update(ready);
             await this.assertReady(record); return this.output(record, true);
           }
         }
         if (record.state === "failed" && digest(inputs) === digest(record.attempted_inputs)) throw new Error("failed prep inputs are unchanged; repair a relevant source or dependency input before retrying");
-        record = await this.update({ ...record, state: "verifying", ready_inputs: undefined, integration_inputs: undefined, attempted_inputs: inputs, gates: [], failure: undefined });
+        record = await update({ ...record, state: "verifying", ready_inputs: undefined, integration_inputs: undefined, attempted_inputs: inputs, gates: [], failure: undefined });
         try {
           await git(["diff", "--check", record.target_binding.head, inputs.source.head], record.source_worktree);
           for (const scope of record.scopes) {
             await assertAuthority(); await this.bindings(record, false); await this.assertInputs(record, inputs);
             await prepareScopeOutputs(record.source_worktree, record.captured_policy, scope);
             const command = record.captured_policy.commands[scope], result = await this.runner(command, record.source_worktree);
-            record = await this.update({ ...record, gates: [...record.gates, { scope, commandSha256: hash(command), exitCode: result.exitCode, stdoutSha256: hash(result.stdout), stderrSha256: hash(result.stderr) }] });
+            record = await update({ ...record, gates: [...record.gates, { scope, commandSha256: hash(command), exitCode: result.exitCode, stdoutSha256: hash(result.stdout), stderrSha256: hash(result.stderr) }] });
             if (result.exitCode !== 0) throw new Error(`${scope} merge prep gate failed (exit ${result.exitCode})`);
             await assertAuthority(); await this.bindings(record, false); await this.assertInputs(record, inputs);
           }
-          record = await this.update({ ...record, state: "ready", ready_inputs: inputs });
+          record = await update({ ...record, state: "ready", ready_inputs: inputs });
           return this.output(record, true);
         } catch (error) {
-          record = await this.update({ ...record, state: "failed", ready_inputs: undefined, failure: (error as Error).message });
+          await assertAuthority();
+          record = await update({ ...record, state: "failed", ready_inputs: undefined, failure: (error as Error).message });
           return this.output(record, false);
         }
       });
@@ -206,9 +210,9 @@ export class MergeWorkflowStore {
   /** Recover an older signed Prep candidate without trusting caller-supplied source evidence. */
   async reconcileImplementation(args: { merge_id: string; session_id: string; intent_id: string }) {
     this.session(args.session_id); safeId(args.merge_id); safeId(args.intent_id);
-    return this.lock(args.merge_id, args.session_id, async assertOperation => {
+    return this.lock(args.merge_id, args.session_id, async (assertOperation, operationToken) => {
       const record = await this.read(args.merge_id); this.match(record, args);
-      return this.resources(record, async assertResources => {
+      return this.resources(record, operationToken, async assertResources => {
         const assertAuthority = async () => { await assertOperation(); await assertResources(); };
         await assertNoOperation(record.source_worktree); await assertNoOperation(record.target_worktree);
         const targetHead = await git(["rev-parse", "HEAD"], record.target_worktree);
@@ -255,42 +259,46 @@ export class MergeWorkflowStore {
 
   async back(args: MergeBackArgs): Promise<MergeStatus> {
     this.session(args.session_id); safeId(args.merge_id);
-    return this.lock(args.merge_id, args.session_id, async assertOperation => {
+    return this.lock(args.merge_id, args.session_id, async (assertOperation, operationToken) => {
       let record = await this.read(args.merge_id); this.match(record, args);
       if (!["ready", "integrating", "merged"].includes(record.state) || !record.ready_inputs) throw new Error("Merge Back requires a successful current ready Merge Prep");
       if (record.state === "merged") {
         await this.assertHistoricalMerge(record);
         if (record.temporary_stashes?.some(stash => stash.state !== "restored")) {
-          record = await this.resources(record, async assertResources => this.restoreParkedStrays(record, async () => {
+          record = await this.resources(record, operationToken, async assertResources => this.restoreParkedStrays(record, async () => {
             await assertOperation(); await assertResources();
           }));
         }
-        if (record.cleanup?.removed_worktrees.length && record.cleanup.retained_worktrees.length === 0) return this.output(record, true);
-        return this.cleanupMergedChain(record, assertOperation);
+        if (record.cleanup?.removed_worktrees.length && record.cleanup.retained_worktrees.length === 0) {
+          await this.closeCompletedRetry(record, assertOperation, operationToken);
+          return this.output(record, true);
+        }
+        return this.cleanupMergedChain(record, assertOperation, operationToken);
       }
       record = await this.finalizeSelected(record, args.finalization, assertOperation);
-      record = await this.resources(record, async assertResources => {
-        await assertOperation(); await assertResources();
+      record = await this.resources(record, operationToken, async assertResources => {
+        const assertAuthority = async () => { await assertOperation(); await assertResources(); };
+        await assertAuthority();
         if (record.state !== "merged") {
           const inputs = await captureInputs(record.source_worktree, record.captured_policy);
           const retained = await this.associateBookkeepingInputs(record, inputs);
           if (!retained) throw new Error("merge prep product or dependency inputs changed; readiness is stale; continue the same Merge Prep");
-          if (digest(retained) !== digest(record)) record = await this.update(retained);
+          if (digest(retained) !== digest(record)) record = await this.update(retained, assertAuthority);
         }
         const targetHead = await git(["rev-parse", "HEAD"], record.target_worktree), sourceHead = this.deliveryInputs(record)!.source.head;
         await this.assertReady(record, targetHead === sourceHead);
         if (targetHead !== sourceHead) {
-          record = await this.update({ ...record, state: "integrating" });
-          await assertOperation(); await assertResources(); await this.assertReady(record);
+          record = await this.update({ ...record, state: "integrating" }, assertAuthority);
+          await this.assertReady(record); await assertAuthority();
           // git() isolates hooks, external configuration, filters and ambient Git redirection.
           await git(["merge", "--ff-only", sourceHead], record.target_worktree);
           await this.assertReady(record, true);
         }
-        record = await this.update({ ...record, state: "merged", integrated_head: sourceHead });
-        return this.restoreParkedStrays(record, async () => { await assertOperation(); await assertResources(); });
+        record = await this.update({ ...record, state: "merged", integrated_head: sourceHead }, assertAuthority);
+        return this.restoreParkedStrays(record, assertAuthority);
       });
       // Release integration resources before taking independent, exact cleanup guards.
-      return this.cleanupMergedChain(record, assertOperation);
+      return this.cleanupMergedChain(record, assertOperation, operationToken);
     });
   }
 
@@ -416,7 +424,7 @@ export class MergeWorkflowStore {
     return [...candidates.values()];
   }
 
-  private async cleanupMergedChain(record: MergeRecord, assertOperation: () => Promise<void>): Promise<MergeStatus> {
+  private async cleanupMergedChain(record: MergeRecord, assertOperation: () => Promise<void>, operationToken: string): Promise<MergeStatus> {
     let cleanup: WorktreeCleanupResult;
     try {
       const candidates = await this.cleanupCandidates(record);
@@ -424,8 +432,15 @@ export class MergeWorkflowStore {
         { removed_worktrees: [], retained_worktrees: [{ worktree: record.source_worktree, reason: "legacy or unregistered worktree; automatic cleanup applies only to new creation records" }] };
     } catch (error) { cleanup = { removed_worktrees: record.cleanup?.removed_worktrees ?? [], retained_worktrees: [{ worktree: record.source_worktree, reason: (error as Error).message }] }; }
     await assertOperation();
-    if (digest(cleanup) !== digest(record.cleanup ?? null)) record = await this.update({ ...record, cleanup });
+    if (digest(cleanup) !== digest(record.cleanup ?? null)) record = await this.update({ ...record, cleanup, cleanup_lease_token: operationToken }, assertOperation);
+    else await this.closeCompletedRetry(record, assertOperation, operationToken);
     return this.output(record, true);
+  }
+
+  private async closeCompletedRetry(record: MergeRecord, assertOperation: () => Promise<void>, operationToken: string) {
+    if (record.temporary_stashes?.some(stash => stash.state !== "restored")) return;
+    await assertOperation();
+    await putAuthorizedOnceExact(this.dataRoot, "merge-lease-closures", operationToken, { merge_id: record.merge_id, session_id: record.session_id });
   }
 
   private async operationLeaseStatus(record: MergeRecord): Promise<MergeOperationLeaseStatus> {
@@ -559,24 +574,22 @@ export class MergeWorkflowStore {
         }
       }
       if (!stashes.length) return record;
-      await assertAuthority();
-      record = await this.update({ ...record, temporary_stashes: stashes });
+      record = await this.update({ ...record, temporary_stashes: stashes }, assertAuthority);
     }
     for (const stash of record.temporary_stashes!) {
       if (stash.state !== "parking") continue;
       if (stash.side === "source" && sourceHasUnfinishedRun) throw new Error("Resolve untracked files in the unfinished source task before Merge Prep");
       const { side } = stash, worktree = record[`${side}_worktree`], binding = record[`${side}_binding`];
-      await assertAuthority();
       await assertWorktreeBinding(worktree, binding.branch, binding.commonGitDir, stash.head, false, binding.gitDir);
       await assertNoOperation(worktree);
-      const stash_oid = await parkMergeStrays(worktree, stash);
       await assertAuthority();
+      const stash_oid = await parkMergeStrays(worktree, stash);
       const remaining = await remainingStrayPath(worktree, stash);
       if (remaining) {
-        if (stash_oid !== stash.stash_oid) record = await this.updateTemporaryStash(record, { ...stash, stash_oid });
+        if (stash_oid !== stash.stash_oid) record = await this.updateTemporaryStash(record, { ...stash, stash_oid }, assertAuthority);
         throw new Error("Temporary merge stash " + stash_oid + " is retained. Resolve the file still at " + JSON.stringify(remaining) + " in " + worktree + " before retrying");
       }
-      record = await this.updateTemporaryStash(record, { ...stash, state: "parked", stash_oid });
+      record = await this.updateTemporaryStash(record, { ...stash, state: "parked", stash_oid }, assertAuthority);
     }
     return record;
   }
@@ -590,19 +603,19 @@ export class MergeWorkflowStore {
       try {
         await assertWorktreeBinding(worktree, binding.branch, binding.commonGitDir, record.integrated_head, false, binding.gitDir);
         await assertNoOperation(worktree);
+        await assertAuthority();
         await restoreMergeStrays(worktree, stash);
       } catch (error) {
         restored.state = "restore_blocked";
         restored.failure = (error as Error).message;
       }
-      await assertAuthority();
-      if (digest(stash) !== digest(restored)) record = await this.updateTemporaryStash(record, restored);
+      if (digest(stash) !== digest(restored)) record = await this.updateTemporaryStash(record, restored, assertAuthority);
     }
     return record;
   }
 
-  private async updateTemporaryStash(record: MergeRecord, updated: TemporaryMergeStash) {
-    return this.update({ ...record, temporary_stashes: record.temporary_stashes!.map(stash => stash.side === updated.side ? updated : stash) });
+  private async updateTemporaryStash(record: MergeRecord, updated: TemporaryMergeStash, assertAuthority: () => Promise<void>) {
+    return this.update({ ...record, temporary_stashes: record.temporary_stashes!.map(stash => stash.side === updated.side ? updated : stash) }, assertAuthority);
   }
 
   /** Rules captured by Prep can excuse records, never new product or dependency inputs. */
@@ -622,7 +635,7 @@ export class MergeWorkflowStore {
       { kind: "source", from_head: current.source.head, to_head: inputs.source.head }] };
   }
 
-  private async advanceBookkeepingTarget(record: MergeRecord): Promise<MergeRecord> {
+  private async advanceBookkeepingTarget(record: MergeRecord, assertAuthority: () => Promise<void>): Promise<MergeRecord> {
     const before = record.target_binding, actual = await assertWorktreeBinding(record.target_worktree, record.target_branch,
       before.commonGitDir, undefined, false, before.gitDir);
     if (actual.head === before.head) return record;
@@ -630,7 +643,7 @@ export class MergeWorkflowStore {
     if (!policy?.bookkeeping || !await bookkeepingHistoryValid(record.target_worktree, before.head, actual.head, policy))
       throw new Error("pinned target changed beyond bookkeeping; start fresh Merge Prep for the product inputs");
     return this.update({ ...record, target_binding: actual, bookkeeping_extensions: [...(record.bookkeeping_extensions ?? []),
-      { kind: "target", from_head: before.head, to_head: actual.head }] });
+      { kind: "target", from_head: before.head, to_head: actual.head }] }, assertAuthority);
   }
 
   private async finalizeSelected(record: MergeRecord, requested: MergeFinalizationInput | undefined, assertOperation: () => Promise<void>): Promise<MergeRecord> {
@@ -646,7 +659,7 @@ export class MergeWorkflowStore {
       if (pending && !selection && !record.finalizations?.some(receipt => receipt.finalization_id === pending!.selection.finalization_id)
           && !await new BookkeepingFinalizationStore(this.dataRoot).hasStarted({ finalization_id: pending.selection.finalization_id!, session_id: record.session_id, worktree })
           && await git(["rev-parse", "HEAD"], worktree) === pending.expected_head && !await git(["status", "--porcelain"], worktree)) {
-        await assertOperation(); record = await this.retireFinalizationRequest(record, side); pending = undefined;
+        record = await this.retireFinalizationRequest(record, side, assertOperation); pending = undefined;
       }
       if (pending && selection && record.finalizations?.some(receipt => receipt.finalization_id === pending!.selection.finalization_id)) {
         const worktree = side === "source" ? record.source_worktree : record.target_worktree;
@@ -665,7 +678,7 @@ export class MergeWorkflowStore {
         if (expected && actualHead !== expected && !await bookkeepingHistoryValid(worktree, expected, actualHead, record.captured_policy.commit!))
           throw new Error("finalization cannot adopt changed product HEAD; continue Merge Prep");
         pending = { selection: { ...selection, finalization_id: selection.finalization_id ?? `finalization-${record.merge_id}-${side}-${record.revision}` }, expected_head: actualHead };
-        record = await this.update({ ...record, finalization_requests: { ...record.finalization_requests, [side]: pending } });
+        record = await this.update({ ...record, finalization_requests: { ...record.finalization_requests, [side]: pending } }, assertOperation);
       }
       if (!pending || record.finalizations?.some(receipt => receipt.finalization_id === pending!.selection.finalization_id)) continue;
       await assertOperation();
@@ -675,19 +688,18 @@ export class MergeWorkflowStore {
         { policy: record.captured_policy, expected_head: pending.expected_head, expected_binding: binding });
       } catch (error) {
         if (!await new BookkeepingFinalizationStore(this.dataRoot).hasStarted({ finalization_id: pending.selection.finalization_id!, session_id: record.session_id, worktree })) {
-          await assertOperation(); record = await this.retireFinalizationRequest(record, side);
+          record = await this.retireFinalizationRequest(record, side, assertOperation);
         }
         throw error;
       }
-      await assertOperation();
-      record = await this.update({ ...record, finalizations: [...(record.finalizations ?? []), receipt] });
+      record = await this.update({ ...record, finalizations: [...(record.finalizations ?? []), receipt] }, assertOperation);
     }
     return record;
   }
 
-  private async retireFinalizationRequest(record: MergeRecord, side: "source" | "target") {
+  private async retireFinalizationRequest(record: MergeRecord, side: "source" | "target", assertOperation: () => Promise<void>) {
     const requests = { ...record.finalization_requests }; delete requests[side];
-    return this.update({ ...record, finalization_requests: Object.keys(requests).length ? requests : undefined });
+    return this.update({ ...record, finalization_requests: Object.keys(requests).length ? requests : undefined }, assertOperation);
   }
 
   private assertRecordContinuity(current: MergeRecord, previous: MergeRecord) {
@@ -704,17 +716,26 @@ export class MergeWorkflowStore {
     }
   }
 
-  private async lock<T>(id: string, session: string, action: (assert: () => Promise<void>) => Promise<T>): Promise<T> {
+  private async lock<T>(id: string, session: string, action: (assert: () => Promise<void>, leaseToken: string) => Promise<T>): Promise<T> {
     const leaseId = hash(`merge-operation\0${id}`), leaseToken = randomUUID(), payload = { intentId: id, leaseToken, sessionId: session, operation: "integration", ownerPid: process.pid, ownerHost: os.hostname() };
-    if (this.activeOperations.has(leaseId)) throw new Error("merge operation is already active in this process");
-    this.activeOperations.add(leaseId);
+    await acquireAuthorizedLease(this.dataRoot, leaseId, payload);
+    this.activeOperations.set(leaseId, leaseToken);
     try {
-      await acquireAuthorizedLease(this.dataRoot, leaseId, payload);
-      try { return await action(async () => { if (digest(await readAuthorizedLease(this.dataRoot, leaseId)) !== digest(payload)) throw new Error("integration operation lease ownership changed"); }); }
-      finally { await releaseAuthorizedLease(this.dataRoot, leaseId, id, leaseToken); }
-    } finally { this.activeOperations.delete(leaseId); }
+      return await action(async () => { if (digest(await readAuthorizedLease(this.dataRoot, leaseId)) !== digest(payload)) throw new Error("integration operation lease ownership changed"); }, leaseToken);
+    } finally {
+      if (this.activeOperations.get(leaseId) === leaseToken) this.activeOperations.delete(leaseId);
+      await this.releaseLease(leaseId, id, leaseToken);
+    }
   }
-  private async resources<T>(record: MergeRecord, action: (assert: () => Promise<void>, sourceHasUnfinishedRun: boolean) => Promise<T>): Promise<T> {
+  private async releaseLease(id: string, mergeId: string, token: string) {
+    try { await releaseAuthorizedLease(this.dataRoot, id, mergeId, token); }
+    catch (error) {
+      // Expiry can release a generation and admit another caller before its old worker exits.
+      const current = await readAuthorizedLeaseState(this.dataRoot, id);
+      if (!current || (current.state === "held" && current.payload.leaseToken === token)) throw error;
+    }
+  }
+  private async resources<T>(record: MergeRecord, operationToken: string, action: (assert: () => Promise<void>, sourceHasUnfinishedRun: boolean) => Promise<T>): Promise<T> {
     const held: Array<{ id: string; payload: Record<string, unknown> & { intentId: string; leaseToken: string }; borrowed: boolean }> = [];
     try {
       const lifecycle = new LifecycleStore(this.dataRoot, this.runner), active = (await lifecycle.doctor()).activeRuns;
@@ -725,12 +746,12 @@ export class MergeWorkflowStore {
         if (owner.sessionId !== record.session_id) throw new Error("source Captain session ownership changed before its mutation fence");
         if (owner.branch !== record.source_binding.branch || !samePath(owner.commonGitDir, record.source_binding.commonGitDir) || !samePath(owner.gitDir, record.source_binding.gitDir)) throw new Error("source Captain owner Git binding diverged");
         const fenceId = hash(`worktree-mutation\0${owner.runId}`); if (held.some(lease => lease.id === fenceId)) return;
-        const fence = { intentId: record.merge_id, leaseToken: randomUUID(), sessionId: record.session_id, operation: "integration-worktree", ownerPid: process.pid, ownerHost: os.hostname() };
+        const fence = { intentId: record.merge_id, leaseToken: randomUUID(), sessionId: record.session_id, operation: "integration-worktree", ownerPid: process.pid, ownerHost: os.hostname(), mergeOperationToken: operationToken };
         await acquireAuthorizedLease(this.dataRoot, fenceId, fence); held.push({ id: fenceId, payload: fence, borrowed: false });
       };
       for (const owner of sourceOwners) await reserveFence(await lifecycle.status(owner.intentId));
       for (const binding of [record.source_binding, record.target_binding].sort((a, b) => resourceId(a.commonGitDir, a.branch).localeCompare(resourceId(b.commonGitDir, b.branch)))) {
-        const id = resourceId(binding.commonGitDir, binding.branch), payload = { intentId: record.merge_id, leaseToken: randomUUID(), sessionId: record.session_id, operation: "integration-branch", commonGitDir: binding.commonGitDir, targetBranch: binding.branch, targetOid: binding.head, ownerPid: process.pid, ownerHost: os.hostname() };
+        const id = resourceId(binding.commonGitDir, binding.branch), payload = { intentId: record.merge_id, leaseToken: randomUUID(), sessionId: record.session_id, operation: "integration-branch", commonGitDir: binding.commonGitDir, targetBranch: binding.branch, targetOid: binding.head, ownerPid: process.pid, ownerHost: os.hostname(), mergeOperationToken: operationToken };
         let existing: any; try { existing = await readAuthorizedLease(this.dataRoot, id); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
         if (existing) {
           if (binding.branch !== record.source_binding.branch) throw new Error("target branch is already leased by another Captain operation");
@@ -741,16 +762,22 @@ export class MergeWorkflowStore {
         } else { await acquireAuthorizedLease(this.dataRoot, id, payload); held.push({ id, payload, borrowed: false }); }
       }
       return await action(async () => { for (const lease of held) if (digest(await readAuthorizedLease(this.dataRoot, lease.id)) !== digest(lease.payload)) throw new Error("source or target branch lease ownership changed before integration mutation"); }, sourceOwners.length > 0);
-    } finally { for (const lease of held.reverse()) if (!lease.borrowed) await releaseAuthorizedLease(this.dataRoot, lease.id, lease.payload.intentId, lease.payload.leaseToken); }
+    } finally {
+      const releases = await Promise.allSettled(held.filter(lease => !lease.borrowed).map(lease =>
+        this.releaseLease(lease.id, lease.payload.intentId, lease.payload.leaseToken)));
+      const errors = releases.flatMap(release => release.status === "rejected" ? [release.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "could not release every merge resource lease");
+    }
   }
   private async initial(record: MergeRecord) {
     const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record.merge_id}-0`, record);
     try { await this.watermark(stored); return stored; }
     catch (error) { throw new MergeWorkflowError(stored.merge_id, error); }
   }
-  private async update(record: MergeRecord) {
+  private async update(record: MergeRecord, assertAuthority: () => Promise<void>) {
     const current = await this.read(record.merge_id); if (current.revision !== record.revision) throw new Error("signed merge workflow changed concurrently");
     const next = JSON.parse(JSON.stringify({ ...record, revision: current.revision + 1, previous_sha256: digest(current) })) as MergeRecord;
+    await assertAuthority();
     const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record.merge_id}-${next.revision}`, next); await this.watermark(stored); return stored;
   }
   private async watermark(record: MergeRecord) { await putAuthorizedOnceExact(this.dataRoot, "merge-watermarks", `${record.merge_id}-${record.revision}`, { merge_id: record.merge_id, revision: record.revision, sha256: digest(record) }); }
