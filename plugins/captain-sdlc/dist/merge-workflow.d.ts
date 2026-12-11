@@ -91,6 +91,7 @@ export type MergeRecord = {
     failure?: string;
     integrated_head?: string;
     cleanup?: WorktreeCleanupResult;
+    cleanup_lease_token?: string;
 };
 export type MergeLeaseOwner = {
     pid?: number;
@@ -162,6 +163,7 @@ export declare class MergeWorkflowStore {
     private compactEvidence;
     private cleanupCandidates;
     private cleanupMergedChain;
+    private closeCompletedRetry;
     private operationLeaseStatus;
     recoverStaleLease(args: MergeLeaseRecoveryArgs): Promise<{
         merge_id: string;
@@ -191,6 +193,7 @@ export declare class MergeWorkflowStore {
     private retireFinalizationRequest;
     private assertRecordContinuity;
     private lock;
+    private releaseLease;
     private resources;
     private initial;
     private update;

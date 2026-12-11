@@ -66,9 +66,11 @@ only under the user's existing commit authorization, keeping version/changelog/t
 Do not substitute raw Git merges, automatically abort/reset, or start a new operation to evade
 a rejection.
 
-For a leased merge operation, read `captain_merge_status.operation_lease`, including owner
-information and `recovery.args`. Verify the previous owner is stopped; never recover active or
-foreign ownership. Call `captain_recover_merge_lease` with those exact arguments, then continue
+Merge leases expire after 48 hours. Run Merge Prep normally to acquire available resources,
+including those held by an expired Merge operation. A fresh Prep can omit the old `merge_id`.
+If an unexpired lease blocks an existing operation, read `captain_merge_status.operation_lease`,
+including owner information and `recovery.args`. Verify the previous owner is stopped before
+manually recovering the lease. Call `captain_recover_merge_lease` with those exact arguments, then continue
 the same `merge_id`. This recovery preserves Git refs and readiness and does not need repeated
 permission within the authorized operation. For legacy leases, supply `confirm_owner_stopped`
 only after independently establishing that fact. Never guess identifiers, edit lease files, or

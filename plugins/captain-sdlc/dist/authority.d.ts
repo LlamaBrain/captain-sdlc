@@ -6,6 +6,12 @@ type LeasePayload = {
 export declare function writeAuthorized(root: string, bucket: string, id: string, payload: unknown): Promise<void>;
 export declare function readAuthorized<T>(root: string, bucket: string, id: string): Promise<T>;
 export declare function putAuthorizedOnceExact<T>(root: string, bucket: string, id: string, payload: T): Promise<T>;
+type LeaseSnapshot<T extends LeasePayload = LeasePayload> = {
+    state: "held" | "released";
+    payload: T;
+    revision: number | null;
+    acquiredAt?: number;
+};
 export declare function readAuthorizedLease<T extends LeasePayload>(root: string, id: string): Promise<T>;
 export declare function readAuthorizedLeaseState<T extends LeasePayload>(root: string, id: string): Promise<{
     state: "held" | "released";
@@ -19,12 +25,11 @@ export declare function releaseAuthorizedLeaseAtGeneration(root: string, id: str
 /** Authenticate existing evidence without bootstrapping keys or checkpoints. */
 export declare function readAuthorizedReadOnly<T>(root: string, bucket: string, id: string): Promise<T>;
 /** Inspect signed lease ownership without migration, watermark publication or recovery. */
-export declare function readAuthorizedLeaseSnapshotReadOnly<T extends LeasePayload>(root: string, id: string): Promise<{
-    state: "held" | "released";
-    payload: T;
-    revision: number | null;
+export declare function readAuthorizedLeaseSnapshotReadOnly<T extends LeasePayload>(root: string, id: string, options?: {
+    effective: true;
+}): Promise<(LeaseSnapshot<T> & {
     legacy: boolean;
-} | undefined>;
+}) | undefined>;
 /** Preserve the existing public read-only lease result shape. */
 export declare function readAuthorizedLeaseStateReadOnly<T extends LeasePayload>(root: string, id: string): Promise<{
     state: "held" | "released";

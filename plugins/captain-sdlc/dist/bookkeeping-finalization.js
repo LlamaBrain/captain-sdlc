@@ -215,7 +215,7 @@ export class BookkeepingFinalizationStore {
         try {
             await this.assertNoOwner(record.before, record.finalization_id);
             for (const spec of record.lease_specs) {
-                const payload = this.leasePayload(record, spec), existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, spec.id);
+                const payload = this.leasePayload(record, spec), existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, spec.id, { effective: true });
                 if (existing?.state === "held") {
                     if (existing.legacy || digest(existing.payload) !== digest(payload))
                         throw new Error("bookkeeping branch or worktree resource is already leased by another owner");

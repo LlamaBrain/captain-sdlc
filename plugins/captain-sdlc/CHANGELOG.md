@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- Expire Merge leases after 48 hours, reclaim expired resources through fresh Merge Prep, and close remaining leases after Merge Back records completion (v0.12.2).
+
 - Verify a deterministic absent PID in the synthetic Windows stopped-owner recovery fixture while preserving live and foreign-owner rejection checks (v0.11.3).
 
 - Retain consumer policy proposals in their owning private repository or local review artifacts (v0.11.2).

@@ -58,7 +58,8 @@ blocks restoration, Captain retains the stash and reports the affected worktree 
 OID. Resolve the obstruction and retry the same Back, or use that OID to recover the file
 under a different name. Git keeps the stash available after restoration.
 
-If a stale operation lease blocks Back, read `captain_merge_status.operation_lease`, including
+After the 48-hour lease expires, retry Back with the same `merge_id`. If an unexpired
+operation lease still blocks Back, read `captain_merge_status.operation_lease`, including
 owner information and `recovery.args`. Verify the previous owner is stopped and call
 `captain_recover_merge_lease` with those exact arguments, then resume Back with the same `merge_id`
 and existing authority. No repeated permission is needed for this recovery that preserves Git refs
