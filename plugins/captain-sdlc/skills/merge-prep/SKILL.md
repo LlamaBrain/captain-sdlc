@@ -83,6 +83,11 @@ use implementation-scoped `captain_abort_merge` to recover a merge-workflow leas
 If the owner cannot be verified or recovery is rejected, diagnose the invariant and change the
 relevant input before retrying; report a genuine unresolved blocker once.
 
+For a completed Back with an eligible closure in `operation_lease.recovery`,
+use the exact returned recovery arguments to finish releasing that generation.
+Closure evidence establishes the end of the operation. Lease age alone supplies
+no authorization to release an interrupted operation.
+
 Resume Prep after the pending merge/resolution is committed. Captain runs the existing merge
 strictness checks from captured committed policy; caller-supplied commands cannot replace them.
 After a failure, repair its diagnosed cause within the approved scope before retrying. Retain

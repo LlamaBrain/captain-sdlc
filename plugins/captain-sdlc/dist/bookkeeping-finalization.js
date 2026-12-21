@@ -41,6 +41,7 @@ export class BookkeepingFinalizationStore {
                 await assertSafeGitAttributesInWorktree(before.topLevel, normalized.paths);
                 assertReviewedFiles(await captureSnapshot(before.topLevel, normalized.paths), normalized.expected_snapshot);
             }
+            await options.assert_owner?.();
             return await this.attempt(id, normalized.session_id, async (assertAttempt) => {
                 let record = await this.optionalRead(id);
                 if (record) {
@@ -66,26 +67,31 @@ export class BookkeepingFinalizationStore {
                     const snapshot = await captureSnapshot(before.topLevel, normalized.paths);
                     if (normalized.expected_snapshot)
                         assertReviewedFiles(snapshot, normalized.expected_snapshot);
+                    await options.assert_owner?.();
                     const indexTree = await git(["write-tree"], before.topLevel);
                     await assertWorktreeBinding(before.topLevel, before.branch, before.commonGitDir, before.head, false, before.gitDir);
                     const leaseSpecs = [
                         { id: hash(`${path.resolve(before.commonGitDir)}\0refs/heads/${before.branch}`.toLowerCase()), token: randomUUID(), operation: "bookkeeping-branch" },
                         { id: hash(`bookkeeping-worktree\0${path.resolve(before.commonGitDir)}\0${path.resolve(before.gitDir)}`.toLowerCase()), token: randomUUID(), operation: "bookkeeping-worktree" },
                     ].sort((a, b) => a.id.localeCompare(b.id));
+                    await options.assert_owner?.();
                     record = await this.initial({ schema_version: 1, finalization_id: id, revision: 0, ...normalized, state: "pending", request_sha256: digest(normalized), before, policy, policy_sha256: digest(policy), snapshot, index_tree: indexTree, lease_specs: leaseSpecs, stash_marker: `Captain bookkeeping ${id} ${randomUUID()}`, evidence: [{ kind: "snapshot_captured", at: new Date().toISOString() }] });
                 }
                 const original = record;
                 return this.resources(record, async (generations) => {
+                    await options.assert_owner?.();
                     record = await this.update({ ...record, lease_generations: generations, evidence: [...record.evidence, { kind: "resource_generations_acquired", generations }] });
-                    const assertAuthority = async () => { await assertExpectedBinding(record.worktree, options.expected_binding ?? record.before); await assertAttempt(); await this.assertResources(record); await this.assertNoOwner(record.before, id); };
+                    const assertAuthority = async () => { await assertExpectedBinding(record.worktree, options.expected_binding ?? record.before); await assertAttempt(); await this.assertResources(record); await this.assertNoOwner(record.before, id); await options.assert_owner?.(); };
                     await assertAuthority();
                     await assertWorktreeBinding(record.worktree, record.before.branch, record.before.commonGitDir, undefined, false, record.before.gitDir);
                     await assertNoOperation(record.worktree);
                     if (record.disposition === "commit") {
                         if (record.prepared_commit) {
                             const prepared = record.prepared_commit, actualHead = await git(["rev-parse", "HEAD"], record.worktree);
-                            if (actualHead === prepared.candidate)
+                            if (actualHead === prepared.candidate) {
+                                await assertAuthority();
                                 await reconcilePreparedCommit(record.worktree, prepared, record.before.branch, record.before.commonGitDir, record.before.gitDir);
+                            }
                             else if (actualHead === prepared.preCommitHead) {
                                 await assertWorkingSnapshot(record);
                                 await applyPreparedCommit(record.worktree, prepared, record.before.branch, record.before.commonGitDir, record.before.gitDir, async () => { await assertAuthority(); });
@@ -95,8 +101,9 @@ export class BookkeepingFinalizationStore {
                         }
                         else {
                             await assertUnchanged(record);
-                            await commitAtomic(record.worktree, record.paths, record.subject, "Completes", record.task_id, record.policy.commit, [], record.before.branch, record.before.commonGitDir, record.before.head, record.before.gitDir, async (prepared) => { await assertAuthority(); await assertWorkingSnapshot(record); record = await this.update({ ...record, state: "commit_prepared", prepared_commit: prepared, evidence: [...record.evidence, { kind: "commit_candidate_authorized", candidate: prepared.candidate, tree: prepared.tree }] }); }, undefined, this.hooks.afterCommitRefUpdate, async (prepared) => { await assertAuthority(); const signed = await this.read(id); if (digest(signed.prepared_commit) !== digest(prepared))
-                                throw new Error("bookkeeping prepared candidate authority changed"); await assertWorkingSnapshot(record); });
+                            await assertAuthority();
+                            await commitAtomic(record.worktree, record.paths, record.subject, "Completes", record.task_id, record.policy.commit, [], record.before.branch, record.before.commonGitDir, record.before.head, record.before.gitDir, async (prepared) => { await assertWorkingSnapshot(record); await assertAuthority(); record = await this.update({ ...record, state: "commit_prepared", prepared_commit: prepared, evidence: [...record.evidence, { kind: "commit_candidate_authorized", candidate: prepared.candidate, tree: prepared.tree }] }); }, undefined, this.hooks.afterCommitRefUpdate, async (prepared) => { const signed = await this.read(id); if (digest(signed.prepared_commit) !== digest(prepared))
+                                throw new Error("bookkeeping prepared candidate authority changed"); await assertWorkingSnapshot(record); await assertAuthority(); });
                         }
                         const after = await assertWorktreeBinding(record.worktree, record.before.branch, record.before.commonGitDir, record.prepared_commit.candidate, true, record.before.gitDir);
                         if (!await bookkeepingCommitValid(record.worktree, record.before.head, after.head, record.subject, record.policy.commit))
@@ -107,11 +114,12 @@ export class BookkeepingFinalizationStore {
                     let stashOid = await findStash(record);
                     if (!stashOid) {
                         await assertUnchanged(record);
+                        await assertAuthority();
                         if (record.state !== "stash_prepared")
                             record = await this.update({ ...record, state: "stash_prepared", evidence: [...record.evidence, { kind: "stash_marker_authorized", marker: record.stash_marker }] });
-                        await assertAuthority();
                         await assertUnchanged(record);
                         await assertSafeGitAttributesInWorktree(record.worktree, record.paths);
+                        await assertAuthority();
                         await git(["stash", "push", "--include-untracked", "--message", record.stash_marker, "--", ...record.paths], record.worktree);
                         await this.hooks.afterStash?.();
                         stashOid = await findStash(record);
@@ -122,8 +130,10 @@ export class BookkeepingFinalizationStore {
                     const after = await assertWorktreeBinding(record.worktree, record.before.branch, record.before.commonGitDir, record.before.head, true, record.before.gitDir);
                     await assertAuthority();
                     return this.update({ ...record, state: "stashed", after, stash_oid: stashOid, evidence: [...record.evidence, { kind: "bookkeeping_stash_parked", oid: stashOid, marker: record.stash_marker, auto_drop: false }] });
-                }).catch(async (error) => { const current = await this.read(original.finalization_id); if (!terminal(current))
-                    await this.update({ ...current, evidence: [...current.evidence, { kind: "recovery_required", message: String(error.message), at: new Date().toISOString() }] }); throw error; });
+                }).catch(async (error) => { const current = await this.read(original.finalization_id); if (!terminal(current)) {
+                    await options.assert_owner?.();
+                    await this.update({ ...current, evidence: [...current.evidence, { kind: "recovery_required", message: String(error.message), at: new Date().toISOString() }] });
+                } throw error; });
             });
         }
         catch (error) {

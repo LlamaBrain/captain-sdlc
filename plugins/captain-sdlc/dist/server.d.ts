@@ -41,7 +41,7 @@ export type CaptainBeginDependencies = {
 export declare function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies?: CaptainBeginDependencies): Promise<Run>;
 export { captainCancelFailedBegin };
 export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
-    activeRuns: Pick<Run, "intentId" | "branch" | "status" | "projectRoot" | "worktreePath" | "phase" | "sessionId" | "turnId" | "taskId">[];
+    activeRuns: Pick<Run, "status" | "intentId" | "branch" | "projectRoot" | "worktreePath" | "phase" | "sessionId" | "turnId" | "taskId">[];
     pausedHandoffs: {
         worktreeState?: {
             head: string;

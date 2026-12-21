@@ -43,6 +43,16 @@ export type CommitPolicy = {
     changelog_files: string[];
     bookkeeping?: BookkeepingPolicy;
 };
+export type CompatibilityFeedbackInput = {
+    choice: "confirm-major" | "reject-major" | "revise";
+    actor: string;
+    humanFeedback: string;
+    allFindings: boolean;
+    reportDigest: string;
+    findingDigest: string;
+    reviewedRevision: string;
+    compatibilityBase: string;
+};
 export type HitlCheck = {
     id: string;
     criterionId: string;
@@ -679,6 +689,8 @@ export declare class LifecycleStore {
     runCheck(intentId: string, scope: string, ticketFilter?: string): Promise<Run>;
     prove(intentId: string): Promise<Run>;
     private proveAttempt;
+    private nativeReleaseIntent;
+    adjudicateCompatibility(intentId: string, input: CompatibilityFeedbackInput): Promise<Run>;
     private isFrozenPlan;
     assertFrozenScope(intentId: string): Promise<void>;
     recordPlanReview(intentId: string, input: {

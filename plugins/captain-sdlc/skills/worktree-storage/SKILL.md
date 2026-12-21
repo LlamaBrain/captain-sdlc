@@ -38,6 +38,19 @@ rule is also supported when that belongs to the authorized task.
 
    Send the producer's output to the returned `build_output_path`. For example, pass that path to `dotnet publish --output`. The helper binds this root as the checkout's fixed slot and clears its prior ignored generated contents before rebuilding. A later attempt cannot allocate another task or timestamp directory by changing `--root`. Tracked source, worktree stores, repository metadata, reparse targets, and nested repositories are protected. The same command supports the primary checkout without registering it for removal. Keep compiler dependency caches in their normal stable directories; do not copy them into retained artifact snapshots.
 
+   Release coordinators can prepare the fixed output slot of an unregistered
+   detached preview by pinning a full commit OID:
+
+   ```text
+   node <plugin>/scripts/worktree-storage.mjs prepare-output --worktree <preview> --root artifacts/active --detached-head <full-commit-oid>
+   ```
+
+   The helper verifies detached HEAD and checkout identity around output
+   preparation, retains tracked-source, ignored-output and link guards, and
+   records the output slot only. For an enrolled preview, the requested root
+   must appear in the pinned `codex-policy.json` under
+   `outputRetention.roots.build`. The coordinator owns the preview lifecycle.
+
 3. Keep test result files, build reports, source OIDs and hashes as compact proof. Full development binaries and copied worktrees are disposable. Preserve a full release artifact only when the project's release policy requires it, in the release destination selected by that policy.
 
 4. After the task and all originally required checks/HITL are complete, perform its authorized ordinary merge. A Prep-only request stops at readiness. Once the merge has landed, change the command's working directory to the retained target and run:

@@ -30,6 +30,7 @@ export type FinalizationOptions = {
     policy?: ProjectPolicy;
     expected_head?: string;
     expected_binding?: Pick<Binding, "branch" | "commonGitDir" | "gitDir" | "topLevel">;
+    assert_owner?: () => Promise<void>;
 };
 type Binding = Awaited<ReturnType<typeof assertWorktreeBinding>>;
 export type FinalizationPathSnapshot = {

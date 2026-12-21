@@ -255,3 +255,25 @@ operator selectors. It preserves the ORIGINAL signed root/session graph, publish
 the standard cancellation fence, records operator revocation without claiming the
 old client stopped, and retains the same worktrees. Any progressed task or active
 attempt remains refused; never supply a false confirm_owner_stopped value.
+
+## Branch-driven compatibility evidence
+
+Use the native release-intent adapter selected by the committed consumer policy.
+Preserve the managed-host, executable and dependency pins. Captain supplies the
+captured base, HEAD, tree and authority to the pinned host through standard input.
+Read the signed classification, report digest and coverage gaps.
+
+For `needs_human`, show the report once and record the human's decision with
+`captain_adjudicate_compatibility`. Pass the existing intent, report and finding
+digests, compatibility base and reviewed revision. Use the recorded feedback again
+when the finding and revisions are unchanged. Routine PATCH, MINOR and NONE use
+their captured automated gates. Release and merge still require their respective
+authorizations.
+
+## Orchestrator-governed repositories
+
+When committed HEAD has project policy and no SDK Codex policy, check the
+repository instructions for an adopted Orchestrator lifecycle. Follow that
+lifecycle for its task worktree, verification, release intent and promotion.
+Use the ordinary storage helper for agent-owned worktrees outside an Orchestrator
+run. Preserve Git LFS and repository attribute guards during either setup.

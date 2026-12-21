@@ -163,14 +163,24 @@ export declare class MergeWorkflowStore {
     private compactEvidence;
     private cleanupCandidates;
     private cleanupMergedChain;
+    private closeCompletedActivity;
     private operationLeaseStatus;
     recoverStaleLease(args: MergeLeaseRecoveryArgs): Promise<{
+        merge_id: string;
+        released: boolean;
+        released_resource_leases: number;
+        preserved_replacement_resources: number;
+        merge_revision: number;
+        resumed_operation: string;
+    } | {
         merge_id: string;
         released: boolean;
         released_resource_leases: number;
         merge_revision: number;
         resumed_operation: string;
     }>;
+    private completedActivity;
+    private releaseCompletedActivity;
     private assertMergeLease;
     private assertLeaseOwnerStopped;
     private leaseOwnerStatus;
@@ -192,6 +202,7 @@ export declare class MergeWorkflowStore {
     private retireFinalizationRequest;
     private assertRecordContinuity;
     private lock;
+    private releaseOwnGeneration;
     private resources;
     private initial;
     private update;

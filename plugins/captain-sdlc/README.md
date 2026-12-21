@@ -279,6 +279,13 @@ When the initial Prep call fails after saving its signed operation, its error in
 
 For a blocked destination, call `captain_merge_target_diagnose` with its checkout and full branch ref before trying each source. It groups waiting sources, identifies lease evidence and reports checkout blockers independently. Use `captain_merge_diagnose` with the exact caller's source and target bindings to locate that pair's signed operation. See the [repository diagnostics runbook](docs/repository-diagnostics.md) for authenticated operator access, intent lookup, and the outstanding intent audit.
 
+For a completed Back with a residual lease, `captain_merge_status` can identify an
+eligible signed closure for the exact generation. Use its
+`captain_recover_merge_lease` arguments to finish resource release. Recovery
+revalidates the signed completion and leaves replacement generations in force.
+Interrupted operations without a matching closure use the existing stopped-owner
+diagnostic.
+
 ## Ticket selection and interrupted clients
 
 A LOW task may pass `ticket_filter` to `captain_record_red`. Captain changes only the single literal `-TestFilter` argument in the captured trusted runner, binds the actual command and policy digest to the run, and reuses that binding for green ticket checks. Captured policy and final Build gates remain unchanged. Other profiles and arbitrary command overrides remain unsupported.
@@ -374,3 +381,47 @@ when retaining a failure. Independent test files use four workers. All test case
 and their explicit competing-actor scenarios still run, and any failure keeps
 the actual nonzero exit code. Captured Captain proof commands remain unchanged.
 This uses Node's [multiple reporters](https://nodejs.org/download/release/v22.17.0/docs/api/test.html#multiple-reporters).
+
+## Native release-intent proof and compatibility decisions
+
+Branch-driven consumers can configure a `releaseIntentChecker` of `kind: "native"`.
+Use the Orchestrator installer to produce the descriptor. Install the managed
+assembly, platform `dotnet` executable and dependencies outside the worktrees.
+The trusted base captures their canonical paths and SHA-256 pins. Changed
+dependencies, extra host files, unsafe arguments and stale revision context fail
+proof.
+
+Captain passes the captured base, committed HEAD, tree and authority through the
+pinned host's standard input. The host uses Orchestrator classification and
+decision logic and calls the pinned claude-release engine for version and artifact
+generation. Captain signs the report digest, exact revisions and declared
+compatibility coverage in its proof evidence.
+
+For a `needs_human` report, show the supported contract, diff, consumer impact,
+proposed migration, recommended classification and exact source and base. Record
+actual human feedback with `captain_adjudicate_compatibility` using the existing
+intent, report and finding digests, `compatibility_base`, reviewed revision, actor,
+feedback, and choice of `confirm-major`, `reject-major`, or `revise`. Rejection
+requires a compatibility justification. Unchanged decisions retain their original
+feedback. Changed findings or revisions require fresh adjudication.
+
+PATCH, MINOR and NONE continue through automated proof. Compatibility decisions,
+implementation proof and merge or release authorization carry separate evidence.
+Use an installed build that advertises `captain_adjudicate_compatibility` before
+capturing a native consumer policy. Existing runs retain their captured policy.
+
+The native SDK tests build a disposable .NET 8 fixture. To exercise the full
+Orchestrator and claude-release flow, build the plugin and run
+`node scripts/native-core-mcp-smoke.mjs` with `CAPTAIN_ORCHESTRATOR_CLI` and
+`CAPTAIN_RELEASE_ENGINE` pointing to built companion artifacts with their
+compatibility analyzer dependencies. The full smoke uses isolated Git and
+authority state.
+
+## Orchestrator-governed repositories
+
+A repository can adopt branch-driven release policy through the Orchestrator
+lifecycle and its committed `.captain-sdlc/project-policy.json`. SDK enrollment is
+a separate setup step with repository and attribute checks. For Git LFS consumers,
+retain the repository's existing Git tooling and verification through its
+established lifecycle. An authorized release coordinator can prepare a
+[pinned detached preview output slot](skills/worktree-storage/SKILL.md).
