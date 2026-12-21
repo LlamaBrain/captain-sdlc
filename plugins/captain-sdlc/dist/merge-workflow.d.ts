@@ -60,6 +60,7 @@ export type MergeRecord = {
     previous_sha256?: string;
     session_id: string;
     state: MergeState;
+    recorded_at?: string;
     source_worktree: string;
     target_worktree: string;
     target_branch: string;

@@ -1,4 +1,5 @@
 import { assertReleaseIntentChecker, releaseIntentCommand } from "./release-intent.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, lstat, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
@@ -6,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { approvedPlanDigest } from "./lifecycle.js";
+import { isNamedIntentBranch } from "./intent-display.js";
 import { compileSafeRegex, parseStrictSemVer, subjectVersion } from "./validation.js";
 import { bookkeepingCaptured, bookkeepingPathAllowedCore, bookkeepingSubjectAllowed, bookkeepingTextAllowed, validateBookkeepingPolicy } from "./bookkeeping.js";
 import { captureOutputRetention, outputPathExcluded } from "./output-retention.js";
@@ -31,7 +33,19 @@ function scrubbedEnvironment() { const env = { ...process.env }; for (const name
     if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || name === "PLUGIN_DATA" || name === "CAPTAIN_PLUGIN_DATA")
         delete env[name]; return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" }; }
 async function gitControls() { isolatedGitControlRoot ??= (async () => { const root = await mkdtemp(path.join(tmpdir(), "captain-git-controls-")); await writeFile(path.join(root, "attributes"), ""); return root; })(); return isolatedGitControlRoot; }
-async function gitInvocation(args, cwd) { const controls = await gitControls(); return exec("git", ["-c", `core.hooksPath=${controls}`, "-c", `core.attributesFile=${path.join(controls, "attributes")}`, "-c", "merge.default=text", "-c", "core.fsmonitor=false", "-c", "pager.diff=false", ...args], { cwd, windowsHide: true, env: scrubbedEnvironment(), maxBuffer: maxGitBuffer }); }
+const readOnlyGit = new AsyncLocalStorage();
+/** Keep nested Git readers offline and avoid optional index refreshes. */
+export function withReadOnlyGit(read) {
+    return readOnlyGit.run(true, read);
+}
+async function gitInvocation(args, cwd) {
+    const controls = await gitControls(), env = scrubbedEnvironment();
+    if (readOnlyGit.getStore()) {
+        env.GIT_NO_LAZY_FETCH = "1";
+        env.GIT_OPTIONAL_LOCKS = "0";
+    }
+    return exec("git", ["-c", `core.hooksPath=${controls}`, "-c", `core.attributesFile=${path.join(controls, "attributes")}`, "-c", "merge.default=text", "-c", "core.fsmonitor=false", "-c", "pager.diff=false", ...args], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
+}
 export const gateRunner = async (command, cwd) => { try {
     const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env: scrubbedEnvironment(), maxBuffer: maxGitBuffer });
     return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
@@ -42,6 +56,25 @@ catch (error) {
 export async function git(args, cwd) { return (await gitInvocation(args, cwd)).stdout.trim(); }
 /** Preserve exact path bytes for NUL-delimited Git output. */
 export async function gitRaw(args, cwd) { return (await gitInvocation(args, cwd)).stdout; }
+/** Inspect files without executing repository-local clean filters or reading into submodules. */
+export function readOnlyWorktreeStatus(worktree, includeIgnored = false) {
+    return withReadOnlyGit(async () => {
+        const [config, entries] = await Promise.all([
+            gitRaw(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process)$"], worktree).catch(error => {
+                if (Number(error.code) === 1)
+                    return "";
+                throw error;
+            }),
+            gitRaw(["ls-files", "-v", "--stage", "-z"], worktree),
+        ]);
+        const overrides = [...new Set(config.split("\0").filter(Boolean))].flatMap(key => ["-c", `${key}=`, "-c", `${key.replace(/\.(clean|process)$/, ".required")}=false`]);
+        const uninspected = [...new Set(entries.split("\0").filter(row => /^[a-zS] |^\S 160000 /.test(row))
+                .map(row => row.slice(row.indexOf("\t") + 1)))].sort();
+        const status = await gitRaw([...overrides, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+            "--ignore-submodules=dirty", ...(includeIgnored ? ["--ignored=matching"] : [])], worktree);
+        return { status, uninspected };
+    });
+}
 export async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
     const text = await boundedGitShow(projectRoot, `${baseHead}:.captain-sdlc/codex-policy.json`, "trusted Codex policy"), raw = parseObject(text, "trusted Codex policy"), profile = raw.profile;
     if (profile !== "low" && profile !== "feature" && profile !== "pre-release")
@@ -106,31 +139,7 @@ export async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
         compileSafeRegex(red.outputPattern, "i", "trusted red gate pattern");
         parsed.redGate = { expectedExitCodes: red.expectedExitCodes, outputPattern: red.outputPattern };
     }
-    if (raw.commitPolicyPath !== undefined && raw.commit !== undefined)
-        throw new Error("trusted policy cannot configure both inline and external commit policy");
-    if (raw.commitPolicyPath !== undefined) {
-        if (typeof raw.commitPolicyPath !== "string")
-            throw new Error("commit policy path must be a string");
-        parsed.commitPolicyPath = safeRepositoryPath(raw.commitPolicyPath, "commit policy");
-        const repositoryText = await boundedGitShow(projectRoot, `${baseHead}:${parsed.commitPolicyPath}`, "trusted repository policy"), repositoryPolicy = parseObject(repositoryText, "trusted repository policy");
-        if (repositoryPolicy.schema_version !== 1)
-            throw new Error("trusted repository policy schema_version must be 1");
-        parsed.commit = validateCommitPolicy(repositoryPolicy.commit);
-        parsed.commitPolicySha256 = digest(repositoryText);
-    }
-    else if (raw.commit !== undefined) {
-        parsed.commit = validateCommitPolicy(raw.commit);
-        parsed.commitPolicySha256 = digest(JSON.stringify(raw.commit));
-    }
-    if (parsed.commit?.bookkeeping) {
-        const relative = parsed.commit.bookkeeping.path_file, listing = await git(["ls-tree", "-z", baseHead, "--", relative], projectRoot);
-        if (!/^100644 blob [0-9a-f]{40,64}\t/.test(listing) || listing.split("\0").filter(Boolean).length !== 1)
-            throw new Error("bookkeeping rule file must be a regular non-executable committed file");
-        const patterns = (await gitInvocation(["show", `${baseHead}:${relative}`], projectRoot)).stdout;
-        if (!bookkeepingTextAllowed(patterns))
-            throw new Error("bookkeeping rule file must be bounded text");
-        parsed.commit.bookkeeping = { path_file: relative, patterns, sha256: digest(patterns) };
-    }
+    Object.assign(parsed, await captureCommittedCommitPolicy(projectRoot, baseHead, raw));
     if (parsed.commit?.mode === "branch_driven") {
         if (!raw.releaseIntentChecker)
             throw new Error("branch-driven policy requires a trusted release-intent checker");
@@ -192,6 +201,41 @@ export async function primaryRepositoryRoot(projectRoot, expectedCommonGitDir) {
     return root;
 }
 const pathKey = (value) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+/** Read the committed path policy without requiring the local release checker. */
+export async function loadCommittedBookkeepingPolicy(projectRoot, baseHead) {
+    const raw = await boundedGitShow(projectRoot, `${baseHead}:.captain-sdlc/codex-policy.json`, "trusted Codex policy");
+    return captureCommittedCommitPolicy(projectRoot, baseHead, parseObject(raw, "trusted Codex policy"));
+}
+async function captureCommittedCommitPolicy(projectRoot, baseHead, raw) {
+    const captured = {};
+    if (raw.commitPolicyPath !== undefined && raw.commit !== undefined)
+        throw new Error("trusted policy cannot configure both inline and external commit policy");
+    if (raw.commitPolicyPath !== undefined) {
+        if (typeof raw.commitPolicyPath !== "string")
+            throw new Error("commit policy path must be a string");
+        captured.commitPolicyPath = safeRepositoryPath(raw.commitPolicyPath, "commit policy");
+        const repositoryText = await boundedGitShow(projectRoot, `${baseHead}:${captured.commitPolicyPath}`, "trusted repository policy");
+        const repositoryPolicy = parseObject(repositoryText, "trusted repository policy");
+        if (repositoryPolicy.schema_version !== 1)
+            throw new Error("trusted repository policy schema_version must be 1");
+        captured.commit = validateCommitPolicy(repositoryPolicy.commit);
+        captured.commitPolicySha256 = digest(repositoryText);
+    }
+    else if (raw.commit !== undefined) {
+        captured.commit = validateCommitPolicy(raw.commit);
+        captured.commitPolicySha256 = digest(JSON.stringify(raw.commit));
+    }
+    if (captured.commit?.bookkeeping) {
+        const relative = captured.commit.bookkeeping.path_file, listing = await git(["ls-tree", "-z", baseHead, "--", relative], projectRoot);
+        if (!/^100644 blob [0-9a-f]{40,64}\t/.test(listing) || listing.split("\0").filter(Boolean).length !== 1)
+            throw new Error("bookkeeping rule file must be a regular non-executable committed file");
+        const patterns = (await gitInvocation(["show", `${baseHead}:${relative}`], projectRoot)).stdout;
+        if (!bookkeepingTextAllowed(patterns))
+            throw new Error("bookkeeping rule file must be bounded text");
+        captured.commit.bookkeeping = { path_file: relative, patterns, sha256: digest(patterns) };
+    }
+    return captured;
+}
 export async function repositoryIdentity(projectRoot, targetBranch, targetOid) {
     const root = path.resolve(await git(["rev-parse", "--show-toplevel"], projectRoot)), commonGitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)), primaryProjectRoot = await primaryRepositoryRoot(root, commonGitDir);
     if (targetBranch)
@@ -234,7 +278,7 @@ async function hydrateIgnoredUnityPlugins(root, worktree) {
         }
     }
 }
-export async function ensureWorktree(projectRoot, baseHead, intentId, targetBranch, expectedCommonGitDir, storageDataRoot, invocationWorktree) {
+export async function ensureWorktree(projectRoot, baseHead, intentId, targetBranch, expectedCommonGitDir, storageDataRoot, invocationWorktree, generatedBranch) {
     const invocationRoot = path.resolve(projectRoot), commonGitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], invocationRoot)), root = await primaryRepositoryRoot(invocationRoot, expectedCommonGitDir ?? commonGitDir);
     const safe = intentId.replace(/[^a-zA-Z0-9_-]/g, ""), container = path.join(root, ".captain-sdlc", "worktrees"), proposedPath = path.join(container, safe);
     if (!safe || storageDataRoot && safe !== intentId)
@@ -247,11 +291,38 @@ export async function ensureWorktree(projectRoot, baseHead, intentId, targetBran
         if (await git(["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`], root) !== baseHead)
             throw new Error("target branch moved after its base was captured");
     }
-    const branch = targetBranch ?? `captain/${safe}`, branchRef = `refs/heads/${branch}`, entries = await worktreeEntries(root);
-    const existing = entries.find(value => targetBranch ? value.branch === branchRef : pathKey(value.worktree) === pathKey(proposedPath));
+    const entries = await worktreeEntries(root);
+    const existing = entries.find(value => targetBranch ? value.branch === `refs/heads/${targetBranch}` : pathKey(value.worktree) === pathKey(proposedPath));
     const worktreePath = existing ? path.resolve(existing.worktree) : proposedPath;
     if (!sameDirectory(container, path.dirname(worktreePath)))
         throw new Error("target branch is checked out outside the canonical worktree container");
+    const priorCreation = storageDataRoot ? await readWorktreeCreation(storageDataRoot, commonGitDir, worktreePath) : undefined;
+    let branch = targetBranch ?? `captain/${safe}`;
+    if (!targetBranch && generatedBranch) {
+        if (!/^captain\/[a-z0-9][a-z0-9-]{0,35}-[a-f0-9]{12}$/.test(generatedBranch))
+            throw new Error("invalid signed generated branch");
+        if (priorCreation?.intent_id === intentId) {
+            branch = priorCreation.branch;
+            if (!isNamedIntentBranch(branch, generatedBranch)) {
+                throw new Error("generated branch differs from its signed worktree reservation");
+            }
+        }
+        else {
+            branch = generatedBranch;
+            if (!existing) {
+                const occupied = new Set((await git(["for-each-ref", "--format=%(refname)", "refs/heads"], root)).toLowerCase().split(/\r?\n/));
+                if (occupied.has("refs/heads/captain"))
+                    throw new Error("the captain branch namespace is occupied");
+                const conflicts = (candidate) => [...occupied].some(ref => ref === `refs/heads/${candidate}` || ref.startsWith(`refs/heads/${candidate}/`));
+                for (let attempt = 2; conflicts(branch); attempt++) {
+                    if (attempt > 99)
+                        throw new Error("generated branch collision range is occupied");
+                    branch = `${generatedBranch}-${attempt}`;
+                }
+            }
+        }
+    }
+    const branchRef = `refs/heads/${branch}`;
     const expected = { schema_version: 1, intent_id: intentId, project_root: root, common_git_dir: commonGitDir, worktree_path: worktreePath, branch, base_head: baseHead };
     const assertCreationIdentity = (prior) => {
         if (prior.intent_id !== intentId || [prior.project_root, prior.common_git_dir, prior.worktree_path].some((value, index) => pathKey(value) !== pathKey([root, commonGitDir, worktreePath][index])) || prior.branch !== branch || prior.base_head !== baseHead)
@@ -263,17 +334,15 @@ export async function ensureWorktree(projectRoot, baseHead, intentId, targetBran
         if (existing.branch !== branchRef)
             throw new Error("canonical worktree path belongs to a different branch");
         if (storageDataRoot) {
-            const prior = await readWorktreeCreation(storageDataRoot, commonGitDir, worktreePath);
-            if (prior && prior.intent_id === intentId)
-                reserved = assertCreationIdentity(prior);
+            if (priorCreation && priorCreation.intent_id === intentId)
+                reserved = assertCreationIdentity(priorCreation);
         }
     }
     else {
         await assertMissingWorktreePath(worktreePath);
         if (storageDataRoot) {
-            const prior = await readWorktreeCreation(storageDataRoot, commonGitDir, worktreePath);
-            if (prior)
-                reserved = assertCreationIdentity(prior);
+            if (priorCreation)
+                reserved = assertCreationIdentity(priorCreation);
             else {
                 const parentPath = path.resolve(invocationWorktree ?? invocationRoot);
                 if (pathKey(parentPath) !== pathKey(root)) {
@@ -302,7 +371,7 @@ export async function ensureWorktree(projectRoot, baseHead, intentId, targetBran
 }
 const sameDirectory = (left, right) => pathKey(left) === pathKey(right);
 export async function commitEvidence(worktree, baseHead, policy, taskId, preparedMerges = [], previousPhaseHead) {
-    const commitPolicy = policy?.commit ?? defaultCommitPolicy, head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), initialStatus = await git(["status", "--porcelain"], worktree), tree = await git(["rev-parse", `${head}^{tree}`], worktree);
+    const commitPolicy = policy?.commit ?? defaultCommitPolicy, head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), initialStatus = await git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], worktree), tree = await git(["rev-parse", `${head}^{tree}`], worktree);
     const hashes = splitLines(await git(["rev-list", "--first-parent", "--reverse", `${baseHead}..${head}`], worktree)), subject = await git(["show", "-s", "--format=%s", head], worktree), trailers = await git(["show", "-s", "--format=%(trailers:only,unfold)", head], worktree), changed = splitLines(await git(["diff", "--no-ext-diff", "--no-textconv", "--name-only", baseHead, head], worktree));
     let phaseCommitsValid = true, preparedMergesValid = true, expectedParent = baseHead;
     const matchedPrepared = new Set();
@@ -323,13 +392,40 @@ export async function commitEvidence(worktree, baseHead, policy, taskId, prepare
     if (matchedPrepared.size !== preparedMerges.length)
         preparedMergesValid = false;
     phaseCommitsValid &&= preparedMergesValid;
-    const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = await git(["status", "--porcelain"], worktree);
+    const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = await git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], worktree);
     const previousPhaseRetained = !previousPhaseHead || hashes.includes(previousPhaseHead);
     const headParent = splitLines(await git(["rev-list", "--parents", "-n", "1", head], worktree))[0]?.split(" ")[1], bookkeepingOnly = Boolean(headParent && await bookkeepingCommitValid(worktree, headParent, head, subject, commitPolicy));
     const taskTrailerPresent = hasTaskTrailer(trailers, taskId);
     return { head, tree, firstParent: headParent, changedPaths: changed, commitCount: hashes.length, clean: initialStatus === "" && finalStatus === "" && finalHead === head, subject, versionChanged: changed.includes(commitPolicy.version_file), changelogChanged: commitPolicy.changelog_files.some(value => changed.includes(value)), taskTrailerValid: !commitPolicy.require_task_trailer || taskTrailerPresent, taskTrailerPresent, versionSurfacesValid: bookkeepingOnly || (commitPolicy.mode === "branch_driven" ? phaseCommitsValid : await versionSurfacesMatch(worktree, head, subject, commitPolicy)), ...(commitPolicy.bookkeeping ? { bookkeepingOnly } : {}), preparedMergesValid, phaseCommitsValid, previousPhaseHead, previousPhaseRetained };
 }
-export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commitPolicy = defaultCommitPolicy, preparedMerges = [], expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, authorize, revoke, afterRefUpdate, validateAuthority, breakingDescription) {
+export class PreparedCommitCleanError extends Error {
+    candidate;
+    pending;
+    constructor(candidate, pending) {
+        super(`Git wrote ${candidate}. The checkout diverged from the clean postcondition (clean=false). Reconcile the exact preparation before starting another commit.`);
+        this.candidate = candidate;
+        this.pending = pending;
+    }
+}
+export async function pendingCommitChanges(worktree) {
+    const entries = (await gitRaw(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], worktree)).split("\0").filter(Boolean);
+    const pending = { staged: [], unstaged: [], untracked: [] };
+    for (const entry of entries) {
+        const [index, worktree] = entry;
+        const relative = entry.slice(3);
+        if (index === "?" && worktree === "?")
+            pending.untracked.push(relative);
+        else {
+            if (index !== " ")
+                pending.staged.push({ path: relative, status: index });
+            if (worktree !== " ")
+                pending.unstaged.push({ path: relative, status: worktree });
+        }
+    }
+    return pending;
+}
+export const hasPendingCommitChanges = (pending) => Boolean(pending.staged.length || pending.unstaged.length || pending.untracked.length);
+export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commitPolicy = defaultCommitPolicy, preparedMerges = [], expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, authorize, revoke, afterRefUpdate, validateAuthority, breakingDescription, requireCleanPreflight = false) {
     if (!paths.length)
         throw new Error("commit paths must be explicit safe repository-relative paths");
     if (/\r|\n/.test(subject))
@@ -350,6 +446,11 @@ export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId
     const staged = splitLines(await git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only"], worktree));
     if (!staged.length || staged.some(changed => !safePaths.some(selected => changed === selected || changed.startsWith(`${selected}/`))))
         throw new Error("commit preflight found staged paths outside the explicit selection");
+    if (requireCleanPreflight) {
+        const pending = await pendingCommitChanges(worktree);
+        if (pending.unstaged.length || pending.untracked.length)
+            throw new Error(`Commit preflight found edits outside the staged selection. Preserve or scope them before committing. ${JSON.stringify({ unstaged: pending.unstaged, untracked: pending.untracked })}`);
+    }
     await assertWorktreeBinding(worktree, binding.branch, binding.commonGitDir, binding.head, false, binding.gitDir);
     const head = binding.head, mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree), tree = await git(["write-tree"], worktree), candidateArgs = ["commit-tree", tree, "-p", head];
     if (mergeHead) {
@@ -380,10 +481,13 @@ export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId
             await afterRefUpdate();
         if (mergeHead)
             await git(["reset", "--mixed", candidate], worktree);
-        const actual = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), actualValid = await candidateCommitValid(worktree, actual, head, commitPolicy, taskId, preparedMerges), actualTree = await git(["rev-parse", `${actual}^{tree}`], worktree), actualStatus = await git(["status", "--porcelain"], worktree);
-        if (actual !== candidate || !actualValid || actualTree !== tree || actualStatus)
-            throw new Error(`created commit diverged from validated preflight evidence (head=${actual === candidate}, semantic=${actualValid}, tree=${actualTree === tree}, clean=${!actualStatus})`);
-        await assertWorktreeBinding(worktree, binding.branch, binding.commonGitDir, candidate, true, binding.gitDir);
+        const actual = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), actualValid = await candidateCommitValid(worktree, actual, head, commitPolicy, taskId, preparedMerges), actualTree = await git(["rev-parse", `${actual}^{tree}`], worktree);
+        if (actual !== candidate || !actualValid || actualTree !== tree)
+            throw new Error(`created commit diverged from validated preflight evidence (head=${actual === candidate}, semantic=${actualValid}, tree=${actualTree === tree})`);
+        const pending = await pendingCommitChanges(worktree);
+        if (hasPendingCommitChanges(pending))
+            throw new PreparedCommitCleanError(candidate, pending);
+        await assertWorktreeBinding(worktree, binding.branch, binding.commonGitDir, candidate, false, binding.gitDir);
         return prepared;
     }
     catch (error) {
@@ -393,9 +497,16 @@ export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId
         throw error;
     }
 }
-export async function reconcilePreparedCommit(worktree, prepared, expectedBranch, expectedCommonGitDir, expectedGitDir) {
+export async function reconcilePreparedCommit(worktree, prepared, expectedBranch, expectedCommonGitDir, expectedGitDir, readOnly = false) {
     await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, prepared.candidate, false, expectedGitDir);
+    const tree = await git(["rev-parse", `${prepared.candidate}^{tree}`], worktree);
+    const parents = (await git(["rev-list", "--parents", "-n", "1", prepared.candidate], worktree)).split(" ").slice(1);
+    const expectedParents = [prepared.preCommitHead, ...(prepared.mergeHead ? [prepared.mergeHead] : [])];
+    if (tree !== prepared.tree || parents.length !== expectedParents.length || parents.some((parent, i) => parent !== expectedParents[i]))
+        throw new Error("prepared commit recovery found a candidate tree or parent vector outside signed evidence");
     const mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree);
+    if (readOnly && mergeHead)
+        throw new Error("prepared commit recovery found unfinished MERGE_HEAD after the ref update; retain its index and use the signed merge operation diagnostic");
     if (prepared.mergeHead) {
         if (mergeHead && mergeHead.toLowerCase() !== prepared.mergeHead.toLowerCase())
             throw new Error("prepared commit recovery found an unexpected MERGE_HEAD");
@@ -404,10 +515,11 @@ export async function reconcilePreparedCommit(worktree, prepared, expectedBranch
     }
     else if (mergeHead)
         throw new Error("non-merge prepared commit recovery found MERGE_HEAD");
-    const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), tree = await git(["rev-parse", `${head}^{tree}`], worktree), status = await git(["status", "--porcelain"], worktree);
-    if (head !== prepared.candidate || tree !== prepared.tree || status)
+    const pending = await pendingCommitChanges(worktree);
+    if (!readOnly && hasPendingCommitChanges(pending))
         throw new Error("prepared commit recovery does not match the signed clean candidate tree");
-    await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, prepared.candidate, true, expectedGitDir);
+    await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, prepared.candidate, false, expectedGitDir);
+    return pending;
 }
 export async function applyPreparedCommit(worktree, prepared, expectedBranch, expectedCommonGitDir, expectedGitDir, validateAuthority) {
     const binding = await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, prepared.preCommitHead, false, expectedGitDir);
@@ -497,9 +609,9 @@ export async function reconcilePreparedMerge(worktree, prepared) { if (await opt
     throw new Error("stale merge authorization can be discarded only from its clean unchanged pre-merge state"); }
 const normalizeSourceStatus = (status) => status.split(/\r?\n/).filter(line => line && !(line.startsWith("?? ") && line.slice(3).trim().toLowerCase().endsWith(".meta"))).join("\n");
 export async function sourceState(worktree, policy) {
-    const topLevel = path.resolve(await git(["rev-parse", "--show-toplevel"], worktree)), gitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-dir"], worktree)), head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? undefined, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : undefined, commonGitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)), initialStatus = normalizeSourceStatus(await git(["status", "--porcelain"], worktree)), tree = await git(["rev-parse", `${head}^{tree}`], worktree);
+    const topLevel = path.resolve(await git(["rev-parse", "--show-toplevel"], worktree)), gitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-dir"], worktree)), head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? undefined, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : undefined, commonGitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)), initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree)), tree = await git(["rev-parse", `${head}^{tree}`], worktree);
     const manifests = await sourceManifest(worktree, policy?.sourceManifestExcludes ?? [], policy?.sourceManifestRootFileExcludes ?? [], policy?.commit && bookkeepingCaptured(policy.commit) ? policy.commit : undefined, policy);
-    const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = normalizeSourceStatus(await git(["status", "--porcelain"], worktree));
+    const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
     return { head, tree, status: initialStatus || finalStatus || (head === finalHead ? "" : "HEAD changed during source-state capture"), ...manifests, branch, branchHead, commonGitDir, topLevel, gitDir };
 }
 export async function assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, expectedHead, requireClean = false, expectedGitDir) { const real = await realpath(worktree), owned = path.resolve(worktree); if (path.resolve(real).toLowerCase() !== owned.toLowerCase())

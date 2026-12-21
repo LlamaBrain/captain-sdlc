@@ -860,8 +860,12 @@ export class MergeWorkflowStore {
                 await acquireAuthorizedLease(this.dataRoot, fenceId, fence);
                 held.push({ id: fenceId, payload: fence, borrowed: false });
             };
-            for (const owner of sourceOwners)
-                await reserveFence(await lifecycle.status(owner.intentId));
+            for (const owner of sourceOwners) {
+                const run = await lifecycle.status(owner.intentId);
+                if (run.accountedCommit || run.committedState?.status)
+                    throw new Error("source task has an accounted Git write with an outstanding clean commit gate; complete a clean governed commit before merge readiness");
+                await reserveFence(run);
+            }
             for (const binding of [record.source_binding, record.target_binding].sort((a, b) => resourceId(a.commonGitDir, a.branch).localeCompare(resourceId(b.commonGitDir, b.branch)))) {
                 const id = resourceId(binding.commonGitDir, binding.branch), payload = { intentId: record.merge_id, leaseToken: randomUUID(), sessionId: record.session_id, operation: "integration-branch", commonGitDir: binding.commonGitDir, targetBranch: binding.branch, targetOid: binding.head, ownerPid: process.pid, ownerHost: os.hostname() };
                 let existing;
@@ -897,7 +901,7 @@ export class MergeWorkflowStore {
         }
     }
     async initial(record) {
-        const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record.merge_id}-0`, record);
+        const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record.merge_id}-0`, { ...record, recorded_at: new Date().toISOString() });
         try {
             await this.watermark(stored);
             return stored;
@@ -910,7 +914,7 @@ export class MergeWorkflowStore {
         const current = await this.read(record.merge_id);
         if (current.revision !== record.revision)
             throw new Error("signed merge workflow changed concurrently");
-        const next = JSON.parse(JSON.stringify({ ...record, revision: current.revision + 1, previous_sha256: digest(current) }));
+        const next = JSON.parse(JSON.stringify({ ...record, revision: current.revision + 1, previous_sha256: digest(current), recorded_at: new Date().toISOString() }));
         const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record.merge_id}-${next.revision}`, next);
         await this.watermark(stored);
         return stored;

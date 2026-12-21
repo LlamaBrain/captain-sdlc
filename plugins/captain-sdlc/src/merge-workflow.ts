@@ -24,6 +24,7 @@ type Inputs = { source: Awaited<ReturnType<typeof sourceState>>; metadata: strin
 type GateEvidence = { scope: string; commandSha256: string; exitCode: number; stdoutSha256: string; stderrSha256: string };
 export type MergeRecord = {
   schema_version: 1; merge_id: string; revision: number; previous_sha256?: string; session_id: string; state: MergeState;
+  recorded_at?: string;
   source_worktree: string; target_worktree: string; target_branch: string; source_binding: Binding; target_binding: Binding;
   captured_policy: ProjectPolicy; policy_sha256: string; strictness: "low" | "standard" | "strict"; scopes: string[];
   prepared_merge?: PreparedMerge; prepared_commit?: PreparedCommitCore; prepared_commit_request?: MergeCommitInput; conflicts: string[]; gates: GateEvidence[];
@@ -728,7 +729,11 @@ export class MergeWorkflowStore {
         const fence = { intentId: record.merge_id, leaseToken: randomUUID(), sessionId: record.session_id, operation: "integration-worktree", ownerPid: process.pid, ownerHost: os.hostname() };
         await acquireAuthorizedLease(this.dataRoot, fenceId, fence); held.push({ id: fenceId, payload: fence, borrowed: false });
       };
-      for (const owner of sourceOwners) await reserveFence(await lifecycle.status(owner.intentId));
+      for (const owner of sourceOwners) {
+        const run = await lifecycle.status(owner.intentId);
+        if (run.accountedCommit || run.committedState?.status) throw new Error("source task has an accounted Git write with an outstanding clean commit gate; complete a clean governed commit before merge readiness");
+        await reserveFence(run);
+      }
       for (const binding of [record.source_binding, record.target_binding].sort((a, b) => resourceId(a.commonGitDir, a.branch).localeCompare(resourceId(b.commonGitDir, b.branch)))) {
         const id = resourceId(binding.commonGitDir, binding.branch), payload = { intentId: record.merge_id, leaseToken: randomUUID(), sessionId: record.session_id, operation: "integration-branch", commonGitDir: binding.commonGitDir, targetBranch: binding.branch, targetOid: binding.head, ownerPid: process.pid, ownerHost: os.hostname() };
         let existing: any; try { existing = await readAuthorizedLease(this.dataRoot, id); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
@@ -744,13 +749,13 @@ export class MergeWorkflowStore {
     } finally { for (const lease of held.reverse()) if (!lease.borrowed) await releaseAuthorizedLease(this.dataRoot, lease.id, lease.payload.intentId, lease.payload.leaseToken); }
   }
   private async initial(record: MergeRecord) {
-    const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record.merge_id}-0`, record);
+    const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record.merge_id}-0`, { ...record, recorded_at: new Date().toISOString() });
     try { await this.watermark(stored); return stored; }
     catch (error) { throw new MergeWorkflowError(stored.merge_id, error); }
   }
   private async update(record: MergeRecord) {
     const current = await this.read(record.merge_id); if (current.revision !== record.revision) throw new Error("signed merge workflow changed concurrently");
-    const next = JSON.parse(JSON.stringify({ ...record, revision: current.revision + 1, previous_sha256: digest(current) })) as MergeRecord;
+    const next = JSON.parse(JSON.stringify({ ...record, revision: current.revision + 1, previous_sha256: digest(current), recorded_at: new Date().toISOString() })) as MergeRecord;
     const stored = await putAuthorizedOnceExact(this.dataRoot, "merge-revisions", `${record.merge_id}-${next.revision}`, next); await this.watermark(stored); return stored;
   }
   private async watermark(record: MergeRecord) { await putAuthorizedOnceExact(this.dataRoot, "merge-watermarks", `${record.merge_id}-${record.revision}`, { merge_id: record.merge_id, revision: record.revision, sha256: digest(record) }); }

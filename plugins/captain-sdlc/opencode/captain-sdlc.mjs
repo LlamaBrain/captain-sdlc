@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { LifecycleStore } from "../dist/lifecycle.js"
 import { extractCaptainResumeIntent } from "../dist/intent.js"
+import { formatIntentDisplay, newIntentDisplay } from "../dist/intent-display.js"
 
 const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal")
 const mutatingTools = new Set(["apply_patch", "edit", "write", "bash", "shell"])
@@ -27,10 +28,12 @@ export const CaptainSdlc = async ({ directory }) => {
       const turnId = turnIdOf(input, turns.get(input.sessionID))
       turns.set(input.sessionID, turnId)
       const intentId = `intent-${randomUUID()}`
-      await store.markIntent({ intentId, sessionId: input.sessionID, turnId, projectRoot: path.resolve(directory), prompt, ...(resumeOf ? { resumeOf } : {}) })
+      const intent = { intentId, sessionId: input.sessionID, turnId, projectRoot: path.resolve(directory), prompt,
+        ...(resumeOf ? { resumeOf } : newIntentDisplay(intentId)) }
+      await store.markIntent(intent)
       instructions.set(input.sessionID, resumeOf
         ? `Captain issued resume intent ${intentId}. Call captain_resume_implementation with resume_intent_id=${intentId} before any implementation tool.`
-        : `Captain issued implementation intent ${intentId}. Call captain_begin_implementation with intent_id=${intentId}, objective matching the user request, and project_root=${path.resolve(directory)} before any implementation tool.`)
+        : `Captain issued implementation intent ${intentId} for ${formatIntentDisplay(intent).label}. Call captain_begin_implementation with intent_id=${intentId}, objective matching the user request, and project_root=${path.resolve(directory)} before any implementation tool.`)
     },
     "experimental.chat.system.transform": async (input, output) => {
       const instruction = input.sessionID ? instructions.get(input.sessionID) : undefined

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedLegacyLeaseMigrationReadOnly, readAuthorizedReadOnly, releaseAuthorizedLeaseAtGeneration, releaseAuthorizedLegacyLeaseAtGeneration } from "./authority.js";
 import { git } from "./workspace.js";
+import { intentBranchDisambiguator } from "./intent-display.js";
 import { LifecycleStore, type Run } from "./lifecycle.js";
 import { assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
 import { BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
@@ -32,15 +33,21 @@ class FailedBeginVerificationError extends Error {
 type Binding = { projectRoot: string; branch: string; commonGitDir: string; gitDir: string; topLevel: string; head: string };
 type Payload = { intentId: string; leaseToken: string; [key: string]: unknown };
 type Lease = NonNullable<Awaited<ReturnType<typeof readAuthorizedLeaseSnapshotReadOnly<Payload>>>>;
+export type AuthorizedLeaseSnapshot = Lease;
 type Guard = { id: string; payload: Payload; revision: number; generation: string };
 type Entry = { bucket: string; id: string; value: Record<string, any>; historical?: boolean };
+export type AuthorityInventoryEntry = Entry;
+export type AuthorizedLeaseInventoryEntry = { id: string; snapshot: AuthorizedLeaseSnapshot };
 export type BranchLeaseRecoveryHooks = { afterGuard?: () => Promise<void>; afterTombstone?: () => Promise<void>; afterLegacyRevision?: () => Promise<void>; afterLegacyMigration?: () => Promise<void>; afterRelease?: () => Promise<void> };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const digest = (value: unknown) => hash(JSON.stringify(value));
 const samePath = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const safeId = (id: string) => { if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("unsafe lease recovery id"); return id; };
-const resourceId = (binding: Binding) => hash(`${path.resolve(binding.commonGitDir)}\0refs/heads/${binding.branch}`.toLowerCase());
+export const branchLeaseResourceId = (commonGitDir: string, fullRef: string) => hash(`${path.resolve(commonGitDir)}\0${fullRef}`.toLowerCase());
+const resourceId = (binding: Binding) => branchLeaseResourceId(binding.commonGitDir, `refs/heads/${binding.branch}`);
 const generation = (id: string, revision: number | null, payload: Payload) => digest({ leaseId: id, revision, state: "held", payload });
+export const branchLeaseGeneration = (id: string, snapshot: AuthorizedLeaseSnapshot) =>
+  snapshot.state === "held" ? generation(id, snapshot.revision, snapshot.payload) : undefined;
 const gateId = (intent: string) => `begin-attempt-${hash(intent)}`;
 const signedBuckets = [
   "intents", "intent-issuance", "begin-operations", "begin-repositories", "begin-leases", "begin-workspaces", "begin-active", "begin-activated", "begin-permits", "begin-turn-resumes", "begin-intent-consumed", "begin-cancellations",
@@ -51,6 +58,9 @@ const signedBuckets = [
 /** Explicitly revoke one unclaimed legacy reservation; never allocate a checkout or alter Git. */
 export class BranchLeaseRecoveryStore {
   constructor(private readonly dataRoot: string, private readonly hooks?: BranchLeaseRecoveryHooks) {}
+  async readBranchLeaseSnapshot(commonGitDir: string, fullRef: string): Promise<AuthorizedLeaseSnapshot | undefined> {
+    return this.readLease(branchLeaseResourceId(commonGitDir, fullRef));
+  }
   async diagnoseFailedBegin(input: BranchLeaseDiagnosticArgs): Promise<FailedBeginLeaseDiagnostic> {
     const args = normalizeDiagnostic(input), binding = await readBinding(args), id = resourceId(binding);
     const lease = await readAuthorizedLeaseSnapshotReadOnly<Payload>(this.dataRoot, id);
@@ -487,7 +497,8 @@ async function readBinding(args: BranchLeaseDiagnosticArgs): Promise<Binding> {
 async function directoryNames(directory: string): Promise<string[]> { try { return await readdir(directory); } catch (error: any) { if (error.code !== "ENOENT") throw error; return []; } }
 async function hasTaskWorkspaceFootprint(binding: Binding, intentId: string): Promise<boolean> {
   const refs = (await readGit(binding.topLevel, ["for-each-ref", "--format=%(refname)"])).split(/\r?\n/);
-  if (refs.includes(`refs/heads/captain/${safeId(intentId)}`)) return true;
+  const named = new RegExp(`^refs/heads/captain/.+-${intentBranchDisambiguator(intentId)}(?:-(?:[2-9]|[1-9][0-9]))?$`);
+  if (refs.includes(`refs/heads/captain/${safeId(intentId)}`) || refs.some(ref => named.test(ref))) return true;
   const worktrees = await readGit(binding.topLevel, ["worktree", "list", "--porcelain"]);
   if (worktrees.split(/\r?\n/).some(line => line.startsWith("worktree ") && path.basename(line.slice(9)) === intentId)) return true;
   try { await lstat(path.join(binding.projectRoot, ".captain-sdlc", "worktrees", intentId)); return true; } catch (error: any) { if (error.code !== "ENOENT") throw error; }
@@ -589,9 +600,9 @@ async function leaseInventory(root: string): Promise<Array<{ id: string; snapsho
   const snapshots = await Promise.all([...ids].map(async id => ({ id: safeId(id), snapshot: await readAuthorizedLeaseSnapshotReadOnly<Payload>(root, safeId(id)) })));
   return snapshots.filter((entry): entry is { id: string; snapshot: Lease } => Boolean(entry.snapshot));
 }
-async function inventory(root: string): Promise<Entry[]> {
+async function inventory(root: string, buckets = signedBuckets): Promise<Entry[]> {
   const entries: Entry[] = [], byBucket = new Map<string, Map<string, Entry>>();
-  for (const bucket of signedBuckets) {
+  for (const bucket of buckets) {
     const map = new Map<string, Entry>(); byBucket.set(bucket, map);
     for (const name of await directoryNames(path.join(root, bucket))) {
       if (!name.endsWith(".json")) continue;
@@ -630,3 +641,10 @@ async function inventory(root: string): Promise<Entry[]> {
   }
   return entries.map(entry => obsolete.has(entry) ? { ...entry, historical: true } : entry);
 }
+
+export const readAuthorityInventory = (root: string) => inventory(root, [...signedBuckets,
+  "worktree-creations", "worktree-registrations", "worktree-cleanup-attempts", "worktree-cleanup-completions",
+  "worktree-cleanup-plans", "ordinary-worktree-completions", "failed-begin-operator-results",
+  "branch-lease-repossession-results",
+]);
+export const readLeaseInventory = leaseInventory;

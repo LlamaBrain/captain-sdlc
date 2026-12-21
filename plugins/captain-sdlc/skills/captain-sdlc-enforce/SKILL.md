@@ -124,10 +124,15 @@ the run is long, or an approval receipt needs checking. Continue the authorized 
 Pause only for a human stop request, a required human review or decision, a demonstrated
 external blocker, or an actual execution limit. Before pausing, record the exact failed
 operation and changed input needed for another attempt; do not repeat unchanged calls.
-On resume, first reconcile an interrupted prepared commit through the same run and worktree.
-If Captain reports an unrecoverable divergence, report that specific invariant once and
-keep independent authorized work moving. Do not mint a replacement run or ask for the
-same authorization merely because the original run was interrupted.
+On resume, read `commit_recovery` for an interrupted prepared commit through the same run and
+worktree. Normal resume reconciles Git HEAD at the signed candidate after restoring ownership.
+For an active run, use `captain_status` and call `captain_commit` once with the exact signed
+arguments from its recovery action. `git_write_accounted` with a failed recovery clean check
+means Captain recorded the existing SHA and preserved later edits. Keep proof and closeout
+pending. Review those edits and use the ordinary governed commit for separately authorized
+scope. A binding refusal keeps the preparation available for diagnosis. Preserve the current
+worktree and carry forward the original task authorization.
+[Retained commit workflow](../../docs/prepared-commit-recovery.md)
 Retry an interrupted issue-intent call with its original session, turn and selectors;
 the signed issuance receipt returns the same token and original branch pin. Do not mint
 new session/turn identities to work around an unchanged error. LOW turn hygiene allows
@@ -192,6 +197,14 @@ owner, call `captain_recover_merge_lease` with its exact `recovery.args`, then c
 authorized operation. This recovery preserves Git refs and readiness; do not ask for the same
 permission again, guess IDs, edit lease files, or substitute implementation `captain_abort_merge`.
 Active or foreign ownership remains protected by Captain's checks.
+
+If a destination blocks several sources, call `captain_merge_target_diagnose`
+with the destination checkout and full local ref before retrying the pairs.
+Include the waiting source refs once. Use the
+[repository diagnostics runbook](../../docs/repository-diagnostics.md) for
+the scoped operator steps. Use `captain_repository_audit` with a checkout
+for a repository-wide inventory. Display titles help identify the task,
+and operations continue to use the full signed intent ID.
 
 After updating the installed plugin, a conversation may still expose an older MCP
 tool list. Check the installed package and its public `initialize`/`tools/list`

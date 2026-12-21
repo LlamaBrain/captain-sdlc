@@ -16,6 +16,8 @@
 
 ### Added
 
+- Diagnose shared merge destinations and notebook changes, recover already-written prepared commits while preserving later edits, and expose named intents and a read-only repository retirement audit (v0.13.0).
+
 - Temporarily stash ordinary untracked files during Merge Prep and restore them to their original checkouts after Merge Back, retaining the stash when a path blocks restoration (v0.12.0).
 
 - Add opt-in branch-driven implementation commits, pinned external release-intent proof, signed breaking descriptions, JSON version-mirror preservation and content-derived task trailers; adopt release boundaries through an explicit successor contract (v0.11.0).

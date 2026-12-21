@@ -11,13 +11,22 @@ export type PreparedCommitCore = {
     tree: string;
     mergeHead?: string;
 };
+/** Keep nested Git readers offline and avoid optional index refreshes. */
+export declare function withReadOnlyGit<T>(read: () => Promise<T>): Promise<T>;
 export declare const gateRunner: GateRunner;
 export declare function git(args: string[], cwd: string): Promise<string>;
 /** Preserve exact path bytes for NUL-delimited Git output. */
 export declare function gitRaw(args: string[], cwd: string): Promise<string>;
+/** Inspect files without executing repository-local clean filters or reading into submodules. */
+export declare function readOnlyWorktreeStatus(worktree: string, includeIgnored?: boolean): Promise<{
+    status: string;
+    uninspected: string[];
+}>;
 export declare function loadPolicy(projectRoot: string, baseHead: string, planPaths?: string[], hitlChecks?: HitlCheck[]): Promise<ProjectPolicy>;
 /** Resolve the registered primary checkout, validating it against Git's common directory. */
 export declare function primaryRepositoryRoot(projectRoot: string, expectedCommonGitDir?: string): Promise<string>;
+/** Read the committed path policy without requiring the local release checker. */
+export declare function loadCommittedBookkeepingPolicy(projectRoot: string, baseHead: string): Promise<Pick<ProjectPolicy, "commitPolicyPath" | "commitPolicySha256" | "commit">>;
 export declare function repositoryIdentity(projectRoot: string, targetBranch?: string, targetOid?: string): Promise<{
     projectRoot: string;
     baseHead: string;
@@ -25,7 +34,7 @@ export declare function repositoryIdentity(projectRoot: string, targetBranch?: s
     primaryProjectRoot?: string;
     invocationWorktree?: string;
 }>;
-export declare function ensureWorktree(projectRoot: string, baseHead: string, intentId: string, targetBranch?: string, expectedCommonGitDir?: string, storageDataRoot?: string, invocationWorktree?: string): Promise<{
+export declare function ensureWorktree(projectRoot: string, baseHead: string, intentId: string, targetBranch?: string, expectedCommonGitDir?: string, storageDataRoot?: string, invocationWorktree?: string, generatedBranch?: string): Promise<{
     projectRoot: string;
     worktreePath: string;
     baseHead: string;
@@ -54,13 +63,31 @@ export declare function commitEvidence(worktree: string, baseHead: string, polic
     taskTrailerPresent: boolean;
     versionSurfacesValid: boolean;
 }>;
-export declare function commitAtomic(worktree: string, paths: string[], subject: string, taskOutcome?: "Implements" | "Completes" | "Needs-QA", taskId?: string, commitPolicy?: CommitPolicy, preparedMerges?: PreparedMerge[], expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, expectedGitDir?: string, authorize?: (prepared: PreparedCommitCore) => Promise<void>, revoke?: (prepared: PreparedCommitCore) => Promise<void>, afterRefUpdate?: () => Promise<void>, validateAuthority?: (prepared: PreparedCommitCore) => Promise<void>, breakingDescription?: string): Promise<{
+export type PendingCommitChanges = {
+    staged: Array<{
+        path: string;
+        status: string;
+    }>;
+    unstaged: Array<{
+        path: string;
+        status: string;
+    }>;
+    untracked: string[];
+};
+export declare class PreparedCommitCleanError extends Error {
+    readonly candidate: string;
+    readonly pending: PendingCommitChanges;
+    constructor(candidate: string, pending: PendingCommitChanges);
+}
+export declare function pendingCommitChanges(worktree: string): Promise<PendingCommitChanges>;
+export declare const hasPendingCommitChanges: (pending: PendingCommitChanges) => boolean;
+export declare function commitAtomic(worktree: string, paths: string[], subject: string, taskOutcome?: "Implements" | "Completes" | "Needs-QA", taskId?: string, commitPolicy?: CommitPolicy, preparedMerges?: PreparedMerge[], expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, expectedGitDir?: string, authorize?: (prepared: PreparedCommitCore) => Promise<void>, revoke?: (prepared: PreparedCommitCore) => Promise<void>, afterRefUpdate?: () => Promise<void>, validateAuthority?: (prepared: PreparedCommitCore) => Promise<void>, breakingDescription?: string, requireCleanPreflight?: boolean): Promise<{
     mergeHead?: string | undefined;
     preCommitHead: string;
     candidate: string;
     tree: string;
 }>;
-export declare function reconcilePreparedCommit(worktree: string, prepared: PreparedCommitCore, expectedBranch: string, expectedCommonGitDir: string, expectedGitDir: string): Promise<void>;
+export declare function reconcilePreparedCommit(worktree: string, prepared: PreparedCommitCore, expectedBranch: string, expectedCommonGitDir: string, expectedGitDir: string, readOnly?: boolean): Promise<PendingCommitChanges>;
 export declare function applyPreparedCommit(worktree: string, prepared: PreparedCommitCore, expectedBranch: string, expectedCommonGitDir: string, expectedGitDir: string, validateAuthority: (prepared: PreparedCommitCore) => Promise<void>): Promise<void>;
 export declare function prepareMerge(worktree: string, commitOid: string, strategy?: "ort" | "ours", authorize?: (prepared: PreparedMerge) => Promise<void>, revoke?: (prepared: PreparedMerge) => Promise<void>, expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, expectedGitDir?: string, afterMerge?: () => Promise<void>, operationToken?: string, validateAuthority?: (prepared: PreparedMerge) => Promise<void>): Promise<{
     commitOid: string;

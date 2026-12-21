@@ -93,6 +93,10 @@ export type Intent = {
     turnId: string;
     projectRoot: string;
     prompt: string;
+    taskId?: string;
+    taskTitle?: string;
+    milestone?: string;
+    generatedBranch?: string;
     requestedProfile?: Profile;
     capability?: string;
     consumed?: boolean;
@@ -112,6 +116,7 @@ export type BeginOperation = {
     projectRoot: string;
     objective: string;
     taskId?: string;
+    generatedBranch?: string;
     targetBranch?: string;
     targetOid?: string;
 };
@@ -242,6 +247,17 @@ export type TerminalCommit = {
     outcome: "committed";
     final: boolean;
     commit: CommitEvidence;
+    dirtyRecovery?: DirtyCommitRecovery;
+};
+type DirtyCommitRecovery = {
+    originalCleanCheck: "failed" | "unobserved";
+    observedAt: string;
+    pending: import("./workspace.js").PendingCommitChanges;
+};
+export type AccountedCommit = {
+    head: string;
+    tree: string;
+    commitCount: number;
 };
 export type TaskTicket = {
     filter: string;
@@ -287,10 +303,11 @@ export type Run = {
     preparedCommit?: PreparedCommit;
     terminalCommit?: TerminalCommit;
     committedState?: SourceState;
+    accountedCommit?: AccountedCommit;
     continuityState?: SourceState;
     evidence: Array<Record<string, unknown>>;
 };
-export type BeginInput = Omit<Run, "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
+export type BeginInput = Omit<Run, "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
 export type CommitEvidence = {
     head: string;
     tree?: string;
@@ -512,6 +529,8 @@ export declare class LifecycleStore {
         projectRoot: string;
         prompt: string;
         taskId?: string;
+        taskTitle?: string;
+        milestone?: string;
         resumeOf?: string;
         targetBranch?: string;
         action?: string;
@@ -527,6 +546,7 @@ export declare class LifecycleStore {
     userRequests(query: UserRequestQuery): Promise<UserRequestStatus>;
     userRequestSource(query: UserRequestSourceQuery): Promise<import("./user-request-source.js").UserRequestSourceReceipt | undefined>;
     validateIntent(intentId: string, projectRoot: string): Promise<Intent>;
+    intentRecord(intentId: string): Promise<Intent | undefined>;
     beginOperationFor(intentId: string): Promise<BeginOperation>;
     activatedBeginRun(operation: BeginOperation): Promise<Run | undefined>;
     reserveBegin(input: {
@@ -642,6 +662,8 @@ export declare class LifecycleStore {
     discardCommitOperation(intentId: string, operation: CommitOperation): Promise<Run>;
     recordPreparedCommit(intentId: string, prepared: PreparedCommit, operation: CommitOperation): Promise<Run>;
     discardPreparedCommit(intentId: string, candidate: string): Promise<Run>;
+    recordPreparedCommitCleanFailure(intentId: string, candidate: string, pending: DirtyCommitRecovery["pending"]): Promise<Run>;
+    recoverDirtyPreparedCommit(intentId: string, operation: CommitOperation, mutation: WorktreeMutationOperation, commit: CommitEvidence, verify: () => Promise<DirtyCommitRecovery["pending"]>): Promise<Run>;
     resumeTarget(resumeIntentId: string): Promise<Run>;
     recoverAdvancedPreparedCommit(intentId: string, commit: CommitEvidence, firstParent: string[], candidateVerification: {
         tree: string;
@@ -705,3 +727,5 @@ export declare class LifecycleStore {
     private load;
     private save;
 }
+export declare const commitRequestSha256: (request: CommitOperationRequest) => string;
+export declare function preparedRequest(prepared: PreparedCommit): CommitOperationRequest;

@@ -1,6 +1,6 @@
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
 import { z } from "zod";
-import { LifecycleStore, type HitlCheck } from "./lifecycle.js";
+import { LifecycleStore, type HitlCheck, type Run } from "./lifecycle.js";
 import { git } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, loadPolicy, prepareMerge, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity } from "./workspace.js";
 export declare const taskIdSchema: z.ZodString;
@@ -23,6 +23,8 @@ export type CaptainIssueIntentArgs = {
     project_root: string;
     prompt: string;
     task_id?: string;
+    task_title?: string;
+    milestone?: string;
     resume_of?: string;
     target_branch?: string;
     action?: "start" | "resume";
@@ -36,14 +38,23 @@ export type CaptainBeginDependencies = {
     storageDataRoot?: string;
     afterStage?: (stage: CaptainBeginStage) => Promise<void>;
 };
-export declare function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies?: CaptainBeginDependencies): Promise<import("./lifecycle.js").Run>;
+export declare function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies?: CaptainBeginDependencies): Promise<Run>;
 export { captainCancelFailedBegin };
-export declare function captainDoctor(store: Pick<LifecycleStore, "doctor">): Promise<{
+export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
+    activeRuns: Pick<Run, "intentId" | "branch" | "status" | "projectRoot" | "worktreePath" | "phase" | "sessionId" | "turnId" | "taskId">[];
     pausedHandoffs: {
         worktreeState?: {
             head: string;
             tree: string;
         } | undefined;
+        intent: {
+            intent_id: string;
+            short_id: string;
+            project: string;
+            title: string;
+            milestone: string | undefined;
+            label: string;
+        };
         handoffId: string;
         evidenceCount: number;
         user_request?: import("./user-request.js").UserRequestStatus;
@@ -58,8 +69,8 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor">): Pr
         branch: string;
         taskId?: string;
         objective: string;
-        phase: import("./lifecycle.js").Run["phase"];
-        status: import("./lifecycle.js").Run["status"];
+        phase: Run["phase"];
+        status: Run["status"];
         planPath?: string;
         phaseLabel?: string;
         completedSteps: string[];
@@ -70,15 +81,30 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor">): Pr
         resumeDirective: string;
         redirectPrompt?: string;
     }[];
-    activeRuns: Array<Pick<import("./lifecycle.js").Run, "intentId" | "sessionId" | "turnId" | "status" | "phase" | "worktreePath" | "branch" | "projectRoot" | "taskId">>;
 }>;
-export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, resume_of, target_branch, action, request_kind, source_request_id }: CaptainIssueIntentArgs): Promise<{
+export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, action, request_kind, source_request_id }: CaptainIssueIntentArgs): Promise<{
     resume_instruction: string;
     intent_id: string;
+    intent: {
+        intent_id: string;
+        short_id: string;
+        project: string;
+        title: string;
+        milestone: string | undefined;
+        label: string;
+    };
     user_request: import("./user-request.js").UserRequestStatus;
 } | {
     begin_instruction: string;
     intent_id: string;
+    intent: {
+        intent_id: string;
+        short_id: string;
+        project: string;
+        title: string;
+        milestone: string | undefined;
+        label: string;
+    };
     user_request: import("./user-request.js").UserRequestStatus;
 }>;
 export type CaptainCommitArgs = {
@@ -94,7 +120,7 @@ export type CaptainResumeDependencies = {
     git: typeof git;
     commitEvidence: typeof commitEvidence;
 };
-export declare function captainResume(store: LifecycleStore, resumeIntentId: string, dependencies?: CaptainResumeDependencies, client?: ClientOwnerArgs): Promise<import("./lifecycle.js").Run>;
+export declare function captainResume(store: LifecycleStore, resumeIntentId: string, dependencies?: CaptainResumeDependencies, client?: ClientOwnerArgs): Promise<Run>;
 export type CaptainCommitDependencies = {
     applyPreparedCommit: typeof applyPreparedCommit;
     assertWorktreeBinding: typeof assertWorktreeBinding;
@@ -102,7 +128,7 @@ export type CaptainCommitDependencies = {
     commitEvidence: typeof commitEvidence;
     reconcilePreparedCommit: typeof reconcilePreparedCommit;
 };
-export declare function captainCommit(store: LifecycleStore, { intent_id, paths, subject, task_outcome, final, breaking_description }: CaptainCommitArgs, dependencies?: CaptainCommitDependencies): Promise<import("./lifecycle.js").Run>;
+export declare function captainCommit(store: LifecycleStore, { intent_id, paths, subject, task_outcome, final, breaking_description }: CaptainCommitArgs, dependencies?: CaptainCommitDependencies): Promise<Run>;
 export type CaptainMergeDependencies = {
     prepareMerge: typeof prepareMerge;
     abortMerge: typeof abortMerge;
@@ -112,7 +138,7 @@ export type CaptainMergeDependencies = {
 };
 export declare function captainReconcileAuthorizedCommit(store: LifecycleStore, { intent_id, paths, subject, task_outcome, final, breaking_description }: CaptainCommitArgs, dependencies?: Pick<CaptainCommitDependencies, "assertWorktreeBinding" | "commitEvidence"> & {
     git?: typeof git;
-}): Promise<import("./lifecycle.js").Run>;
+}): Promise<Run>;
 export declare function captainPrepareMerge(store: LifecycleStore, { intent_id, commit_oid, strategy }: {
     intent_id: string;
     commit_oid: string;
@@ -132,5 +158,5 @@ export declare function captainPrepareMerge(store: LifecycleStore, { intent_id, 
 }>;
 export declare function captainAbortMerge(store: LifecycleStore, { intent_id }: {
     intent_id: string;
-}, dependencies?: CaptainMergeDependencies): Promise<import("./lifecycle.js").Run>;
+}, dependencies?: CaptainMergeDependencies): Promise<Run>;
 export declare function startCaptainMcp(): Promise<void>;

@@ -32,8 +32,8 @@ export type HitlCheck = { id: string; criterionId: string; setup: string; action
 export type HitlFeedbackInput = { decision: "accept" | "needs_changes"; humanFeedback: string; checkIds: string[]; evidenceReferences: string[]; reviewedRevision?: string };
 export type HitlFeedback = HitlFeedbackInput & { kind: "hitl_feedback"; recordedAt: string; recordedSource: SourceState };
 export type ProjectPolicy = { releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; redGate?: { expectedExitCodes: number[]; outputPattern: string }; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[] };
-export type Intent = { issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string };
-export type BeginOperation = { schemaVersion: 1; intentId: string; operationToken: string; leaseToken: string; runId: string; startedAt: string; sessionId: string; turnId: string; projectRoot: string; objective: string; taskId?: string; targetBranch?: string; targetOid?: string };
+export type Intent = { issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; generatedBranch?: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string };
+export type BeginOperation = { schemaVersion: 1; intentId: string; operationToken: string; leaseToken: string; runId: string; startedAt: string; sessionId: string; turnId: string; projectRoot: string; objective: string; taskId?: string; generatedBranch?: string; targetBranch?: string; targetOid?: string };
 export type BeginRepository = { schemaVersion: 1; operationToken: string; projectRoot: string; baseHead: string; commonGitDir: string; policySha256: string };
 export type BeginLease = { schemaVersion: 1; operationToken: string; leaseId?: string; leaseToken?: string; leaseRevision?: number; resourceGeneration?: string; commonGitDir?: string; targetBranch?: string; targetOid?: string };
 export type BeginCancellationMarker = { schemaVersion: 1; kind: "failed_begin_cancelled"; intentId: string; sessionId: string; turnId: string; operationToken: string; projectRoot: string; targetWorktree: string; targetBranch: string; leaseId: string; leaseToken: string; expectedLeaseRevision: number; resourceGeneration: string };
@@ -45,10 +45,12 @@ export type CommitOperationRequest = { paths: string[]; subject: string; taskOut
 export type CommitOperation = { leaseId: string; leaseToken: string; requestSha256: string; request?: CommitOperationRequest; stage: "reserved" | "authorized" | "prepared" };
 export type WorktreeMutationOperation = { leaseId: string; leaseToken: string; kind: "commit" | "merge" | "abort" | "recovery"; requestSha256: string; stage: "reserved" | "authorized" };
 export type PreparedCommit = PreparedCommitCore & { paths: string[]; subject: string; taskOutcome?: "Implements" | "Completes" | "Needs-QA"; final: boolean; breakingDescription?: string };
-export type TerminalCommit = { requestSha256: string; commitLeaseId: string; commitLeaseToken: string; mutationOperation?: WorktreeMutationOperation; candidate: string; outcome: "committed"; final: boolean; commit: CommitEvidence };
+export type TerminalCommit = { requestSha256: string; commitLeaseId: string; commitLeaseToken: string; mutationOperation?: WorktreeMutationOperation; candidate: string; outcome: "committed"; final: boolean; commit: CommitEvidence; dirtyRecovery?: DirtyCommitRecovery };
+type DirtyCommitRecovery = { originalCleanCheck: "failed" | "unobserved"; observedAt: string; pending: import("./workspace.js").PendingCommitChanges };
+export type AccountedCommit = { head: string; tree: string; commitCount: number };
 export type TaskTicket = { filter: string; command: string; commandSha256: string; policyCommandSha256: string };
-export type Run = { user_request?: UserRequestStatus; schemaVersion: 1 | 2; revision: number; previousRevisionSha256?: string; runId: string; operationToken: string; intentId: string; sessionId: string; turnId: string; activationToken?: string; taskId?: string; objective: string; projectRoot: string; worktreePath: string; baseHead: string; branch: string; targetBranch?: string; commonGitDir: string; gitDir: string; leaseId?: string; leaseToken?: string; sessionLeaseId?: string; sessionLeaseToken?: string; profile: Profile; visualRequired: boolean; startedAt: string; phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete"; status: "running" | "paused" | "green" | "red"; policy: ProjectPolicy; documentationScope?: DocumentationScope; taskTicket?: TaskTicket; preparedMerges?: PreparedMerge[]; mutationOperation?: WorktreeMutationOperation; commitOperation?: CommitOperation; preparedCommit?: PreparedCommit; terminalCommit?: TerminalCommit; committedState?: SourceState; continuityState?: SourceState; evidence: Array<Record<string, unknown>> };
-export type BeginInput = Omit<Run, "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
+export type Run = { user_request?: UserRequestStatus; schemaVersion: 1 | 2; revision: number; previousRevisionSha256?: string; runId: string; operationToken: string; intentId: string; sessionId: string; turnId: string; activationToken?: string; taskId?: string; objective: string; projectRoot: string; worktreePath: string; baseHead: string; branch: string; targetBranch?: string; commonGitDir: string; gitDir: string; leaseId?: string; leaseToken?: string; sessionLeaseId?: string; sessionLeaseToken?: string; profile: Profile; visualRequired: boolean; startedAt: string; phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete"; status: "running" | "paused" | "green" | "red"; policy: ProjectPolicy; documentationScope?: DocumentationScope; taskTicket?: TaskTicket; preparedMerges?: PreparedMerge[]; mutationOperation?: WorktreeMutationOperation; commitOperation?: CommitOperation; preparedCommit?: PreparedCommit; terminalCommit?: TerminalCommit; committedState?: SourceState; accountedCommit?: AccountedCommit; continuityState?: SourceState; evidence: Array<Record<string, unknown>> };
+export type BeginInput = Omit<Run, "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
 export type CommitEvidence = { head: string; tree?: string; firstParent?: string; changedPaths?: string[]; commitCount: number; clean: boolean; subject: string; versionChanged: boolean; changelogChanged: boolean; bookkeepingOnly?: boolean; taskTrailerValid?: boolean; taskTrailerPresent?: boolean; versionSurfacesValid?: boolean; preparedMergesValid?: boolean; phaseCommitsValid?: boolean; previousPhaseHead?: string; previousPhaseRetained?: boolean };
 export type SessionInterruptionArgs = { intentId: string; sessionId: string; expectedRunRevision: number; expectedSessionLeaseRevision: number; resourceGeneration: string; summary: string; nextSteps: string[] };
 type SessionInterruptionDraft = { handoff: Omit<PauseHandoff, "evidence">; selectors: Omit<SessionInterruptionArgs, "summary" | "nextSteps"> };
@@ -278,7 +280,7 @@ export class LifecycleStore {
     if (marker) throw new Error("signed Begin cancellation marker is invalid");
   }
   async markIntent(intent: Intent): Promise<void> { await this.save("intents", intent.intentId, intent); }
-  async issueIdempotentIntent(request: { sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; resumeOf?: string; targetBranch?: string; action?: string; requestKind?: "instruction" | "goal"; sourceRequestId?: string }, factory: () => Promise<Intent>): Promise<Intent> {
+  async issueIdempotentIntent(request: { sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; resumeOf?: string; targetBranch?: string; action?: string; requestKind?: "instruction" | "goal"; sourceRequestId?: string }, factory: () => Promise<Intent>): Promise<Intent> {
     const normalized = JSON.parse(JSON.stringify({ ...request, projectRoot: path.resolve(request.projectRoot) }));
     const id = digest(JSON.stringify([normalized.projectRoot, request.sessionId, request.turnId]));
     type Receipt = { request: typeof normalized; intent: Intent };
@@ -300,6 +302,15 @@ export class LifecycleStore {
   async userRequests(query: UserRequestQuery) { return userRequestStatus(this.dataRoot, query); }
   async userRequestSource(query: UserRequestSourceQuery) { return readUserRequestSource(this.dataRoot, query); }
   async validateIntent(intentId: string, projectRoot: string): Promise<Intent> { await this.assertBeginNotCancelled(intentId); const intent = await this.load<Intent>("intents", intentId); if (intent.consumed || intent.resumeOf) throw new Error("implementation intent is invalid or consumed"); if (path.resolve(intent.projectRoot) !== path.resolve(projectRoot)) throw new Error("intent project root mismatch"); return intent; }
+  async intentRecord(intentId: string): Promise<Intent | undefined> {
+    try {
+      const intent = await readAuthorizedReadOnly<Intent>(this.dataRoot, "intents", safeId(intentId));
+      if (intent.intentId !== intentId) throw new Error("signed intent identity has diverged");
+      return intent;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
   async beginOperationFor(intentId: string): Promise<BeginOperation> { return this.load("begin-operations", safeId(intentId)); }
   async activatedBeginRun(operation: BeginOperation): Promise<Run | undefined> { await this.assertBeginOperation(operation); try { const activated = await this.load<any>("begin-activated", operation.operationToken); if (activated.intentId !== operation.intentId || activated.runId !== operation.runId) throw new Error("activated begin checkpoint does not match its reservation"); const run = await this.run(operation.intentId); await this.assertSessionLease(run); const active = await this.load<any>("begin-active", operation.operationToken); await this.project("active", operation.sessionId, active); await this.project("runs", operation.intentId, run); await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run)); return run; } catch (error: any) { if (error.code === "ENOENT") return undefined; throw error; } }
   async reserveBegin(input: { intentId: string; objective: string; projectRoot: string; taskId?: string; leaseToken?: string }): Promise<BeginOperation> {
@@ -310,7 +321,7 @@ export class LifecycleStore {
     if (existing) { this.assertBeginReservation(existing, intent, input); await putAuthorizedOnceExact(this.dataRoot, "begin-intent-consumed", existing.operationToken, { schemaVersion: 1, operationToken: existing.operationToken, intentId: existing.intentId }); if (!intent.consumed) await this.project("intents", input.intentId, { ...intent, consumed: true }); return existing; }
     if (intent.consumed) throw new Error("implementation intent is consumed without a signed begin reservation");
     if (!samePath(intent.projectRoot, input.projectRoot)) throw new Error("intent project root mismatch");
-    const candidate: BeginOperation = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: new Date().toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path.resolve(intent.projectRoot), objective: input.objective, ...(input.taskId ? { taskId: input.taskId } : {}), ...(intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : {}) };
+    const candidate: BeginOperation = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: new Date().toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path.resolve(intent.projectRoot), objective: input.objective, ...(input.taskId ? { taskId: input.taskId } : {}), ...(intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}), ...(intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : {}) };
     let operation: BeginOperation;
     try { operation = await putAuthorizedOnceExact(this.dataRoot, "begin-operations", safeId(input.intentId), candidate); }
     catch (error) { if (!String((error as Error).message).includes("checkpoint does not match")) throw error; operation = await this.beginOperationFor(input.intentId); }
@@ -371,7 +382,8 @@ export class LifecycleStore {
     const primary = primaryProjectRoot === undefined ? operation.projectRoot : await (await import("./workspace.js")).primaryRepositoryRoot(operation.projectRoot, value.commonGitDir);
     if (primaryProjectRoot !== undefined && !samePath(primary, primaryProjectRoot)) throw new Error("workspace primary root differs from the registered Git repository");
     const canonical = path.join(primary, ".captain-sdlc", "worktrees");
-    if (!samePath(path.dirname(value.worktreePath), canonical) || !samePath(value.projectRoot, operation.projectRoot) || value.targetBranch !== operation.targetBranch || (operation.targetBranch && value.branch !== operation.targetBranch)) throw new Error("workspace checkpoint does not match the signed begin reservation");
+    if (!samePath(path.dirname(value.worktreePath), canonical) || !samePath(value.projectRoot, operation.projectRoot) || value.targetBranch !== operation.targetBranch ||
+        (operation.targetBranch && value.branch !== operation.targetBranch)) throw new Error("workspace checkpoint does not match the signed begin reservation");
     return putAuthorizedOnceExact(this.dataRoot, "begin-workspaces", operation.operationToken, value);
   }
   async checkpointBeginRun(operation: BeginOperation, policy: ProjectPolicy): Promise<Run> {
@@ -672,6 +684,7 @@ export class LifecycleStore {
   async commitOperationFor(intentId: string, request: CommitOperationRequest): Promise<CommitOperation> {
     const run = await this.run(intentId); this.phase(run, "implement"); const operation = run.commitOperation;
     if (!operation || operation.stage !== "prepared" || operation.requestSha256 !== commitRequestSha256(request)) throw new Error("prepared commit recovery requires the exact approved commit request");
+    await this.assertSessionLease(run);
     await this.assertCommitOperation(run, operation); return operation;
   }
   async assertPreparedCommitAuthority(intentId: string, prepared: PreparedCommitCore, operation: CommitOperation): Promise<void> {
@@ -703,6 +716,49 @@ export class LifecycleStore {
     const discarded = await this.update({ ...run, commitOperation: undefined, preparedCommit: undefined, evidence: [...run.evidence, { kind: "commit_preparation_discarded", candidate, operationLeaseId: operation.leaseId }] });
     await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); return discarded;
   }
+  async recordPreparedCommitCleanFailure(intentId: string, candidate: string, pending: DirtyCommitRecovery["pending"]): Promise<Run> {
+    const run = await this.run(intentId);
+    const operation = run.commitOperation;
+    if (run.preparedCommit?.candidate !== candidate || operation?.stage !== "prepared" || run.terminalCommit) throw new Error("prepared commit changed before recording its post-commit check");
+    await this.assertCommitOperation(run, operation);
+    if (run.evidence.some(item => item.kind === "prepared_commit_clean_check" && item.candidate === candidate && item.requestSha256 === operation.requestSha256)) return run;
+    return this.update({ ...run, evidence: [...run.evidence, { kind: "prepared_commit_clean_check", candidate,
+      requestSha256: operation.requestSha256, result: "failed", pending, observedAt: new Date().toISOString() }] });
+  }
+  async recoverDirtyPreparedCommit(intentId: string, operation: CommitOperation, mutation: WorktreeMutationOperation,
+      commit: CommitEvidence, verify: () => Promise<DirtyCommitRecovery["pending"]>): Promise<Run> {
+    await this.assertFrozenScope(intentId);
+    const run = await this.run(intentId), prepared = run.preparedCommit;
+    this.phase(run, "implement");
+    if (run.status === "paused") throw new Error("resume the signed task before reconciling its prepared commit");
+    await this.assertSessionLease(run);
+    if (!prepared || run.terminalCommit || operation.stage !== "prepared" || operation.requestSha256 !== commitRequestSha256(prepared)
+        || mutation.kind !== "commit" || mutation.requestSha256 !== digest(JSON.stringify(operation.request ?? preparedRequest(prepared)))
+        || prepared.preCommitHead !== this.expectedHead(run)) throw new Error("signed prepared commit request, mutation fence or preceding HEAD diverged");
+    if (commit.clean || commit.head !== prepared.candidate || commit.tree !== prepared.tree || commit.firstParent !== prepared.preCommitHead
+        || commit.subject !== prepared.subject || commit.commitCount < 1 || !commit.phaseCommitsValid || !commit.preparedMergesValid
+        || !commit.previousPhaseRetained || !commit.versionSurfacesValid || !commit.taskTrailerValid)
+      throw new Error("prepared commit tree, parent, subject or captured policy evidence diverged");
+    await assertDocumentationScope(run, prepared.candidate);
+    await this.assertCommitOperation(run, operation);
+    await this.assertWorktreeMutation(intentId, mutation);
+    const pending = await verify();
+    if (!pending.staged.length && !pending.unstaged.length && !pending.untracked.length) throw new Error("worktree changed during prepared commit recovery; recheck the same signed request");
+    await this.assertCommitOperation(run, operation);
+    await this.assertWorktreeMutation(intentId, mutation);
+    await this.assertSessionLease(run);
+    const originalCleanCheck = run.evidence.some(item => item.kind === "prepared_commit_clean_check" && item.candidate === prepared.candidate
+      && item.requestSha256 === operation.requestSha256 && item.result === "failed") ? "failed" : "unobserved";
+    const dirtyRecovery: DirtyCommitRecovery = { originalCleanCheck, pending, observedAt: new Date().toISOString() };
+    const terminalCommit: TerminalCommit = { requestSha256: operation.requestSha256, commitLeaseId: operation.leaseId, commitLeaseToken: operation.leaseToken,
+      mutationOperation: mutation, candidate: prepared.candidate, outcome: "committed", final: prepared.final, commit, dirtyRecovery };
+    const terminal = await this.update({ ...run, continuityState: undefined, terminalCommit,
+      accountedCommit: { head: commit.head, tree: prepared.tree, commitCount: commit.commitCount },
+      evidence: [...run.evidence, { kind: "dirty_prepared_commit_recovered", candidate: prepared.candidate, requestSha256: operation.requestSha256,
+        commitCount: commit.commitCount, ...dirtyRecovery }] });
+    await this.hooks?.afterTerminalCommit?.(terminal);
+    return this.finishTerminalCommit(intentId, operation.requestSha256);
+  }
   async resumeTarget(resumeIntentId: string): Promise<Run> {
     const intent = await this.load<Intent>("intents", safeId(resumeIntentId));
     if (!intent.resumeOf) throw new Error("resume intent is invalid or consumed");
@@ -721,6 +777,9 @@ export class LifecycleStore {
     if (!this.probe) throw new Error("source-state probe is required");
     const current = await this.probe(run.worktreePath, run.policy); this.assertWorktreeBinding(run, current);
     if (current.head !== commit.head || current.tree !== commit.tree) throw new Error("advanced commit evidence changed during recovery");
+    const handoff = await this.resumeHandoff(run);
+    if (handoff?.worktreeState?.head !== current.head || handoff.worktreeState.tree !== current.tree)
+      throw new Error("advanced HEAD is outside the signed pause snapshot; retain the preparation for diagnosis");
     const terminalCommit: TerminalCommit = { requestSha256: operation.requestSha256, commitLeaseId: operation.leaseId, commitLeaseToken: operation.leaseToken, ...(run.mutationOperation ? { mutationOperation: run.mutationOperation } : {}), candidate: prepared.candidate, outcome: "committed", final: prepared.final, commit };
     await this.update({ ...run, committedState: current, continuityState: undefined, terminalCommit, evidence: [...run.evidence, { kind: "advanced_prepared_commit_recovered", candidate: prepared.candidate, head: commit.head, commitCount: commit.commitCount, firstParent, originalRequestSha256: operation.requestSha256, dirty: current.status !== "" }] });
     return this.finishTerminalCommit(intentId, operation.requestSha256);
@@ -732,7 +791,7 @@ export class LifecycleStore {
     this.phase(run, "implement");
     if (run.status !== "running") throw new Error("merge integration requires the active running implementation owner");
     await this.assertSessionLease(run); await this.assertFrozenScope(intentId); await assertAuthority();
-    if (run.preparedCommit || run.commitOperation || run.terminalCommit || run.mutationOperation)
+    if (run.preparedCommit || run.commitOperation || run.terminalCommit || run.mutationOperation || run.accountedCommit)
       throw new Error("implementation has an active commit or mutation operation; recover it before merge reconciliation");
     const record = await readAuthorized<MergeRecord>(this.dataRoot, "merge-revisions", `${safeId(mergeId)}-${mergeRevision}`);
     const watermark = await readAuthorized<{ sha256: string }>(this.dataRoot, "merge-watermarks", `${mergeId}-${mergeRevision}`);
@@ -798,7 +857,7 @@ export class LifecycleStore {
     if (run.targetBranch && run.targetBranch !== run.branch) throw new Error("unprepared commits on a separate merge target cannot be reconciled");
     if (run.preparedCommit || run.commitOperation) throw new Error("a pending signed commit operation must use prepared recovery");
     if (!request.final) throw new Error("authorized commit reconciliation only accepts a final task commit");
-    const expectedHead = run.committedState?.head ?? run.baseHead, requestSha256 = commitRequestSha256(request);
+    const expectedHead = run.accountedCommit?.head ?? run.committedState?.head ?? run.baseHead, requestSha256 = commitRequestSha256(request);
     if (!commit.clean || commit.commitCount !== 1 || commit.firstParent !== expectedHead || commit.subject !== request.subject || !commit.taskTrailerPresent) throw new Error("reconciliation requires the exact clean, single-parent task commit");
     const safePaths = (values: string[]) => values.length > 0 && new Set(values).size === values.length && values.every(value => typeof value === "string" && value.length > 0 && !value.startsWith("/") && !/^[A-Za-z]:/.test(value) && !value.includes("\\") && !value.split("/").some(part => !part || part === "." || part === ".."));
     if (!safePaths(request.paths) || !commit.changedPaths || !safePaths(commit.changedPaths) || JSON.stringify([...request.paths].sort()) !== JSON.stringify([...commit.changedPaths].sort())) throw new Error("reconciliation paths must exactly match the authorized selection and committed tree");
@@ -838,11 +897,23 @@ export class LifecycleStore {
     if (!bookkeeping && run.policy.commit?.version_surfaces?.length && !commit.versionSurfacesValid) throw new Error("commit version surfaces must match the subject SemVer suffix");
     if (!commit.preparedMergesValid) throw new Error("commit parent vector does not match signed prepared merge state");
     if (!commit.phaseCommitsValid) throw new Error("every first-parent repair phase commit must independently satisfy repository commit policy");
-    if (run.committedState && (commit.previousPhaseHead !== run.committedState.head || !commit.previousPhaseRetained || commit.commitCount <= Number(run.evidence.filter(value => value.kind === "phase_commit" || value.kind === "commit").at(-1)?.commitCount ?? 0))) throw new Error("each atomic commit must extend the preceding phase commit without replacing history");
+    const previousHead = run.accountedCommit?.head ?? run.committedState?.head;
+    const previousCount = run.accountedCommit?.commitCount ?? Number(run.evidence.filter(value => value.kind === "phase_commit" || value.kind === "commit").at(-1)?.commitCount ?? 0);
+    if (previousHead && (commit.previousPhaseHead !== previousHead || !commit.previousPhaseRetained || commit.commitCount <= previousCount)) throw new Error("each atomic commit must extend the preceding phase commit without replacing history");
     if (!commit.tree || !/^[0-9a-f]{40,64}$/i.test(commit.tree)) throw new Error("commit tree must be captured");
-    if (!this.probe) throw new Error("source-state probe is required"); const committedState = await this.probe(run.worktreePath, run.policy); this.assertWorktreeBinding(run, committedState, commit.head); if (committedState.head !== commit.head || committedState.tree !== commit.tree || committedState.status !== "") throw new Error("commit evidence no longer matches the clean probed commit");
+    if (!this.probe) throw new Error("source-state probe is required");
+    const committedState = await this.probe(run.worktreePath, run.policy);
+    this.assertWorktreeBinding(run, committedState, commit.head);
+    if (committedState.head !== commit.head || committedState.tree !== commit.tree) throw new Error("commit evidence no longer matches the clean probed commit");
+    if (committedState.status) {
+      if (run.preparedCommit?.candidate === commit.head) {
+        const { PreparedCommitCleanError, pendingCommitChanges } = await import("./workspace.js");
+        throw new PreparedCommitCleanError(commit.head, await pendingCommitChanges(run.worktreePath));
+      }
+      throw new Error("commit evidence no longer matches the clean probed commit");
+    }
     if (run.preparedCommit && (run.preparedCommit.candidate !== commit.head || run.preparedCommit.subject !== commit.subject || run.preparedCommit.final !== final)) throw new Error("commit evidence does not match the signed prepared candidate");
-    const next = { ...run, continuityState: undefined, phase: final ? "prove" as const : "implement" as const, committedState, evidence: [...run.evidence, ...(recoveryAudit ? [{ kind: "authorized_commit_reconciled", ...recoveryAudit, head: commit.head, tree: commit.tree }] : []), { kind: final ? "commit" : "phase_commit", final, ...commit, ...(operation ? { operationLeaseId: operation.leaseId } : {}) }] };
+    const next = { ...run, continuityState: undefined, accountedCommit: undefined, phase: final ? "prove" as const : "implement" as const, committedState, evidence: [...run.evidence, ...(recoveryAudit ? [{ kind: "authorized_commit_reconciled", ...recoveryAudit, head: commit.head, tree: commit.tree }] : []), { kind: final ? "commit" : "phase_commit", final, ...commit, ...(operation ? { operationLeaseId: operation.leaseId } : {}) }] };
     if (!operation || !run.preparedCommit) return this.update({ ...next, commitOperation: undefined, preparedCommit: undefined });
     const terminalCommit: TerminalCommit = { requestSha256: operation.requestSha256, commitLeaseId: operation.leaseId, commitLeaseToken: operation.leaseToken, ...(run.mutationOperation ? { mutationOperation: run.mutationOperation } : {}), candidate: run.preparedCommit.candidate, outcome: "committed", final, commit };
     const terminal = await this.update({ ...next, terminalCommit }); await this.hooks?.afterTerminalCommit?.(terminal); return this.finishTerminalCommit(intentId, operation.requestSha256);
@@ -856,7 +927,8 @@ export class LifecycleStore {
     let run = await this.run(intentId), terminal = run.terminalCommit;
     if (!terminal) { const outcome = await this.load<any>("commit-outcomes", `${intentId}-${requestSha256}`); if (outcome.intentId !== intentId || outcome.requestSha256 !== requestSha256) throw new Error("signed terminal commit outcome is invalid"); return run; }
     if (terminal.requestSha256 !== requestSha256) throw new Error("terminal commit recovery requires the exact approved commit request");
-    await putAuthorizedOnceExact(this.dataRoot, "commit-outcomes", `${intentId}-${requestSha256}`, { schemaVersion: 1, intentId, runId: run.runId, requestSha256, candidate: terminal.candidate, outcome: terminal.outcome, final: terminal.final, commit: terminal.commit });
+    await putAuthorizedOnceExact(this.dataRoot, "commit-outcomes", `${intentId}-${requestSha256}`, { schemaVersion: 1, intentId, runId: run.runId, requestSha256, candidate: terminal.candidate, outcome: terminal.outcome, final: terminal.final, commit: terminal.commit,
+      ...(terminal.dirtyRecovery ? { dirtyRecovery: terminal.dirtyRecovery } : {}) });
     await releaseAuthorizedLease(this.dataRoot, terminal.commitLeaseId, intentId, terminal.commitLeaseToken);
     if (terminal.mutationOperation) await releaseAuthorizedLease(this.dataRoot, terminal.mutationOperation.leaseId, intentId, terminal.mutationOperation.leaseToken);
     run = await this.run(intentId); if (!run.terminalCommit) return run; if (run.terminalCommit.requestSha256 !== requestSha256) throw new Error("terminal commit authority changed during finalization");
@@ -993,7 +1065,7 @@ export class LifecycleStore {
   private assertStableRun(previous: Run, current: Run) { assertRunRevisionTransition(previous, current); }
   private async project(bucket: string, id: string, value: unknown) { let failure: unknown; for (let attempt = 0; attempt < 3; attempt++) try { await this.save(bucket, id, value); return; } catch (error) { failure = error; try { if (JSON.stringify(await this.load(bucket, id)) === JSON.stringify(value)) return; } catch {} } throw failure; }
   private async assertBeginOperation(operation: BeginOperation) { await this.assertBeginNotCancelled(operation.intentId); const signed = await this.beginOperationFor(operation.intentId); if (JSON.stringify(signed) !== JSON.stringify(operation)) throw new Error("signed begin operation ownership diverged"); }
-  private assertBeginReservation(operation: BeginOperation, intent: Intent, input: { intentId: string; objective: string; projectRoot: string; taskId?: string; leaseToken?: string }) { if (operation.schemaVersion !== 1 || operation.intentId !== input.intentId || operation.intentId !== intent.intentId || operation.sessionId !== intent.sessionId || operation.turnId !== intent.turnId || !samePath(operation.projectRoot, input.projectRoot) || !samePath(operation.projectRoot, intent.projectRoot) || operation.objective !== input.objective || operation.taskId !== input.taskId || operation.targetBranch !== intent.targetBranch || operation.targetOid !== intent.targetOid || (input.leaseToken && operation.leaseToken !== input.leaseToken)) throw new Error("retry does not match the signed begin reservation"); }
+  private assertBeginReservation(operation: BeginOperation, intent: Intent, input: { intentId: string; objective: string; projectRoot: string; taskId?: string; leaseToken?: string }) { if (operation.schemaVersion !== 1 || operation.intentId !== input.intentId || operation.intentId !== intent.intentId || operation.sessionId !== intent.sessionId || operation.turnId !== intent.turnId || !samePath(operation.projectRoot, input.projectRoot) || !samePath(operation.projectRoot, intent.projectRoot) || operation.objective !== input.objective || operation.taskId !== input.taskId || (operation.generatedBranch !== undefined && operation.generatedBranch !== intent.generatedBranch) || operation.targetBranch !== intent.targetBranch || operation.targetOid !== intent.targetOid || (input.leaseToken && operation.leaseToken !== input.leaseToken)) throw new Error("retry does not match the signed begin reservation"); }
   private async authorizeCommitOperation(run: Run, operation: CommitOperation): Promise<CommitOperation> { const payload = { intentId: run.intentId, leaseToken: operation.leaseToken, runId: run.runId, requestSha256: operation.requestSha256, operation: "prepared-commit" }; await ensureAuthorizedLease(this.dataRoot, operation.leaseId, payload); if (operation.stage === "authorized") { await this.assertCommitOperation(run, operation); return operation; } if (operation.stage !== "reserved") throw new Error("prepared commit recovery must complete before a new commit operation"); const latest = await this.run(run.intentId); if (!latest.commitOperation || latest.commitOperation.leaseToken !== operation.leaseToken || latest.commitOperation.stage !== "reserved") throw new Error("Captain commit operation changed during lease authorization"); const authorized = { ...operation, stage: "authorized" as const }, updated = await this.update({ ...latest, commitOperation: authorized, evidence: [...latest.evidence, { kind: "commit_operation_authorized", leaseId: operation.leaseId, requestSha256: operation.requestSha256 }] }); return updated.commitOperation!; }
   private async proofSourceRepairFence(run: Run): Promise<ProofSourceRepairFence> {
     const activationToken = run.activationToken ?? run.operationToken;
@@ -1151,7 +1223,11 @@ export class LifecycleStore {
 const safeId = (id: string) => { if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("unsafe id"); return id; };
 const samePath = (left: string, right: string) => path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
-const commitRequestSha256 = (request: CommitOperationRequest) => digest(JSON.stringify({ paths: request.paths, subject: request.subject, taskOutcome: request.taskOutcome ?? null, final: request.final, ...(request.breakingDescription !== undefined ? { breakingDescription: request.breakingDescription } : {}) }));
+export const commitRequestSha256 = (request: CommitOperationRequest) => digest(JSON.stringify({ paths: request.paths, subject: request.subject, taskOutcome: request.taskOutcome ?? null, final: request.final, ...(request.breakingDescription !== undefined ? { breakingDescription: request.breakingDescription } : {}) }));
+export function preparedRequest(prepared: PreparedCommit): CommitOperationRequest {
+  const { paths, subject, taskOutcome, final, breakingDescription } = prepared;
+  return { paths, subject, taskOutcome, final, ...(breakingDescription !== undefined ? { breakingDescription } : {}) };
+}
 async function safeArtifact(root: string, relative: string) { if (path.isAbsolute(relative)) throw new Error("artifact must be relative"); const full = path.resolve(root, relative), prefix = path.resolve(root) + path.sep; if (!full.startsWith(prefix)) throw new Error("artifact escapes worktree"); for (let cursor = full; cursor.startsWith(path.resolve(root)); cursor = path.dirname(cursor)) { const info = await lstat(cursor); if (info.isSymbolicLink()) throw new Error("artifact crosses a reparse point"); if (cursor === path.resolve(root)) break; } return full; }
 async function hashPath(target: string): Promise<string> { const info = await lstat(target); if (info.isSymbolicLink()) throw new Error("artifact tree contains a reparse point"); if (info.isFile()) return createHash("sha256").update(await readFile(target)).digest("hex"); const entries = await readdir(target, { withFileTypes: true }); const lines = []; for (const entry of entries.sort((a,b) => a.name.localeCompare(b.name))) { const child = path.join(target, entry.name); lines.push(`${entry.name}:${await hashPath(child)}`); } return digest(lines.join("\n")); }
 async function optionalHash(root: string, relative: string) { try { return await hashPath(await safeArtifact(root, relative)); } catch (error: any) { if (error.code === "ENOENT") return null; throw error; } }

@@ -8,7 +8,14 @@ import type { ProjectPolicy, Run } from "./lifecycle.js";
 import { assertRunRevisionTransition } from "./run-validation.js";
 import { applyPreparedCommit, assertSafeGitAttributesInWorktree, assertWorktreeBinding, bookkeepingBlobAllowed, bookkeepingCommitValid, commitAtomic, git, loadPolicy, reconcilePreparedCommit, repositoryIdentity, type PreparedCommitCore } from "./workspace.js";
 
-export type FinalizationArgs = { worktree: string; session_id: string; task_id: string; paths: string[]; subject: string; disposition: "commit" | "stash"; finalization_id?: string };
+export type ExpectedFinalizationSnapshot = {
+  head: string;
+  branch: string;
+  common_git_dir: string;
+  git_dir: string;
+  files: Array<{ path: string; working_sha256: string | null; index_oid: string | null }>;
+};
+export type FinalizationArgs = { worktree: string; session_id: string; task_id: string; paths: string[]; subject: string; disposition: "commit" | "stash"; finalization_id?: string; expected_snapshot?: ExpectedFinalizationSnapshot };
 export type FinalizationStatusArgs = { finalization_id: string; session_id: string; worktree?: string };
 export type FinalizationOptions = { policy?: ProjectPolicy; expected_head?: string; expected_binding?: Pick<Binding, "branch" | "commonGitDir" | "gitDir" | "topLevel"> };
 type Binding = Awaited<ReturnType<typeof assertWorktreeBinding>>;
@@ -20,7 +27,7 @@ export type FinalizationReceipt = {
   session_id: string; task_id: string; worktree: string; paths: string[]; subject: string; disposition: "commit" | "stash";
   state: "pending" | "commit_prepared" | "stash_prepared" | "committed" | "stashed";
   request_sha256: string; before: Binding; after?: Binding; policy: ProjectPolicy; policy_sha256: string;
-  snapshot: FinalizationPathSnapshot[]; index_tree: string; lease_specs: LeaseSpec[]; lease_generations?: LeaseGeneration[];
+  snapshot: FinalizationPathSnapshot[]; expected_snapshot?: ExpectedFinalizationSnapshot; index_tree: string; lease_specs: LeaseSpec[]; lease_generations?: LeaseGeneration[];
   stash_marker: string; stash_oid?: string; commit_oid?: string; prepared_commit?: PreparedCommitCore;
   evidence: Array<Record<string, unknown>>;
 };
@@ -43,18 +50,29 @@ export class BookkeepingFinalizationStore {
   async finalize(args: FinalizationArgs, options: FinalizationOptions = {}): Promise<FinalizationReceipt> {
     const normalized = validateRequest(args), id = idValue(args.finalization_id ?? `finalization-${randomUUID()}`);
     try {
+      // Reject already stale confirmations before acquiring the attempt lease. The first
+      // signed revision still rechecks inside the attempt, and retries use its bound request.
+      if (normalized.expected_snapshot && !await this.optionalRead(id)) {
+        const before = await assertExpectedBinding(normalized.worktree, options.expected_binding);
+        assertReviewedBinding(before, normalized.expected_snapshot);
+        await assertSafeGitAttributesInWorktree(before.topLevel, normalized.paths);
+        assertReviewedFiles(await captureSnapshot(before.topLevel, normalized.paths), normalized.expected_snapshot);
+      }
       return await this.attempt(id, normalized.session_id, async assertAttempt => {
         let record = await this.optionalRead(id);
         if (record) { this.match(record, normalized, options); await assertExpectedBinding(record.worktree, options.expected_binding ?? record.before); if (terminal(record)) return record; }
         else {
           const before = await assertExpectedBinding(normalized.worktree, options.expected_binding);
           if (options.expected_head && before.head !== options.expected_head) throw new Error("bookkeeping finalization expected HEAD changed before reservation");
+          if (normalized.expected_snapshot) assertReviewedBinding(before, normalized.expected_snapshot);
           await assertNoOperation(before.topLevel); await repositoryIdentity(before.topLevel);
           const policy = options.policy ?? await loadPolicy(before.topLevel, before.head);
           if (!policy.commit || !bookkeepingCaptured(policy.commit)) throw new Error("bookkeeping finalization requires a committed opt-in captured policy");
           await this.assertNoOwner(before, id); await assertSelection(before.topLevel, normalized.paths, policy);
           await assertSafeGitAttributesInWorktree(before.topLevel, normalized.paths);
-          const snapshot = await captureSnapshot(before.topLevel, normalized.paths), indexTree = await git(["write-tree"], before.topLevel);
+          const snapshot = await captureSnapshot(before.topLevel, normalized.paths);
+          if (normalized.expected_snapshot) assertReviewedFiles(snapshot, normalized.expected_snapshot);
+          const indexTree = await git(["write-tree"], before.topLevel);
           await assertWorktreeBinding(before.topLevel, before.branch, before.commonGitDir, before.head, false, before.gitDir);
           const leaseSpecs = [
             { id: hash(`${path.resolve(before.commonGitDir)}\0refs/heads/${before.branch}`.toLowerCase()), token: randomUUID(), operation: "bookkeeping-branch" },
@@ -206,7 +224,7 @@ export class BookkeepingFinalizationStore {
   }
   private async watermark(record: FinalizationReceipt) { await putAuthorizedOnceExact(this.dataRoot, "bookkeeping-watermarks", `${record.finalization_id}-${record.revision}`, { finalization_id: record.finalization_id, revision: record.revision, sha256: digest(record) }); }
   private stable(previous: FinalizationReceipt, current: FinalizationReceipt) {
-    const fixed = (r: FinalizationReceipt) => [r.schema_version, r.finalization_id, r.session_id, r.task_id, r.worktree, r.paths, r.subject, r.disposition, r.request_sha256, r.before, r.policy, r.policy_sha256, r.snapshot, r.index_tree, r.lease_specs, r.stash_marker];
+    const fixed = (r: FinalizationReceipt) => [r.schema_version, r.finalization_id, r.session_id, r.task_id, r.worktree, r.paths, r.subject, r.disposition, r.request_sha256, r.before, r.policy, r.policy_sha256, r.snapshot, r.expected_snapshot, r.index_tree, r.lease_specs, r.stash_marker];
     if (digest(fixed(previous)) !== digest(fixed(current)) || (previous.prepared_commit && digest(previous.prepared_commit) !== digest(current.prepared_commit)) || terminal(previous)) throw new Error("signed bookkeeping finalization identity or candidate changed");
   }
   private async optionalRead(id: string): Promise<FinalizationReceipt | undefined> {
@@ -241,7 +259,33 @@ function validateRequest(args: FinalizationArgs) {
   if (!Array.isArray(args.paths) || !args.paths.length) throw new Error("bookkeeping paths must be explicit selected files");
   const paths = args.paths.map(value => { if (typeof value !== "string" || value.includes("\\") || path.isAbsolute(value) || !/^[A-Za-z0-9._/& -]+$/.test(value) || value.split("/").some(part => !part || part === "." || part === "..")) throw new Error("bookkeeping paths must be canonical safe repository-relative files"); return value; }).sort();
   if (new Set(paths).size !== paths.length) throw new Error("bookkeeping selected paths must be unique");
-  return { worktree: path.resolve(args.worktree), session_id: args.session_id, task_id: args.task_id, paths, subject: args.subject, disposition: args.disposition };
+  const expected_snapshot = args.expected_snapshot && validateReviewedSnapshot(args.expected_snapshot, paths);
+  return { worktree: path.resolve(args.worktree), session_id: args.session_id, task_id: args.task_id, paths, subject: args.subject, disposition: args.disposition, ...(expected_snapshot ? { expected_snapshot } : {}) };
+}
+function validateReviewedSnapshot(expected: ExpectedFinalizationSnapshot, paths: string[]): ExpectedFinalizationSnapshot {
+  const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+  const { head, branch, common_git_dir, git_dir, files } = expected;
+  requiredText(branch, "reviewed snapshot branch");
+  requiredText(common_git_dir, "reviewed snapshot Git common directory");
+  requiredText(git_dir, "reviewed snapshot Git directory");
+  if (typeof head !== "string" || !oid.test(head) || !path.isAbsolute(common_git_dir) || !path.isAbsolute(git_dir) || !Array.isArray(files)) throw new Error("bookkeeping reviewed snapshot binding is invalid");
+  const byPath = new Map(files.map(file => {
+    if (!file || typeof file.path !== "string" || (file.working_sha256 !== null && (typeof file.working_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.working_sha256))) ||
+        (file.index_oid !== null && (typeof file.index_oid !== "string" || !oid.test(file.index_oid)))) throw new Error("bookkeeping reviewed snapshot file digest is invalid");
+    return [file.path, { path: file.path, working_sha256: file.working_sha256, index_oid: file.index_oid }];
+  }));
+  if (files.length !== paths.length || byPath.size !== paths.length || paths.some(value => !byPath.has(value))) throw new Error("bookkeeping reviewed snapshot must bind every selected path exactly once");
+  return { head, branch, common_git_dir: path.resolve(common_git_dir), git_dir: path.resolve(git_dir), files: paths.map(value => byPath.get(value)!) };
+}
+function assertReviewedBinding(binding: Binding, expected: ExpectedFinalizationSnapshot) {
+  if (binding.head !== expected.head || binding.branch !== expected.branch || !samePath(binding.commonGitDir, expected.common_git_dir) || !samePath(binding.gitDir, expected.git_dir)) throw new Error("bookkeeping reviewed snapshot destination binding changed");
+}
+function assertReviewedFiles(snapshot: FinalizationPathSnapshot[], expected: ExpectedFinalizationSnapshot) {
+  for (const [offset, file] of snapshot.entries()) {
+    const reviewed = expected.files[offset];
+    const indexOid = file.index_entry?.split(" ")[1] ?? null;
+    if (file.path !== reviewed.path || file.working_sha256 !== reviewed.working_sha256 || indexOid !== reviewed.index_oid) throw new Error(`bookkeeping reviewed snapshot changed for ${file.path}`);
+  }
 }
 async function directoryNames(directory: string): Promise<string[]> { try { return await readdir(directory); } catch (error: any) { if (error.code !== "ENOENT") throw error; return []; } }
 function generation(id: string, selected: { revision: number | null; state: "held" | "released"; payload: unknown }) { return digest({ leaseId: id, revision: selected.revision, state: selected.state, payload: selected.payload }); }

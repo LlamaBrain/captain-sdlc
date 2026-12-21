@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCaptainPlanTask, extractCaptainResumeIntent } from "../dist/intent.js";
+import { formatIntentDisplay, newIntentDisplay } from "../dist/intent-display.js";
 import { putAuthorizedOnceExact, readAuthorized, writeAuthorized } from "../dist/authority.js";
 import { recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-authorization.js";
 import { recordUserRequest, userRequestStatus } from "../dist/user-request.js";
@@ -214,7 +215,7 @@ const requestBinding = {
 const record = { intentId, sessionId: input.session_id, turnId: input.turn_id, projectRoot, prompt, requestedProfile,
   ...(requestSource ? { sourceRequestId: requestSource.id, issuedAt: requestSource.recordedAt, requestBinding } : {}),
   ...(plannedTaskId ? { taskId: plannedTaskId } : {}), ...(targetBranch ? { targetBranch, targetOid } : {}),
-  ...(resumeOf ? { resumeOf } : {}) };
+  ...(resumeOf ? { resumeOf } : newIntentDisplay(intentId, plannedTaskId)) };
 try { await putAuthorizedOnceExact(data, "intents", intentId, record); }
 catch (error) {
   let prior;
@@ -235,4 +236,5 @@ const instruction = resumeOf
     + (targetBranch ? "The signed target is " + targetBranch + " at " + targetOid + ". " : "")
     + "The trusted repository policy owns feature/pre-release and visual requirements.";
 emitContext("CAPTAIN SDLC ENFORCEMENT: " + instruction
+  + (!resumeOf ? " Task " + formatIntentDisplay(record).label + "." : "")
   + " Work only in the returned worktree. Follow red → implement → versioned atomic commit → scoped proof. Do not claim completion unless captain_status is green.\n" + context + ownershipContext);

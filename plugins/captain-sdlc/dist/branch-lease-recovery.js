@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedLegacyLeaseMigrationReadOnly, readAuthorizedReadOnly, releaseAuthorizedLeaseAtGeneration, releaseAuthorizedLegacyLeaseAtGeneration } from "./authority.js";
 import { git } from "./workspace.js";
+import { intentBranchDisambiguator } from "./intent-display.js";
 import { LifecycleStore } from "./lifecycle.js";
 import { assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
 import { BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
@@ -21,8 +22,10 @@ const digest = (value) => hash(JSON.stringify(value));
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const safeId = (id) => { if (!/^[A-Za-z0-9_-]+$/.test(id))
     throw new Error("unsafe lease recovery id"); return id; };
-const resourceId = (binding) => hash(`${path.resolve(binding.commonGitDir)}\0refs/heads/${binding.branch}`.toLowerCase());
+export const branchLeaseResourceId = (commonGitDir, fullRef) => hash(`${path.resolve(commonGitDir)}\0${fullRef}`.toLowerCase());
+const resourceId = (binding) => branchLeaseResourceId(binding.commonGitDir, `refs/heads/${binding.branch}`);
 const generation = (id, revision, payload) => digest({ leaseId: id, revision, state: "held", payload });
+export const branchLeaseGeneration = (id, snapshot) => snapshot.state === "held" ? generation(id, snapshot.revision, snapshot.payload) : undefined;
 const gateId = (intent) => `begin-attempt-${hash(intent)}`;
 const signedBuckets = [
     "intents", "intent-issuance", "begin-operations", "begin-repositories", "begin-leases", "begin-workspaces", "begin-active", "begin-activated", "begin-permits", "begin-turn-resumes", "begin-intent-consumed", "begin-cancellations",
@@ -36,6 +39,9 @@ export class BranchLeaseRecoveryStore {
     constructor(dataRoot, hooks) {
         this.dataRoot = dataRoot;
         this.hooks = hooks;
+    }
+    async readBranchLeaseSnapshot(commonGitDir, fullRef) {
+        return this.readLease(branchLeaseResourceId(commonGitDir, fullRef));
     }
     async diagnoseFailedBegin(input) {
         const args = normalizeDiagnostic(input), binding = await readBinding(args), id = resourceId(binding);
@@ -618,7 +624,8 @@ catch (error) {
 } }
 async function hasTaskWorkspaceFootprint(binding, intentId) {
     const refs = (await readGit(binding.topLevel, ["for-each-ref", "--format=%(refname)"])).split(/\r?\n/);
-    if (refs.includes(`refs/heads/captain/${safeId(intentId)}`))
+    const named = new RegExp(`^refs/heads/captain/.+-${intentBranchDisambiguator(intentId)}(?:-(?:[2-9]|[1-9][0-9]))?$`);
+    if (refs.includes(`refs/heads/captain/${safeId(intentId)}`) || refs.some(ref => named.test(ref)))
         return true;
     const worktrees = await readGit(binding.topLevel, ["worktree", "list", "--porcelain"]);
     if (worktrees.split(/\r?\n/).some(line => line.startsWith("worktree ") && path.basename(line.slice(9)) === intentId))
@@ -763,9 +770,9 @@ async function leaseInventory(root) {
     const snapshots = await Promise.all([...ids].map(async (id) => ({ id: safeId(id), snapshot: await readAuthorizedLeaseSnapshotReadOnly(root, safeId(id)) })));
     return snapshots.filter((entry) => Boolean(entry.snapshot));
 }
-async function inventory(root) {
+async function inventory(root, buckets = signedBuckets) {
     const entries = [], byBucket = new Map();
-    for (const bucket of signedBuckets) {
+    for (const bucket of buckets) {
         const map = new Map();
         byBucket.set(bucket, map);
         for (const name of await directoryNames(path.join(root, bucket))) {
@@ -821,3 +828,9 @@ async function inventory(root) {
     }
     return entries.map(entry => obsolete.has(entry) ? { ...entry, historical: true } : entry);
 }
+export const readAuthorityInventory = (root) => inventory(root, [...signedBuckets,
+    "worktree-creations", "worktree-registrations", "worktree-cleanup-attempts", "worktree-cleanup-completions",
+    "worktree-cleanup-plans", "ordinary-worktree-completions", "failed-begin-operator-results",
+    "branch-lease-repossession-results",
+]);
+export const readLeaseInventory = leaseInventory;

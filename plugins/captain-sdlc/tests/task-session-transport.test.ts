@@ -45,7 +45,7 @@ test("public MCP selects focused red and resumes the exact task after verified c
   await git("config", "user.email", "captain@example.invalid");
   await git("config", "core.longpaths", "true");
   await writeFile(path.join(project, ".gitignore"), ".captain-sdlc/worktrees/\n");
-  const ticket = "powershell.exe -NoProfile -File Tools/Ticket.ps1 -TestFilter Baseline.Ui";
+  const ticket = "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File Tools/Ticket.ps1 -TestFilter Baseline.Ui";
   await writeFile(path.join(project, ".captain-sdlc", "codex-policy.json"), JSON.stringify({ profile: "low", visualRequired: false,
     commands: { ticket, build: "node build.cjs", "feature-smoke": "node smoke.cjs", "affected-regression": "node regress.cjs" },
     redGate: { expectedExitCodes: [1], outputPattern: "CAPTAIN_TICKET_RED: Task.Focused" } }));

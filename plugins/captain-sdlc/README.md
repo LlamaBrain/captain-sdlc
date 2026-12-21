@@ -277,7 +277,7 @@ and merge bindings.
 
 When the initial Prep call fails after saving its signed operation, its error includes the durable `merge_id` and an exact `captain_merge_status` next step for the same session. Pre-validation failures do not claim a saved operation.
 
-If the operation ID is unavailable, call `captain_merge_diagnose` with the actual `session_id`, `source_worktree`, `target_worktree`, and `target_branch`. It returns all matching caller-owned operations and limited target lease owner metadata. Diagnosis verifies existing signatures, chains and watermarks without writing authority or Git state; it does not establish readiness or grant recovery rights.
+For a blocked destination, call `captain_merge_target_diagnose` with its checkout and full branch ref before trying each source. It groups waiting sources, identifies lease evidence and reports checkout blockers independently. Use `captain_merge_diagnose` with the exact caller's source and target bindings to locate that pair's signed operation. See the [repository diagnostics runbook](docs/repository-diagnostics.md) for authenticated operator access, intent lookup, and the outstanding intent audit.
 
 ## Ticket selection and interrupted clients
 
