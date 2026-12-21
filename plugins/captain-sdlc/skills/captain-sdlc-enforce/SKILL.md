@@ -124,10 +124,15 @@ the run is long, or an approval receipt needs checking. Continue the authorized 
 Pause only for a human stop request, a required human review or decision, a demonstrated
 external blocker, or an actual execution limit. Before pausing, record the exact failed
 operation and changed input needed for another attempt; do not repeat unchanged calls.
-On resume, first reconcile an interrupted prepared commit through the same run and worktree.
-If Captain reports an unrecoverable divergence, report that specific invariant once and
-keep independent authorized work moving. Do not mint a replacement run or ask for the
-same authorization merely because the original run was interrupted.
+On resume, read `commit_recovery` for an interrupted prepared commit through the same run and
+worktree. Normal resume reconciles Git HEAD at the signed candidate after restoring ownership.
+For an active run, use `captain_status` and call `captain_commit` once with the exact signed
+arguments from its recovery action. `git_write_accounted` with a failed recovery clean check
+means Captain recorded the existing SHA and preserved later edits. Keep proof and closeout
+pending. Review those edits and use the ordinary governed commit for separately authorized
+scope. A binding refusal keeps the preparation available for diagnosis. Preserve the current
+worktree and carry forward the original task authorization.
+[Retained commit workflow](../../docs/prepared-commit-recovery.md)
 Retry an interrupted issue-intent call with its original session, turn and selectors;
 the signed issuance receipt returns the same token and original branch pin. Do not mint
 new session/turn identities to work around an unchanged error. LOW turn hygiene allows
@@ -193,6 +198,14 @@ authorized operation. This recovery preserves Git refs and readiness; do not ask
 permission again, guess IDs, edit lease files, or substitute implementation `captain_abort_merge`.
 Active or foreign ownership remains protected by Captain's checks.
 
+If a destination blocks several sources, call `captain_merge_target_diagnose`
+with the destination checkout and full local ref before retrying the pairs.
+Include the waiting source refs once. Use the
+[repository diagnostics runbook](../../docs/repository-diagnostics.md) for
+the scoped operator steps. Use `captain_repository_audit` with a checkout
+for a repository-wide inventory. Display titles help identify the task,
+and operations continue to use the full signed intent ID.
+
 After updating the installed plugin, a conversation may still expose an older MCP
 tool list. Check the installed package and its public `initialize`/`tools/list`
 responses. When the required tool exists in that installed runtime, use an MCP
@@ -242,3 +255,25 @@ operator selectors. It preserves the ORIGINAL signed root/session graph, publish
 the standard cancellation fence, records operator revocation without claiming the
 old client stopped, and retains the same worktrees. Any progressed task or active
 attempt remains refused; never supply a false confirm_owner_stopped value.
+
+## Branch-driven compatibility evidence
+
+Use the native release-intent adapter selected by the committed consumer policy.
+Preserve the managed-host, executable and dependency pins. Captain supplies the
+captured base, HEAD, tree and authority to the pinned host through standard input.
+Read the signed classification, report digest and coverage gaps.
+
+For `needs_human`, show the report once and record the human's decision with
+`captain_adjudicate_compatibility`. Pass the existing intent, report and finding
+digests, compatibility base and reviewed revision. Use the recorded feedback again
+when the finding and revisions are unchanged. Routine PATCH, MINOR and NONE use
+their captured automated gates. Release and merge still require their respective
+authorizations.
+
+## Orchestrator-governed repositories
+
+When committed HEAD has project policy and no SDK Codex policy, check the
+repository instructions for an adopted Orchestrator lifecycle. Follow that
+lifecycle for its task worktree, verification, release intent and promotion.
+Use the ordinary storage helper for agent-owned worktrees outside an Orchestrator
+run. Preserve Git LFS and repository attribute guards during either setup.

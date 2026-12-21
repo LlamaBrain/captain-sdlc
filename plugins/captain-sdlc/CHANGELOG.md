@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- Fence merge mutations and recover terminal merge lease generations from exact signed closure evidence without retiring live work based on age (v0.14.0).
+
 - Verify a deterministic absent PID in the synthetic Windows stopped-owner recovery fixture while preserving live and foreign-owner rejection checks (v0.11.3).
 
 - Retain consumer policy proposals in their owning private repository or local review artifacts (v0.11.2).
@@ -15,6 +17,10 @@
 - Normalize migration sources and patch context formatting so hardened Git merge verification passes consistently across platforms (v0.11.1).
 
 ### Added
+
+- Support hash-pinned native release checks, authenticated compatibility decisions, and pinned detached preview output slots for release coordinators (v0.14.0).
+
+- Diagnose shared merge destinations and notebook changes, recover already-written prepared commits while preserving later edits, and expose named intents and a read-only repository retirement audit (v0.13.0).
 
 - Temporarily stash ordinary untracked files during Merge Prep and restore them to their original checkouts after Merge Back, retaining the stash when a path blocks restoration (v0.12.0).
 

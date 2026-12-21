@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Run } from "./lifecycle.js";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-export function executionHead(run: Run): string { return run.continuityState?.head ?? run.committedState?.head ?? run.baseHead; }
+export function executionHead(run: Run): string { return run.continuityState?.head ?? run.accountedCommit?.head ?? run.committedState?.head ?? run.baseHead; }
 /** Structural version recognition only; authenticate the revision chain before trusting a run. */
 export function isSupportedRunSchema(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
@@ -14,7 +14,7 @@ export function isSupportedRunSchema(value: unknown): boolean {
 
 export function assertRunRevisionTransition(previous: Run | undefined, current: Run): void {
   if (!previous) {
-    if (current.schemaVersion !== 1 || current.documentationScope) throw new Error("initial signed run must use ordinary schema before documentation classification");
+    if (current.schemaVersion !== 1 || current.documentationScope || current.accountedCommit) throw new Error("initial signed run must use ordinary schema before documentation classification or commit accounting");
     return;
   }
   const scope = current.documentationScope;
@@ -43,4 +43,14 @@ export function assertRunRevisionTransition(previous: Run | undefined, current: 
   if (JSON.stringify(stable(previous)) !== JSON.stringify(stable(current))) throw new Error("signed run immutable binding changed across revisions");
   if (previous.documentationScope !== undefined && JSON.stringify(previous.documentationScope) !== JSON.stringify(current.documentationScope)) throw new Error("signed run immutable documentation scope changed across revisions");
   if (previous.taskTicket !== undefined && JSON.stringify(previous.taskTicket) !== JSON.stringify(current.taskTicket)) throw new Error("signed run immutable task ticket binding changed across revisions");
+  if (current.accountedCommit && (current.phase !== "implement" || current.status === "green"))
+    throw new Error("an accounted dirty commit cannot replace a clean proof snapshot");
+  if (current.accountedCommit && JSON.stringify(current.accountedCommit) !== JSON.stringify(previous.accountedCommit)) {
+    const pending = previous.preparedCommit, receipt = current.terminalCommit;
+    if (!pending || current.accountedCommit.head !== pending.candidate || current.accountedCommit.tree !== pending.tree
+        || receipt?.candidate !== pending.candidate || !receipt.dirtyRecovery || receipt.commit.clean
+        || receipt.commit.commitCount !== current.accountedCommit.commitCount
+        || JSON.stringify(previous.committedState) !== JSON.stringify(current.committedState))
+      throw new Error("signed dirty commit accounting changed outside its prepared transaction");
+  }
 }

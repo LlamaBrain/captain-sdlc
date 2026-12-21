@@ -1,3 +1,4 @@
+import { readAuthorizedLeaseSnapshotReadOnly } from "./authority.js";
 export type BranchLeaseDiagnosticArgs = {
     project_root: string;
     target_worktree: string;
@@ -70,6 +71,24 @@ export type FailedBeginLeaseDiagnostic = {
         args: Selection | BranchLeaseRepossessArgs;
     };
 };
+type Payload = {
+    intentId: string;
+    leaseToken: string;
+    [key: string]: unknown;
+};
+type Lease = NonNullable<Awaited<ReturnType<typeof readAuthorizedLeaseSnapshotReadOnly<Payload>>>>;
+export type AuthorizedLeaseSnapshot = Lease;
+type Entry = {
+    bucket: string;
+    id: string;
+    value: Record<string, any>;
+    historical?: boolean;
+};
+export type AuthorityInventoryEntry = Entry;
+export type AuthorizedLeaseInventoryEntry = {
+    id: string;
+    snapshot: AuthorizedLeaseSnapshot;
+};
 export type BranchLeaseRecoveryHooks = {
     afterGuard?: () => Promise<void>;
     afterTombstone?: () => Promise<void>;
@@ -77,11 +96,14 @@ export type BranchLeaseRecoveryHooks = {
     afterLegacyMigration?: () => Promise<void>;
     afterRelease?: () => Promise<void>;
 };
+export declare const branchLeaseResourceId: (commonGitDir: string, fullRef: string) => string;
+export declare const branchLeaseGeneration: (id: string, snapshot: AuthorizedLeaseSnapshot) => string | undefined;
 /** Explicitly revoke one unclaimed legacy reservation; never allocate a checkout or alter Git. */
 export declare class BranchLeaseRecoveryStore {
     private readonly dataRoot;
     private readonly hooks?;
     constructor(dataRoot: string, hooks?: BranchLeaseRecoveryHooks | undefined);
+    readBranchLeaseSnapshot(commonGitDir: string, fullRef: string): Promise<AuthorizedLeaseSnapshot | undefined>;
     diagnoseFailedBegin(input: BranchLeaseDiagnosticArgs): Promise<FailedBeginLeaseDiagnostic>;
     repossessFailedBegin(input: BranchLeaseRepossessArgs): Promise<FailedBeginReceipt>;
     private failedJournal;
@@ -100,4 +122,10 @@ export declare class BranchLeaseRecoveryStore {
     private withGuard;
     private assertGuard;
 }
+declare function leaseInventory(root: string): Promise<Array<{
+    id: string;
+    snapshot: Lease;
+}>>;
+export declare const readAuthorityInventory: (root: string) => Promise<Entry[]>;
+export declare const readLeaseInventory: typeof leaseInventory;
 export {};

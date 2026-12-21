@@ -7,7 +7,7 @@ import { hostname, tmpdir } from "node:os";
 import { once } from "node:events";
 import path from "node:path";
 import { promisify } from "node:util";
-import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLease, releaseAuthorizedLease } from "../src/authority.js";
+import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, releaseAuthorizedLease } from "../src/authority.js";
 import { LifecycleStore } from "../src/lifecycle.js";
 import { assertWorktreeBinding, commitAtomic, commitEvidence, sourceState, loadPolicy } from "../src/workspace.js";
 import { MergeWorkflowStore } from "../src/merge-workflow.js";
@@ -180,6 +180,90 @@ async function abandonedMerge(owner: Record<string, unknown> = {}) {
   await acquireAuthorizedLease(f.data, leaseId, { intentId: ready.merge_id, sessionId: f.args.session_id, operation: "integration", leaseToken, ...owner });
   return { ...f, store, ready, leaseId, leaseToken, gates, statusArgs: { merge_id: ready.merge_id, session_id: f.args.session_id } };
 }
+
+test("completed Back permits exact terminal lease recovery without treating the PID as stopped", async () => {
+  const f = await fixture(), gates: string[] = [];
+  const store = new MergeWorkflowStore(f.data, async command => { gates.push(command); return ok; });
+  await commit(f.source, "task.txt", "task\n");
+  const ready = await store.prep(f.args);
+  const args = { merge_id: ready.merge_id, session_id: f.args.session_id };
+  const merged = await store.back(args);
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const operationId = hash(`merge-operation\0${ready.merge_id}`);
+  const branchId = (binding: typeof ready.target_binding) => hash(`${path.resolve(binding.commonGitDir)}\0refs/heads/${binding.branch}`.toLowerCase());
+  const targetId = branchId(ready.target_binding), sourceId = branchId(ready.source_binding);
+  const revertFixtureRelease = async (id: string) => {
+    const snapshot = await readAuthorizedLeaseSnapshotReadOnly(f.data, id);
+    assert.equal(snapshot?.state, "released");
+    for (const bucket of ["lease-watermarks", "lease-revisions"]) {
+      await unlink(path.join(f.data, bucket, `${id}-${snapshot.revision}.json`));
+    }
+  };
+  // Recreate a lost response/crash window using only this disposable signed fixture.
+  await revertFixtureRelease(operationId);
+  await revertFixtureRelease(targetId);
+  await acquireAuthorizedLease(f.data, sourceId, { intentId: "new-task", leaseToken: "replacement-source" });
+  const before = await git(f.target, "rev-parse", "HEAD");
+  const diagnostic = (await store.status(args)).operation_lease!;
+  assert.equal(diagnostic.state, "held");
+  assert.equal(diagnostic.owner?.state, "live");
+  assert.equal(diagnostic.recovery?.eligible, true);
+  assert.equal(diagnostic.recovery?.requires_owner_stop_verification, false);
+  assert.equal((await readAuthorizedLeaseSnapshotReadOnly(f.data, targetId))?.state, "held");
+
+  const recovered = await store.recoverStaleLease(diagnostic.recovery!.args);
+  assert.equal(recovered.released_resource_leases, 1);
+  assert.equal((await readAuthorizedLeaseSnapshotReadOnly(f.data, operationId))?.state, "released");
+  assert.equal((await readAuthorizedLeaseSnapshotReadOnly(f.data, targetId))?.state, "released");
+  assert.equal((await readAuthorizedLease(f.data, sourceId)).leaseToken, "replacement-source");
+  assert.equal((await store.recoverStaleLease(diagnostic.recovery!.args)).released_resource_leases, 0);
+  await revertFixtureRelease(targetId);
+  const residual = (await store.status(args)).operation_lease!;
+  assert.equal(residual.state, "released");
+  assert.equal(residual.recovery?.eligible, true);
+  assert.equal((await store.recoverStaleLease(residual.recovery!.args)).released_resource_leases, 1);
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), before);
+  assert.equal((await store.back(args)).revision, merged.revision);
+  await assert.rejects(() => store.recoverStaleLease(diagnostic.recovery!.args), /generation owner or token mismatch/);
+  assert.deepEqual(gates, ["trusted build"]);
+});
+
+test("an older live merge operation stays held without exact terminal evidence", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await abandonedMerge({ ownerPid: process.pid, ownerHost: hostname() });
+  t.mock.timers.tick(7 * 24 * 60 * 60 * 1000);
+  const diagnostic = (await f.store.status(f.statusArgs)).operation_lease!;
+  assert.equal(diagnostic.state, "held");
+  assert.equal(diagnostic.recovery?.eligible, false);
+  await assert.rejects(() => f.store.recoverStaleLease(diagnostic.recovery!.args), /still active/);
+  await assert.rejects(() => f.store.back(f.statusArgs), /already leased/);
+  assert.equal((await readAuthorizedLeaseSnapshotReadOnly(f.data, f.leaseId))?.state, "held");
+});
+
+test("a replaced Prep operation cannot publish a finished gate or overwrite the signed checkpoint", async () => {
+  const f = await fixture();
+  await commit(f.source, "task.txt", "task\n");
+  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const store = new MergeWorkflowStore(f.data, async () => { entered.resolve(); await finish.promise; return ok; });
+  const prepping = store.prep(f.args);
+  const rejected = assert.rejects(prepping, /merge lease authority changed/);
+  try {
+    await Promise.race([entered.promise, prepping]);
+    const files = await readdir(path.join(f.data, "merge-revisions"));
+    const mergeId = files.find(file => file.endsWith("-0.json"))!.slice(0, -"-0.json".length);
+    const leaseId = createHash("sha256").update(`merge-operation\0${mergeId}`).digest("hex");
+    const old = await readAuthorizedLease(f.data, leaseId);
+    await releaseAuthorizedLease(f.data, leaseId, mergeId, old.leaseToken);
+    await acquireAuthorizedLease(f.data, leaseId, { ...old, leaseToken: "replacement-operation" });
+    finish.resolve();
+    await rejected;
+    assert.deepEqual(await readdir(path.join(f.data, "merge-revisions")), files);
+    assert.equal((await readAuthorizedLease(f.data, leaseId)).leaseToken, "replacement-operation");
+  } finally {
+    finish.resolve();
+    await rejected;
+  }
+});
 
 async function stoppedOwnerPid(t: TestContext) {
   if (process.platform !== "win32") {

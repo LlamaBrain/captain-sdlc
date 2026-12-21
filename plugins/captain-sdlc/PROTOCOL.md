@@ -15,6 +15,14 @@ Clients launch the Captain MCP server and call the published `captain_*` tools. 
 5. Resume: the next client includes `[Captain resume: intent-…]`; its adapter issues a one-time resume intent and calls `captain_resume_implementation`.
 6. Discover: `captain_doctor` returns paused handoffs and unfinished runs for any client or dashboard.
 
+New start intents carry a display title independent of their immutable intent ID.
+`captain_intent_lookup` resolves historical tasks by ID, prefix, label, branch,
+or checkout when the client has operator access. The read-only tools
+`captain_merge_target_diagnose` and `captain_repository_audit` expose destination
+blockers and a repository inventory without publishing state. Restricted clients
+receive explicit coverage and an operator route. See the
+[repository diagnostics runbook](docs/repository-diagnostics.md).
+
 ## Two-step branch integration
 
 `captain_merge_begin` aliases `captain_merge_prep`; `captain_merge_finish` aliases

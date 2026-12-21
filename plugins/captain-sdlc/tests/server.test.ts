@@ -25,6 +25,57 @@ test("resume reconciles an advanced signed candidate before consuming the resume
   assert.deepEqual(calls, ["recover", "resume", "status"]);
 });
 
+test("a stale prepared retry cannot discard the next commit's operation after losing recovery", async () => {
+  const preparedCommit = {
+    preCommitHead: "a".repeat(40), candidate: "b".repeat(40), tree: "c".repeat(40),
+    paths: ["VERSION"], subject: "fix(test): first checkpoint (v1.0.1)", final: false,
+  };
+  const request = { intent_id: "retained", paths: preparedCommit.paths, subject: preparedCommit.subject, final: false };
+  const oldMutation = { kind: "commit", leaseToken: "old-mutation" }, nextMutation = { kind: "commit", leaseToken: "new-mutation" };
+  const oldOperation = { leaseToken: "old-commit" }, nextOperation = { leaseToken: "new-commit" };
+  let run: any = { preparedCommit, mutationOperation: oldMutation, commitOperation: oldOperation };
+  const discarded: unknown[] = [];
+  const store = {
+    completedCommitFor: async () => undefined,
+    status: async () => run,
+    commitOperationFor: async () => oldOperation,
+    assertWorktreeMutation: async () => undefined,
+    discardCommitOperation: async (_intent: string, operation: unknown) => { discarded.push(operation); },
+  } as unknown as LifecycleStore;
+  const dependencies = {
+    assertWorktreeBinding: async () => ({ head: preparedCommit.candidate }),
+    reconcilePreparedCommit: async () => {
+      // The competing exact retry finalized A, and B has since authorized its own operation.
+      run = { mutationOperation: nextMutation, commitOperation: nextOperation };
+      throw new Error("fixture stale recovery");
+    },
+  } as any;
+
+  await assert.rejects(() => captainCommit(store, request, dependencies), /fixture stale recovery/);
+  assert.deepEqual(discarded, []);
+});
+
+test("a stale prepared retry reads a competing receipt instead of reacquiring commit authority", async () => {
+  const preparedCommit = {
+    preCommitHead: "a".repeat(40), candidate: "b".repeat(40), tree: "c".repeat(40),
+    paths: ["VERSION"], subject: "fix(test): first checkpoint (v1.0.1)", final: false,
+  };
+  const request = { intent_id: "retained", paths: preparedCommit.paths, subject: preparedCommit.subject, final: false };
+  const prepared = { preparedCommit, mutationOperation: { kind: "commit", leaseToken: "old-mutation" } };
+  const finalized = { revision: 28, phase: "implement" };
+  let completed = false;
+  const store = {
+    completedCommitFor: async () => completed ? finalized : undefined,
+    status: async () => completed ? finalized : prepared,
+    commitOperationFor: async () => ({ leaseToken: "old-commit" }),
+    assertWorktreeMutation: async () => { completed = true; },
+    acquireCommitOperation: async () => { throw new Error("must not reserve A again"); },
+  } as unknown as LifecycleStore;
+  const dependencies = { assertWorktreeBinding: async () => ({ head: preparedCommit.candidate }) } as any;
+
+  assert.equal(await captainCommit(store, request, dependencies), finalized);
+});
+
 test("client-neutral intent issuance creates one signed begin or resume instruction", async () => {
   const root = await temp(), data = await temp(), store = new LifecycleStore(data, async () => ({ exitCode: 0, stdout: "", stderr: "" }));
   await git(["init"], root);

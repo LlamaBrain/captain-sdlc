@@ -23,6 +23,13 @@ Merge Begin (`merge begin` or `merge-begin`) is an alias for this workflow.
 the same operation and `merge_id`. Either tool stops at readiness before integrating into the target branch.
 
 Resolve the task's existing source worktree and the exact local target branch/worktree.
+For a blocked or shared destination, call `captain_merge_target_diagnose` once
+with the target checkout and full `refs/heads/...` ref. Pass waiting
+`source_refs` to group the queue. Follow its lease and checkout findings
+before attempting individual Prep calls. An empty caller-pair diagnosis does
+not establish that a lease is ownerless. Use the
+[repository diagnostics runbook](../../docs/repository-diagnostics.md) when the
+report requires authenticated operator inspection.
 For a new operation, use the user's explicitly selected target and the task's recorded identity.
 For continuation, read `captain_merge_status` for the existing `merge_id` and retain its signed
 source, target, branch and session bindings. Never infer a replacement target from checkout HEAD,
@@ -75,6 +82,11 @@ only after independently establishing that fact. Never guess identifiers, edit l
 use implementation-scoped `captain_abort_merge` to recover a merge-workflow lease.
 If the owner cannot be verified or recovery is rejected, diagnose the invariant and change the
 relevant input before retrying; report a genuine unresolved blocker once.
+
+For a completed Back with an eligible closure in `operation_lease.recovery`,
+use the exact returned recovery arguments to finish releasing that generation.
+Closure evidence establishes the end of the operation. Lease age alone supplies
+no authorization to release an interrupted operation.
 
 Resume Prep after the pending merge/resolution is committed. Captain runs the existing merge
 strictness checks from captured committed policy; caller-supplied commands cannot replace them.

@@ -213,6 +213,7 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
         const existing = await readAuthorizedLeaseSnapshotReadOnly<any>(dataRoot, leaseId);
         if (existing?.state === "held" && (!originalAttempt || digest(originalAttempt) !== digest(attempt))) throw new Error("worktree branch or mutation authority is leased without a matching original cleanup attempt journal");
       }
+      await assertAuthority();
       await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-attempts", id, attempt);
       for (const leaseId of leaseIds) {
         const stale = await readAuthorizedLeaseSnapshotReadOnly<any>(dataRoot, leaseId);
@@ -225,8 +226,13 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
           if (!stopped) throw new Error("cleanup lease owner is active or cannot be verified stopped");
           await releaseAuthorizedLeaseAtGeneration(dataRoot, leaseId, id, payload.leaseToken, stale.revision, digest({ leaseId, revision: stale.revision, state: "held", payload }));
         }
+        await assertAuthority();
         const token = randomUUID(); await acquireAuthorizedLease(dataRoot, leaseId, { intentId: id, leaseToken: token, operation: "worktree-cleanup", ownerPid: process.pid, ownerHost: os.hostname() }); held.push({ id: leaseId, token });
       }
+      const assertFences = async () => {
+        for (const lease of held) { const actual = await readAuthorizedLease<any>(dataRoot, lease.id); if (actual.intentId !== id || actual.leaseToken !== lease.token) throw new Error("cleanup authority changed"); }
+        await assertAuthority();
+      };
       const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head);
       if (prior) {
         if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root))) throw new Error("a checkout reappeared after cleanup; preserve its replacement identity");
@@ -238,13 +244,13 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
             (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root))) throw new Error("missing worktree has no completed exact removal journal");
         await validateArchive(dataRoot, plan);
         const completion = { schema_version: 1 as const, cleanup_id: id, plan_sha256: digest(plan), worktree: root, head };
+        await assertFences();
         await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id, completion);
         await readWorktreeCleanupCompletion(dataRoot, registration, head);
         result.removed_worktrees.push(root); (result.removed_heads ??= {})[root] = head; result.evidence_root = path.join(dataRoot, "worktree-evidence"); continue;
       }
       const validate = async () => {
-        await assertAuthority();
-        for (const lease of held) { const actual = await readAuthorizedLease<any>(dataRoot, lease.id); if (actual.intentId !== id || actual.leaseToken !== lease.token) throw new Error("cleanup authority changed"); }
+        await assertFences();
         await completedOwners(dataRoot, root, registration.intent_id);
         await assertWorktreeBinding(root, registration.branch, registration.common_git_dir, head, true, registration.git_dir);
         for (const marker of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer", "index.lock"]) {
@@ -266,14 +272,18 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
         for (const evidence of removal.evidence) if (digest(await readFile(path.join(root, evidence.relative))) !== evidence.sha256) throw new Error("source proof changed after the cleanup journal");
         await validateArchive(dataRoot, removal);
       } else {
+        await assertFences();
         const evidence = await archiveEvidence(dataRoot, id, root, evidencePaths);
+        await assertFences();
         removal = await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-plans", id, { schema_version: 1, cleanup_id: id, registration, head,
           target_worktree: path.resolve(targetWorktree), target_branch: target.branch, target_common_git_dir: target.commonGitDir, target_head: target.head, evidence });
       }
       await validate(); await safeAncestors(root);
       // Normal Git removal protects tracked/untracked dirt and registered locks. Never force deletion.
+      await assertFences();
       await git(["worktree", "remove", root], registration.project_root);
       if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root))) throw new Error("Git did not complete the exact worktree removal");
+      await assertFences();
       await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id, { schema_version: 1, cleanup_id: id, plan_sha256: digest(removal), worktree: root, head });
       await readWorktreeCleanupCompletion(dataRoot, registration, head);
       result.removed_worktrees.push(root); (result.removed_heads ??= {})[root] = head; result.evidence_root = path.join(dataRoot, "worktree-evidence");

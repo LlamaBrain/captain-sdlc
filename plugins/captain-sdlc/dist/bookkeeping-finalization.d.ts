@@ -1,5 +1,16 @@
 import type { ProjectPolicy } from "./lifecycle.js";
 import { assertWorktreeBinding, type PreparedCommitCore } from "./workspace.js";
+export type ExpectedFinalizationSnapshot = {
+    head: string;
+    branch: string;
+    common_git_dir: string;
+    git_dir: string;
+    files: Array<{
+        path: string;
+        working_sha256: string | null;
+        index_oid: string | null;
+    }>;
+};
 export type FinalizationArgs = {
     worktree: string;
     session_id: string;
@@ -8,6 +19,7 @@ export type FinalizationArgs = {
     subject: string;
     disposition: "commit" | "stash";
     finalization_id?: string;
+    expected_snapshot?: ExpectedFinalizationSnapshot;
 };
 export type FinalizationStatusArgs = {
     finalization_id: string;
@@ -18,6 +30,7 @@ export type FinalizationOptions = {
     policy?: ProjectPolicy;
     expected_head?: string;
     expected_binding?: Pick<Binding, "branch" | "commonGitDir" | "gitDir" | "topLevel">;
+    assert_owner?: () => Promise<void>;
 };
 type Binding = Awaited<ReturnType<typeof assertWorktreeBinding>>;
 export type FinalizationPathSnapshot = {
@@ -56,6 +69,7 @@ export type FinalizationReceipt = {
     policy: ProjectPolicy;
     policy_sha256: string;
     snapshot: FinalizationPathSnapshot[];
+    expected_snapshot?: ExpectedFinalizationSnapshot;
     index_tree: string;
     lease_specs: LeaseSpec[];
     lease_generations?: LeaseGeneration[];

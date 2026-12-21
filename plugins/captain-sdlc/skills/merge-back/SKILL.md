@@ -67,6 +67,10 @@ it, recover active or foreign owners, guess IDs, mutate lease files, or substitu
 implementation-scoped `captain_abort_merge`. Diagnose a rejection before another attempt and
 report an unresolved blocker once.
 
+For a completed Back with an eligible signed closure, use the exact
+`operation_lease.recovery.args` to complete resource release. A replacement
+generation retains its claim. Lease age supplies no closure evidence.
+
 If readiness is missing or stale, preserve the rejection and return to [Merge Prep](../merge-prep/SKILL.md)
 in the existing source checkout. Do not force a merge, fabricate readiness, weaken checks, or
 silently adopt another session's operation. After repaired Prep returns valid readiness, continue
