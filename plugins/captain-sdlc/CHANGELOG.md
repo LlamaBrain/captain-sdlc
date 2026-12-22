@@ -8,7 +8,13 @@
 
 ### Fixed
 
+- Preserve scoped prepared-commit recovery alongside isolated LFS status and capture the fixture's index without refreshing it (v0.15.2).
+
 - Use verified LFS contents when checking read-only worktree status so timestamp-only changes leave valid hydrated assets clean and real byte edits still block Merge Prep (v0.15.1).
+
+- Rebuild the prepared-commit distribution from the governed checkout's own dependencies and canonical line endings (v0.14.2).
+
+- Preserve unrelated staged, unstaged and untracked work while signing and recovering non-final prepared commits (v0.14.1).
 
 - Fence merge mutations and recover terminal merge lease generations from exact signed closure evidence without retiring live work based on age (v0.14.0).
 
