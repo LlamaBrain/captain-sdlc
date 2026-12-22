@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- Rebuild the prepared-commit distribution from the governed checkout's own dependencies and canonical line endings (v0.14.2).
+
 - Preserve unrelated staged, unstaged and untracked work while signing and recovering non-final prepared commits (v0.14.1).
 
 - Fence merge mutations and recover terminal merge lease generations from exact signed closure evidence without retiring live work based on age (v0.14.0).
