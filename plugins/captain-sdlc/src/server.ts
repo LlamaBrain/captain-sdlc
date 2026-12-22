@@ -199,7 +199,9 @@ export async function captainCommit(store: LifecycleStore, { intent_id, paths, s
         const inspect = () => dependencies.reconcilePreparedCommit(run.worktreePath, prepared, run.branch, run.commonGitDir, run.gitDir, true);
         const pending = await inspect();
         const commit = await evidence();
-        if (pending && hasPendingCommitChanges(pending)) return await store.recoverDirtyPreparedCommit(intent_id, operation, mutation, commit, inspect);
+        if (!prepared.scopedPaths && pending && hasPendingCommitChanges(pending)) {
+          return await store.recoverDirtyPreparedCommit(intent_id, operation, mutation, commit, inspect);
+        }
         return await store.recordCommit(intent_id, commit, prepared.final);
       }
       else throw new Error("prepared commit recovery found a branch HEAD outside the signed transition");
@@ -208,9 +210,9 @@ export async function captainCommit(store: LifecycleStore, { intent_id, paths, s
     const operation = await store.acquireCommitOperation(intent_id, request);
     ownedCommitLeaseToken = operation.leaseToken;
     run = await store.status(intent_id); const expectedHead = executionHead(run);
-    const written = await dependencies.commitAtomic(run.worktreePath, paths, subject, task_outcome, run.taskId, run.policy.commit, run.preparedMerges, run.branch, run.commonGitDir, expectedHead, run.gitDir, prepared => store.recordPreparedCommit(intent_id, { ...prepared, paths, subject, taskOutcome: task_outcome, final, ...(breaking_description !== undefined ? { breakingDescription: breaking_description } : {}) }, operation).then(() => undefined), prepared => store.discardPreparedCommit(intent_id, prepared.candidate).then(() => undefined), undefined, async prepared => { await store.assertWorktreeMutation(intent_id, mutation); await store.assertPreparedCommitAuthority(intent_id, prepared, await store.commitOperationFor(intent_id, request)); }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : undefined);
+    const written = await dependencies.commitAtomic(run.worktreePath, paths, subject, task_outcome, run.taskId, run.policy.commit, run.preparedMerges, run.branch, run.commonGitDir, expectedHead, run.gitDir, prepared => store.recordPreparedCommit(intent_id, { ...prepared, paths, subject, taskOutcome: task_outcome, final, ...(breaking_description !== undefined ? { breakingDescription: breaking_description } : {}) }, operation).then(() => undefined), prepared => store.discardPreparedCommit(intent_id, prepared.candidate).then(() => undefined), undefined, async prepared => { await store.assertWorktreeMutation(intent_id, mutation); await store.assertPreparedCommitAuthority(intent_id, prepared, await store.commitOperationFor(intent_id, request)); }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : undefined, !final);
     const commit = await evidence();
-    if (written && !commit.clean && written.candidate === commit.head && written.tree === commit.tree)
+    if (written && !written.scopedPaths && !commit.clean && written.candidate === commit.head && written.tree === commit.tree)
       throw new PreparedCommitCleanError(written.candidate, await dependencies.reconcilePreparedCommit(run.worktreePath, written, run.branch, run.commonGitDir, run.gitDir, true));
     return await store.recordCommit(intent_id, commit, final);
   } catch (error) {
@@ -296,7 +298,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessi
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.15.0" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.15.1" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

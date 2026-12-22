@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedLeaseStateReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { BookkeepingFinalizationStore, type FinalizationArgs, type FinalizationReceipt } from "./bookkeeping-finalization.js";
 import { LifecycleStore, type GateRunner, type ProjectPolicy, type Run } from "./lifecycle.js";
-import { applyPreparedCommit, assertWorktreeBinding, bookkeepingHistoryValid, commitAtomic, gateRunner, git, gitRaw, loadPolicy, prepareGitTransaction, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState, type PreparedCommitCore, type PreparedMerge } from "./workspace.js";
+import { applyPreparedCommit, assertWorktreeBinding, bookkeepingHistoryValid, commitAtomic, gateRunner, git, gitForGitHub, gitRaw, loadPolicy, prepareGitTransaction, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState, type PreparedCommitCore, type PreparedMerge } from "./workspace.js";
 import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery, retainedWorktreeHead, type CleanupCandidate, type WorktreeCleanupResult } from "./worktree-cleanup.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { prepareScopeOutputs } from "./output-retention.js";
@@ -164,8 +164,7 @@ export class MergeWorkflowStore {
         await assertNoOperation(sourceRoot); await assertNoOperation(targetRoot); await repositoryIdentity(sourceRoot); await repositoryIdentity(targetRoot);
         const policy = await loadPolicy(sourceRoot, source.head), mergePolicyText = await committedFile(sourceRoot, source.head, ".captain-sdlc/merge-policy.json"), mergePolicy = JSON.parse(mergePolicyText ?? '{"schema_version":1,"strictness":"low"}');
         if (mergePolicy.schema_version !== 1 || !["low", "standard", "strict"].includes(mergePolicy.strictness)) throw new Error("trusted merge policy must configure schema_version 1 and low, standard, or strict");
-        const targetPolicyText = mergePolicy.hosted_squash === undefined && mergePolicy.retirement_reference === undefined
-          ? undefined : await committedFile(targetRoot, target.head, ".captain-sdlc/merge-policy.json");
+        const targetPolicyText = await committedFile(targetRoot, target.head, ".captain-sdlc/merge-policy.json");
         const targetPolicy = targetPolicyText ? JSON.parse(targetPolicyText) : {};
         const hostedPolicy = targetPolicy.hosted_squash;
         const reference = targetPolicy.retirement_reference;
@@ -188,7 +187,7 @@ export class MergeWorkflowStore {
         const scopes = mergePolicy.strictness === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...(mergePolicy.strictness === "strict" ? ["super-smoke"] : [])];
         for (const scope of scopes) if (!policy.commands[scope]) throw new Error(`trusted merge policy is missing ${scope} command`);
         await assertOperation();
-        record = await this.initial({ schema_version: 1, merge_id: mergeId, revision: 0, session_id: args.session_id, state: "preparing", source_worktree: sourceRoot, target_worktree: targetRoot, target_branch: args.target_branch, source_binding: source, target_binding: target, captured_policy: policy, policy_sha256: digest({ policy, mergePolicyText }), strictness: mergePolicy.strictness, scopes, conflicts: [], gates: [],
+        record = await this.initial({ schema_version: 1, merge_id: mergeId, revision: 0, session_id: args.session_id, state: "preparing", source_worktree: sourceRoot, target_worktree: targetRoot, target_branch: args.target_branch, source_binding: source, target_binding: target, captured_policy: policy, policy_sha256: digest({ policy, mergePolicyText, targetPolicyText }), strictness: mergePolicy.strictness, scopes, conflicts: [], gates: [],
           ...(reference ? { reference_policy: { files: reference.files, required: reference.required === true } } : {}),
           ...(hosted_repository ? { hosted_repository, hosted_checks, ...(hostedPolicy.allow_captain_merge === true && hostedPolicy.automation_mode === "solo"
             ? { hosted_automation: true as const, hosted_pruning: { local: hostedPolicy.prune_local_ref === true, remote: hostedPolicy.prune_remote_ref === true } }
@@ -416,7 +415,7 @@ export class MergeWorkflowStore {
       let record = await this.read(args.merge_id); this.match(record, args);
       if (!["ready", "integrating", "merged"].includes(record.state) || !record.ready_inputs) throw new Error("Merge Back requires a successful current ready Merge Prep");
       if (args.hosted || record.retirement_authorization?.hosted) {
-        return this.hostedBack(record, args, activity, assertOperation, invocationWorktree);
+        return this.hostedBack(record, args, activity, assertOperation, invocationWorktree, recoveryOnly);
       }
       if (recoveryOnly) {
         const authorization = this.assertRetirementAuthorization(record);
@@ -498,7 +497,7 @@ export class MergeWorkflowStore {
   }
 
   private async hostedBack(record: MergeRecord, args: MergeBackArgs, activity: MergeActivity,
-    assertOperation: () => Promise<void>, invocationWorktree?: string): Promise<MergeStatus> {
+    assertOperation: () => Promise<void>, invocationWorktree: string | undefined, recoveryOnly: boolean): Promise<MergeStatus> {
     const repository = record.hosted_repository;
     if (!repository) throw new Error("The committed destination policy has no trusted hosted squash repository.");
     if (record.hosted_refusal) return this.output(record, false);
@@ -577,6 +576,7 @@ export class MergeWorkflowStore {
         const hosted_integration = await this.verifyHosted(record);
         record = await this.update({ ...record, state: "merged", hosted_integration, integrated_head: hosted_integration.landed }, assertOperation);
       } catch (error) {
+        if (recoveryOnly) throw error;
         return { ...this.output(record, false), stale_reason: (error as Error).message };
       }
     }
@@ -607,7 +607,7 @@ export class MergeWorkflowStore {
     if (!targetHead || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(targetHead)) throw new Error("Hosted target commit is unavailable.");
     const target = await this.historicalRepository(record);
     if (!await optionalGit(["cat-file", "-t", targetHead], target)) {
-      await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+      await gitForGitHub(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
         `https://github.com/${repository.fullName}.git`, targetRef], target);
     }
     return verifyHostedSquash(target, { ...authorization, ...(record.hosted_receipt ? { mergeReceipt: record.hosted_receipt } : {}) }, this.host);
@@ -758,7 +758,15 @@ export class MergeWorkflowStore {
         if (previousHead && await ancestor(previousHead, candidate.head, lookup)) await add(previous.source_worktree, previousHead, await this.compactEvidence(previous), Object.values(previous.captured_policy.outputRetention?.roots ?? {}).flat());
       }
     }
+    const pendingReferenceOwners = new Map(merged.filter(previous => previous.merge_id !== record.merge_id &&
+      previous.reference_policy?.required && !previous.cleanup?.removed_worktrees.some(root => samePath(root, previous.source_worktree)))
+      .map(previous => [storageRegistrationId(common, previous.source_worktree), previous.merge_id]));
     for (const [id, candidate] of candidates) {
+      const referenceOwner = pendingReferenceOwners.get(id);
+      if (referenceOwner) {
+        candidate.retentionReason = `Worktree retirement belongs to ${referenceOwner}, which has a required reference archive.`;
+        continue;
+      }
       const stashes = stashWorktrees.get(id);
       if (!stashes) continue;
       if (stashes.some(stash => stash.state !== "restored")) {
@@ -895,8 +903,7 @@ export class MergeWorkflowStore {
             const temp = await realpath(os.tmpdir()), isolated = await mkdtemp(path.join(temp, "captain-topic-retirement-"));
             try {
               await git(["init", "--bare", "--template="], isolated);
-              await git(["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
-                "push", expected, `https://github.com/${scope.repository.fullName}.git`, refspec], isolated);
+              await gitForGitHub(["push", expected, `https://github.com/${scope.repository.fullName}.git`, refspec], isolated);
             } finally {
               if (path.dirname(isolated) === temp && path.basename(isolated).startsWith("captain-topic-retirement-")) {
                 await rm(isolated, { recursive: true });
@@ -1020,11 +1027,17 @@ export class MergeWorkflowStore {
         await assertWorktreeBinding(record.source_worktree, record.source_binding.branch,
           record.source_binding.commonGitDir, retirement.source_head, false, record.source_binding.gitDir);
       }
-    } else if (record.state === "integrating" && record.retirement_authorization?.hosted &&
+    } else if (record.state === "integrating" && record.retirement_authorization &&
         await git(["rev-parse", "HEAD"], record.target_worktree) !== record.target_binding.head) {
-      const proof = await this.verifyHosted(record);
+      const authorization = this.assertRetirementAuthorization(record);
+      if (authorization.hosted) await this.verifyHosted(record);
+      else {
+        await assertWorktreeBinding(record.target_worktree, record.target_branch, record.target_binding.commonGitDir,
+          undefined, true, record.target_binding.gitDir);
+        await this.assertHistoricalMerge({ ...record, state: "merged", integrated_head: authorization.source_head });
+      }
       await assertWorktreeBinding(record.source_worktree, record.source_binding.branch,
-        record.source_binding.commonGitDir, proof.approvedHead, false, record.source_binding.gitDir);
+        record.source_binding.commonGitDir, authorization.source_head, false, record.source_binding.gitDir);
     } else {
       const targetIntegrated = !!record.ready_inputs && await git(["rev-parse", "HEAD"], record.target_worktree) === record.ready_inputs.source.head;
       await this.bindings(record, targetIntegrated);

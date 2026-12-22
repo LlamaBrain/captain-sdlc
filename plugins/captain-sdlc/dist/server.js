@@ -10286,7 +10286,10 @@ ${result.stderr}`) }] });
       async assertPreparedCommitAuthority(intentId, prepared, operation) {
         const run = await this.run(intentId);
         this.phase(run, "implement");
-        if (!run.preparedCommit || JSON.stringify({ preCommitHead: run.preparedCommit.preCommitHead, candidate: run.preparedCommit.candidate, tree: run.preparedCommit.tree, ...run.preparedCommit.mergeHead ? { mergeHead: run.preparedCommit.mergeHead } : {} }) !== JSON.stringify(prepared) || operation.stage !== "prepared") throw new Error("signed prepared commit authority changed before Git mutation");
+        const signed = run.preparedCommit;
+        if (!signed || signed.preCommitHead !== prepared.preCommitHead || signed.candidate !== prepared.candidate || signed.tree !== prepared.tree || signed.mergeHead !== prepared.mergeHead || JSON.stringify(signed.scopedPaths) !== JSON.stringify(prepared.scopedPaths) || operation.stage !== "prepared") {
+          throw new Error("signed prepared commit authority changed before Git mutation");
+        }
         await this.assertCommitOperation(run, operation);
         await assertDocumentationScope(run, prepared.candidate);
       }
@@ -10307,6 +10310,9 @@ ${result.stderr}`) }] });
         await this.assertCommitOperation(run, operation);
         if (operation.requestSha256 !== commitRequestSha256(prepared)) throw new Error("prepared commit does not match its leased approved request");
         if (!/^[0-9a-f]{40,64}$/i.test(prepared.preCommitHead) || !/^[0-9a-f]{40,64}$/i.test(prepared.candidate) || !/^[0-9a-f]{40,64}$/i.test(prepared.tree) || !prepared.paths.length || prepared.subject.includes("\n")) throw new Error("prepared commit binding is invalid");
+        if (prepared.scopedPaths && (prepared.final || prepared.mergeHead || JSON.stringify(prepared.scopedPaths) !== JSON.stringify(prepared.paths.map((file) => file.replaceAll("\\", "/"))))) {
+          throw new Error("scoped intermediate commit does not match the signed selection");
+        }
         if (prepared.preCommitHead !== this.expectedHead(run)) throw new Error("prepared commit does not extend the governed HEAD");
         await assertDocumentationScope(run, prepared.candidate);
         if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), prepared.preCommitHead);
@@ -10523,7 +10529,9 @@ ${result.stderr}`) }] });
           if (!run.preparedCommit || operation.stage !== "prepared") throw new Error("commit operation cannot finalize before signed candidate authorization");
           await this.assertCommitOperation(run, operation);
         }
-        if (!commit2.clean || commit2.commitCount < 1 || !/^[0-9a-f]{40,64}$/i.test(commit2.head) || commit2.head === run.baseHead) throw new Error("commit gate requires at least one clean atomic phase commit after base");
+        const prepared = run.preparedCommit;
+        const scoped = !final && operation && prepared?.scopedPaths && prepared;
+        if (!commit2.clean && !scoped || commit2.commitCount < 1 || !/^[0-9a-f]{40,64}$/i.test(commit2.head) || commit2.head === run.baseHead) throw new Error("commit gate requires at least one clean atomic phase commit after base");
         const bookkeeping = commit2.bookkeepingOnly === true && Boolean(run.policy.commit && bookkeepingCaptured(run.policy.commit)) && bookkeepingSubjectAllowed(commit2.subject);
         if (commit2.bookkeepingOnly && !bookkeeping) throw new Error("bookkeeping commit requires captured trusted rules and a versionless Captain subject");
         const conventional = run.policy.commit?.mode === "branch_driven" ? commit2.phaseCommitsValid : /^(feat|fix|refactor|perf|test|docs|build|ci|chore)(\([^)]+\))?!?: .+/.test(commit2.subject);
@@ -10542,7 +10550,10 @@ ${result.stderr}`) }] });
         const committedState = await this.probe(run.worktreePath, run.policy);
         this.assertWorktreeBinding(run, committedState, commit2.head);
         if (committedState.head !== commit2.head || committedState.tree !== commit2.tree) throw new Error("commit evidence no longer matches the clean probed commit");
-        if (committedState.status) {
+        if (scoped) {
+          const { assertPreparedScope: assertPreparedScope2 } = await Promise.resolve().then(() => (init_workspace(), workspace_exports));
+          await assertPreparedScope2(run.worktreePath, scoped);
+        } else if (committedState.status) {
           if (run.preparedCommit?.candidate === commit2.head) {
             const { PreparedCommitCleanError: PreparedCommitCleanError2, pendingCommitChanges: pendingCommitChanges2 } = await Promise.resolve().then(() => (init_workspace(), workspace_exports));
             throw new PreparedCommitCleanError2(commit2.head, await pendingCommitChanges2(run.worktreePath));
@@ -11259,6 +11270,7 @@ __export(workspace_exports, {
   PreparedCommitCleanError: () => PreparedCommitCleanError,
   abortMerge: () => abortMerge,
   applyPreparedCommit: () => applyPreparedCommit,
+  assertPreparedScope: () => assertPreparedScope,
   assertSafeGitAttributesInWorktree: () => assertSafeGitAttributesInWorktree,
   assertWorktreeBinding: () => assertWorktreeBinding,
   bookkeepingBlobAllowed: () => bookkeepingBlobAllowed,
@@ -11270,6 +11282,7 @@ __export(workspace_exports, {
   ensureWorktree: () => ensureWorktree,
   gateRunner: () => gateRunner,
   git: () => git,
+  gitForGitHub: () => gitForGitHub,
   gitRaw: () => gitRaw,
   hasPendingCommitChanges: () => hasPendingCommitChanges,
   loadCommittedBookkeepingPolicy: () => loadCommittedBookkeepingPolicy,
@@ -11289,7 +11302,7 @@ __export(workspace_exports, {
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile as execFile3, spawn } from "node:child_process";
 import { createHash as createHash12 } from "node:crypto";
-import { cp, lstat as lstat6, mkdtemp, readFile as readFile6, readdir as readdir8, realpath as realpath5, writeFile as writeFile3 } from "node:fs/promises";
+import { copyFile, cp, lstat as lstat6, mkdtemp, readFile as readFile6, readdir as readdir8, realpath as realpath5, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path15 from "node:path";
 import { promisify as promisify3 } from "node:util";
@@ -11309,13 +11322,15 @@ async function gitControls() {
 function withReadOnlyGit(read) {
   return readOnlyGit.run(true, read);
 }
-async function gitInvocation(args, cwd) {
+async function gitInvocation(args, cwd, temporaryIndex, timeout) {
   const controls = await gitControls(), env = scrubbedEnvironment();
+  if (temporaryIndex) env.GIT_INDEX_FILE = temporaryIndex;
+  if (timeout) env.GH_PROMPT_DISABLED = "1";
   if (readOnlyGit.getStore()) {
     env.GIT_NO_LAZY_FETCH = "1";
     env.GIT_OPTIONAL_LOCKS = "0";
   }
-  return exec2("git", [...gitControlArgs(controls), ...args], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
+  return exec2("git", [...gitControlArgs(controls), ...args], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer, timeout });
 }
 function gitControlArgs(controls) {
   return [
@@ -11330,6 +11345,26 @@ function gitControlArgs(controls) {
     "-c",
     "pager.diff=false"
   ];
+}
+async function gitForGitHub(args, cwd) {
+  try {
+    await gitInvocation([
+      "-c",
+      "credential.helper=",
+      "-c",
+      "credential.helper=!gh auth git-credential",
+      "-c",
+      "http.lowSpeedLimit=1",
+      "-c",
+      "http.lowSpeedTime=10",
+      ...args
+    ], cwd, void 0, 3e4);
+  } catch (error2) {
+    if (error2?.killed) {
+      throw Object.assign(new Error(`GitHub Git ${args[0]} timed out; verify the remote result on recovery.`), { code: "ETIMEDOUT" });
+    }
+    throw error2;
+  }
 }
 async function prepareGitTransaction(cwd) {
   const controls = gitControlArgs(await gitControls());
@@ -11650,7 +11685,81 @@ async function pendingCommitChanges(worktree) {
   }
   return pending;
 }
-async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commitPolicy = defaultCommitPolicy, preparedMerges = [], expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, authorize, revoke, afterRefUpdate, validateAuthority, breakingDescription, requireCleanPreflight = false, captainRunId) {
+async function scopedIndexTree(worktree, base, paths) {
+  const index = await git(["rev-parse", "--path-format=absolute", "--git-path", "index"], worktree);
+  const temporary = await mkdtemp(path15.join(tmpdir(), "captain-intermediate-index-"));
+  const temporaryIndex = path15.join(temporary, "index");
+  try {
+    const info = await lstat6(index);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error("scoped commit requires a regular index");
+    await copyFile(index, temporaryIndex);
+    const exclude = paths.map((file) => ":(exclude,literal)" + file);
+    await gitInvocation(["reset", "--quiet", base, "--", ".", ...exclude], worktree, temporaryIndex);
+    return (await gitInvocation(["write-tree"], worktree, temporaryIndex)).stdout.trim();
+  } finally {
+    await rm2(temporary, { recursive: true, force: true });
+  }
+}
+async function assertPreparedScope(worktree, prepared) {
+  if (!prepared.scopedPaths?.length || prepared.mergeHead || await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree)) {
+    throw new Error("scoped intermediate commit requires a non-merge selection");
+  }
+  const paths = prepared.scopedPaths.map((file) => safeRepositoryPath(file, "scoped commit"));
+  const scope = literalPaths(paths);
+  await assertSafeGitAttributesInWorktree(worktree, paths);
+  const entries2 = await gitRaw(["--no-optional-locks", "ls-files", "-v", "-z", "--", ...scope], worktree);
+  if (entries2.split("\0").some((entry) => entry && !entry.startsWith("H "))) {
+    throw new Error("scoped intermediate commit has hidden or unresolved selected index entries");
+  }
+  const changed2 = await gitRaw([
+    "diff-tree",
+    "-r",
+    "--no-commit-id",
+    "--no-renames",
+    "--name-only",
+    "-z",
+    prepared.preCommitHead,
+    prepared.candidate
+  ], worktree);
+  if (!changed2 || changed2.split("\0").some((file) => file && !selectedPath(paths, file))) {
+    throw new Error("scoped intermediate commit has changes outside its signed selection");
+  }
+  const staged = await gitRaw([
+    "--no-optional-locks",
+    "diff",
+    "--cached",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--name-only",
+    "-z",
+    prepared.candidate,
+    "--",
+    ...scope
+  ], worktree);
+  const pending = await pendingCommitChanges(worktree);
+  if (staged || pending.unstaged.some((item) => selectedPath(paths, item.path)) || pending.untracked.some((file) => selectedPath(paths, file))) {
+    throw new Error("scoped intermediate commit selected index or worktree paths diverged");
+  }
+  const deleted = await gitRaw([
+    "diff-tree",
+    "-r",
+    "--no-commit-id",
+    "--no-renames",
+    "--diff-filter=D",
+    "--name-only",
+    "-z",
+    prepared.preCommitHead,
+    prepared.candidate
+  ], worktree);
+  for (const file of deleted.split("\0").filter(Boolean)) {
+    const entry = await lstat6(path15.join(worktree, file)).catch((error2) => {
+      if (error2.code !== "ENOENT") throw error2;
+      return void 0;
+    });
+    if (entry) throw new Error("scoped intermediate commit selected deletion reappeared");
+  }
+}
+async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commitPolicy = defaultCommitPolicy, preparedMerges = [], expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, authorize, revoke, afterRefUpdate, validateAuthority, breakingDescription, requireCleanPreflight = false, captainRunId, allowUnrelatedIntermediate = false) {
   if (!paths.length) throw new Error("commit paths must be explicit safe repository-relative paths");
   if (/\r|\n/.test(subject)) throw new Error("commit subject must be a single line");
   if (breakingDescription !== void 0 && (typeof breakingDescription !== "string" || !breakingDescription.trim() || breakingDescription !== breakingDescription.trim() || breakingDescription.length > 2e3 || /[\r\n\x00-\x1f\x7f]/.test(breakingDescription))) throw new Error("breaking description must be a nonempty single line of at most 2000 characters");
@@ -11662,15 +11771,21 @@ async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commi
   if (taskOutcome && !taskId || !taskOutcome && taskId && commitPolicy.require_task_trailer || taskTrailer && !hasTaskTrailer(taskTrailer, taskId) || commitPolicy.require_task_trailer && !taskTrailer) throw new Error("commit must include the governed run task trailer");
   const binding2 = await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, expectedHead, false, expectedGitDir);
   await assertSafeGitAttributesInWorktree(worktree, safePaths);
-  await git(["add", "--", ...safePaths], worktree);
-  const staged = splitLines(await git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only"], worktree));
-  if (!staged.length || staged.some((changed2) => !safePaths.some((selected) => changed2 === selected || changed2.startsWith(`${selected}/`)))) throw new Error("commit preflight found staged paths outside the explicit selection");
-  if (requireCleanPreflight) {
-    const pending = await pendingCommitChanges(worktree);
+  const head = binding2.head, mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree);
+  await git(["add", "--", ...literalPaths(safePaths)], worktree);
+  const pending = await pendingCommitChanges(worktree);
+  const canScope = allowUnrelatedIntermediate && !mergeHead && authorize && validateAuthority;
+  const stagedOutsideScope = pending.staged.some(({ path: path29 }) => !selectedPath(safePaths, path29));
+  if (!pending.staged.some(({ path: path29 }) => selectedPath(safePaths, path29)) || !canScope && stagedOutsideScope) {
+    throw new Error("commit preflight found staged paths outside the explicit selection");
+  }
+  const scoped = canScope && (stagedOutsideScope || pending.unstaged.length || pending.untracked.length);
+  if (requireCleanPreflight && !scoped) {
     if (pending.unstaged.length || pending.untracked.length) throw new Error(`Commit preflight found edits outside the staged selection. Preserve or scope them before committing. ${JSON.stringify({ unstaged: pending.unstaged, untracked: pending.untracked })}`);
   }
   await assertWorktreeBinding(worktree, binding2.branch, binding2.commonGitDir, binding2.head, false, binding2.gitDir);
-  const head = binding2.head, mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree), tree = await git(["write-tree"], worktree), candidateArgs = ["commit-tree", tree, "-p", head];
+  const tree = scoped && stagedOutsideScope ? await scopedIndexTree(worktree, head, safePaths) : await git(["write-tree"], worktree);
+  const candidateArgs = ["commit-tree", tree, "-p", head];
   if (mergeHead) {
     if (splitLines(mergeHead).length !== 1) throw new Error("commit preflight rejects octopus merge state");
     candidateArgs.push("-p", mergeHead);
@@ -11682,19 +11797,32 @@ async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commi
   const candidate = await git(candidateArgs, worktree);
   await assertSafeGitAttributesAtCommit(worktree, candidate);
   if (!await candidateCommitValid(worktree, candidate, head, commitPolicy, taskId, preparedMerges)) throw new Error("commit preflight rejected semantic version, changelog, trailer, or prepared merge evidence");
-  const prepared = { preCommitHead: head, candidate, tree, ...mergeHead ? { mergeHead } : {} };
+  const prepared = {
+    preCommitHead: head,
+    candidate,
+    tree,
+    ...mergeHead ? { mergeHead } : {},
+    ...scoped ? { scopedPaths: safePaths } : {}
+  };
+  if (scoped) await assertPreparedScope(worktree, prepared);
   if (authorize) await authorize(prepared);
   try {
-    if (await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree) !== head || await git(["write-tree"], worktree) !== tree || await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) !== mergeHead) throw new Error("commit preflight state changed before commit");
+    if (!scoped && await git(["write-tree"], worktree) !== tree || await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) !== mergeHead) {
+      throw new Error("commit preflight state changed before commit");
+    }
     await assertWorktreeBinding(worktree, binding2.branch, binding2.commonGitDir, head, false, binding2.gitDir);
     if (validateAuthority) await validateAuthority(prepared);
+    if (scoped) await assertPreparedScope(worktree, prepared);
     await git(["update-ref", "-m", subject, `refs/heads/${binding2.branch}`, candidate, head], worktree);
     if (afterRefUpdate) await afterRefUpdate();
     if (mergeHead) await git(["reset", "--mixed", candidate], worktree);
     const actual = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), actualValid = await candidateCommitValid(worktree, actual, head, commitPolicy, taskId, preparedMerges), actualTree = await git(["rev-parse", `${actual}^{tree}`], worktree);
     if (actual !== candidate || !actualValid || actualTree !== tree) throw new Error(`created commit diverged from validated preflight evidence (head=${actual === candidate}, semantic=${actualValid}, tree=${actualTree === tree})`);
-    const pending = await pendingCommitChanges(worktree);
-    if (hasPendingCommitChanges(pending)) throw new PreparedCommitCleanError(candidate, pending);
+    if (scoped) await assertPreparedScope(worktree, prepared);
+    else {
+      const pending2 = await pendingCommitChanges(worktree);
+      if (hasPendingCommitChanges(pending2)) throw new PreparedCommitCleanError(candidate, pending2);
+    }
     await assertWorktreeBinding(worktree, binding2.branch, binding2.commonGitDir, candidate, false, binding2.gitDir);
     return prepared;
   } catch (error2) {
@@ -11724,13 +11852,21 @@ async function applyPreparedCommit(worktree, prepared, expectedBranch, expectedC
   const binding2 = await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, prepared.preCommitHead, false, expectedGitDir);
   const candidateTree = await git(["rev-parse", `${prepared.candidate}^{tree}`], worktree), parents = (splitLines(await git(["rev-list", "--parents", "-n", "1", prepared.candidate], worktree))[0] ?? "").split(" ").slice(1), expectedParents = [prepared.preCommitHead, ...prepared.mergeHead ? [prepared.mergeHead] : []];
   if (candidateTree !== prepared.tree || JSON.stringify(parents) !== JSON.stringify(expectedParents)) throw new Error("signed prepared candidate object does not match its tree and parent binding");
-  const indexTree = await git(["write-tree"], worktree), mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree), unstaged = await git(["diff", "--no-ext-diff", "--no-textconv", "--name-only"], worktree), untracked = await git(["ls-files", "--others", "--exclude-standard"], worktree);
-  if (indexTree !== prepared.tree || mergeHead !== (prepared.mergeHead ?? null) || unstaged || untracked) throw new Error("worktree and index no longer match the signed prepared candidate");
+  if (!prepared.scopedPaths) {
+    const indexTree = await git(["write-tree"], worktree);
+    const mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree);
+    const unstaged = await git(["diff", "--no-ext-diff", "--no-textconv", "--name-only"], worktree);
+    const untracked = await git(["ls-files", "--others", "--exclude-standard"], worktree);
+    if (indexTree !== prepared.tree || mergeHead !== (prepared.mergeHead ?? null) || unstaged || untracked) {
+      throw new Error("worktree and index no longer match the signed prepared candidate");
+    }
+  }
   await assertWorktreeBinding(worktree, binding2.branch, binding2.commonGitDir, prepared.preCommitHead, false, binding2.gitDir);
   await validateAuthority(prepared);
+  if (prepared.scopedPaths) await assertPreparedScope(worktree, prepared);
   await git(["update-ref", "-m", "Captain signed prepared commit recovery", `refs/heads/${binding2.branch}`, prepared.candidate, prepared.preCommitHead], worktree);
   if (prepared.mergeHead) await git(["reset", "--mixed", prepared.candidate], worktree);
-  await reconcilePreparedCommit(worktree, prepared, expectedBranch, expectedCommonGitDir, expectedGitDir);
+  await reconcilePreparedCommit(worktree, prepared, expectedBranch, expectedCommonGitDir, expectedGitDir, Boolean(prepared.scopedPaths));
 }
 async function prepareMerge(worktree, commitOid, strategy = "ort", authorize, revoke, expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, afterMerge, operationToken, validateAuthority) {
   await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, expectedHead, false, expectedGitDir);
@@ -12207,7 +12343,7 @@ function rootFilePatternMatches(file, pattern) {
   const lower = file.toLowerCase(), expected = pattern.toLowerCase();
   return expected.startsWith("*.") ? lower.endsWith(expected.slice(1)) : lower === expected;
 }
-var exec2, maxGitBuffer, maxPolicyInput, defaultCommitPolicy, ignoredNativeGeneratedPaths, approvedGeneratedPaths, approvedGeneratedRootFilePatterns, isolatedGitControlRoot, readOnlyGit, gateRunner, pathKey4, sameDirectory, PreparedCommitCleanError, hasPendingCommitChanges, normalizeSourceStatus, digest6, splitLines;
+var exec2, maxGitBuffer, maxPolicyInput, defaultCommitPolicy, ignoredNativeGeneratedPaths, approvedGeneratedPaths, approvedGeneratedRootFilePatterns, isolatedGitControlRoot, readOnlyGit, gateRunner, pathKey4, sameDirectory, PreparedCommitCleanError, hasPendingCommitChanges, selectedPath, literalPaths, normalizeSourceStatus, digest6, splitLines;
 var init_workspace = __esm({
   "src/workspace.ts"() {
     "use strict";
@@ -12286,6 +12422,8 @@ var init_workspace = __esm({
       }
     };
     hasPendingCommitChanges = (pending) => Boolean(pending.staged.length || pending.unstaged.length || pending.untracked.length);
+    selectedPath = (paths, file) => paths.some((selected) => file === selected || file.startsWith(selected + "/"));
+    literalPaths = (paths) => paths.map((file) => ":(literal)" + file);
     normalizeSourceStatus = (status) => status.split(/\r?\n/).filter((line) => line && !(line.startsWith("?? ") && line.slice(3).trim().toLowerCase().endsWith(".meta"))).join("\n");
     digest6 = (text2) => createHash12("sha256").update(text2).digest("hex");
     splitLines = (value) => value.split(/\r?\n/).filter(Boolean);
@@ -27283,7 +27421,7 @@ async function assertExpectedBinding(worktree, expected) {
 init_authority();
 import { createHash as createHash18, randomBytes as randomBytes2, randomUUID as randomUUID5 } from "node:crypto";
 import os5 from "node:os";
-import { lstat as lstat11, mkdtemp as mkdtemp4, readFile as readFile10, readdir as readdir12, realpath as realpath9, rm as rm3 } from "node:fs/promises";
+import { lstat as lstat11, mkdtemp as mkdtemp4, readFile as readFile10, readdir as readdir12, realpath as realpath9, rm as rm4 } from "node:fs/promises";
 import path22 from "node:path";
 import { setTimeout as delay2 } from "node:timers/promises";
 init_lifecycle();
@@ -28183,7 +28321,7 @@ function createGitHubHostTransport(invoke = runGhApi) {
 
 // src/hosted-squash.ts
 import { execFile as execFile4 } from "node:child_process";
-import { mkdir as mkdir4, mkdtemp as mkdtemp3, realpath as realpath7, rm as rm2, writeFile as writeFile6 } from "node:fs/promises";
+import { mkdir as mkdir4, mkdtemp as mkdtemp3, realpath as realpath7, rm as rm3, writeFile as writeFile6 } from "node:fs/promises";
 import os4 from "node:os";
 import path20 from "node:path";
 import { promisify as promisify4 } from "node:util";
@@ -28307,7 +28445,7 @@ async function verifyHostedSquash(repo, request2, provider) {
     };
   } finally {
     if (path20.dirname(isolated) === temporary && path20.basename(isolated).startsWith("captain-squash-verify-")) {
-      await rm2(isolated, { recursive: true, force: true });
+      await rm3(isolated, { recursive: true, force: true });
     }
   }
 }
@@ -28942,7 +29080,7 @@ var MergeWorkflowStore = class {
           await repositoryIdentity(targetRoot);
           const policy = await loadPolicy(sourceRoot, source.head), mergePolicyText = await committedFile(sourceRoot, source.head, ".captain-sdlc/merge-policy.json"), mergePolicy = JSON.parse(mergePolicyText ?? '{"schema_version":1,"strictness":"low"}');
           if (mergePolicy.schema_version !== 1 || !["low", "standard", "strict"].includes(mergePolicy.strictness)) throw new Error("trusted merge policy must configure schema_version 1 and low, standard, or strict");
-          const targetPolicyText = mergePolicy.hosted_squash === void 0 && mergePolicy.retirement_reference === void 0 ? void 0 : await committedFile(targetRoot, target.head, ".captain-sdlc/merge-policy.json");
+          const targetPolicyText = await committedFile(targetRoot, target.head, ".captain-sdlc/merge-policy.json");
           const targetPolicy = targetPolicyText ? JSON.parse(targetPolicyText) : {};
           const hostedPolicy = targetPolicy.hosted_squash;
           const reference = targetPolicy.retirement_reference;
@@ -28972,7 +29110,7 @@ var MergeWorkflowStore = class {
             source_binding: source,
             target_binding: target,
             captured_policy: policy,
-            policy_sha256: digest10({ policy, mergePolicyText }),
+            policy_sha256: digest10({ policy, mergePolicyText, targetPolicyText }),
             strictness: mergePolicy.strictness,
             scopes,
             conflicts: [],
@@ -29278,7 +29416,7 @@ var MergeWorkflowStore = class {
       this.match(record3, args);
       if (!["ready", "integrating", "merged"].includes(record3.state) || !record3.ready_inputs) throw new Error("Merge Back requires a successful current ready Merge Prep");
       if (args.hosted || record3.retirement_authorization?.hosted) {
-        return this.hostedBack(record3, args, activity, assertOperation, invocationWorktree);
+        return this.hostedBack(record3, args, activity, assertOperation, invocationWorktree, recoveryOnly);
       }
       if (recoveryOnly) {
         const authorization = this.assertRetirementAuthorization(record3);
@@ -29348,7 +29486,7 @@ var MergeWorkflowStore = class {
     }
     return authorization;
   }
-  async hostedBack(record3, args, activity, assertOperation, invocationWorktree) {
+  async hostedBack(record3, args, activity, assertOperation, invocationWorktree, recoveryOnly) {
     const repository = record3.hosted_repository;
     if (!repository) throw new Error("The committed destination policy has no trusted hosted squash repository.");
     if (record3.hosted_refusal) return this.output(record3, false);
@@ -29446,6 +29584,7 @@ Captain-Retirement: ${nonce}`.trimStart();
         const hosted_integration = await this.verifyHosted(record3);
         record3 = await this.update({ ...record3, state: "merged", hosted_integration, integrated_head: hosted_integration.landed }, assertOperation);
       } catch (error2) {
+        if (recoveryOnly) throw error2;
         return { ...this.output(record3, false), stale_reason: error2.message };
       }
     }
@@ -29480,7 +29619,7 @@ Captain-Retirement: ${nonce}`.trimStart();
     if (!targetHead || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(targetHead)) throw new Error("Hosted target commit is unavailable.");
     const target = await this.historicalRepository(record3);
     if (!await optionalGit2(["cat-file", "-t", targetHead], target)) {
-      await git([
+      await gitForGitHub([
         "fetch",
         "--no-tags",
         "--no-write-fetch-head",
@@ -29653,7 +29792,13 @@ Captain-Retirement: ${nonce}`.trimStart();
         if (previousHead && await ancestor2(previousHead, candidate.head, lookup)) await add(previous.source_worktree, previousHead, await this.compactEvidence(previous), Object.values(previous.captured_policy.outputRetention?.roots ?? {}).flat());
       }
     }
+    const pendingReferenceOwners = new Map(merged.filter((previous) => previous.merge_id !== record3.merge_id && previous.reference_policy?.required && !previous.cleanup?.removed_worktrees.some((root) => samePath8(root, previous.source_worktree))).map((previous) => [storageRegistrationId(common, previous.source_worktree), previous.merge_id]));
     for (const [id2, candidate] of candidates) {
+      const referenceOwner = pendingReferenceOwners.get(id2);
+      if (referenceOwner) {
+        candidate.retentionReason = `Worktree retirement belongs to ${referenceOwner}, which has a required reference archive.`;
+        continue;
+      }
       const stashes = stashWorktrees.get(id2);
       if (!stashes) continue;
       if (stashes.some((stash) => stash.state !== "restored")) {
@@ -29809,19 +29954,10 @@ Captain-Retirement: ${nonce}`.trimStart();
             const temp = await realpath9(os5.tmpdir()), isolated = await mkdtemp4(path22.join(temp, "captain-topic-retirement-"));
             try {
               await git(["init", "--bare", "--template="], isolated);
-              await git([
-                "-c",
-                "credential.helper=",
-                "-c",
-                "credential.helper=!gh auth git-credential",
-                "push",
-                expected,
-                `https://github.com/${scope.repository.fullName}.git`,
-                refspec
-              ], isolated);
+              await gitForGitHub(["push", expected, `https://github.com/${scope.repository.fullName}.git`, refspec], isolated);
             } finally {
               if (path22.dirname(isolated) === temp && path22.basename(isolated).startsWith("captain-topic-retirement-")) {
-                await rm3(isolated, { recursive: true });
+                await rm4(isolated, { recursive: true });
               }
             }
           }
@@ -29953,13 +30089,25 @@ Captain-Retirement: ${nonce}`.trimStart();
           record3.source_binding.gitDir
         );
       }
-    } else if (record3.state === "integrating" && record3.retirement_authorization?.hosted && await git(["rev-parse", "HEAD"], record3.target_worktree) !== record3.target_binding.head) {
-      const proof = await this.verifyHosted(record3);
+    } else if (record3.state === "integrating" && record3.retirement_authorization && await git(["rev-parse", "HEAD"], record3.target_worktree) !== record3.target_binding.head) {
+      const authorization = this.assertRetirementAuthorization(record3);
+      if (authorization.hosted) await this.verifyHosted(record3);
+      else {
+        await assertWorktreeBinding(
+          record3.target_worktree,
+          record3.target_branch,
+          record3.target_binding.commonGitDir,
+          void 0,
+          true,
+          record3.target_binding.gitDir
+        );
+        await this.assertHistoricalMerge({ ...record3, state: "merged", integrated_head: authorization.source_head });
+      }
       await assertWorktreeBinding(
         record3.source_worktree,
         record3.source_binding.branch,
         record3.source_binding.commonGitDir,
-        proof.approvedHead,
+        authorization.source_head,
         false,
         record3.source_binding.gitDir
       );
@@ -31810,10 +31958,10 @@ async function describeHolder(input, binding2, root, store, lease, records3, ope
     next_step: next
   };
 }
-function diagnoseMergeTarget(dataRoot, input, access2) {
-  return withReadOnlyGit(() => diagnoseBoundTarget(dataRoot, input, access2));
+function diagnoseMergeTarget(dataRoot, input, access2, checkedInventory) {
+  return withReadOnlyGit(() => diagnoseBoundTarget(dataRoot, input, access2, checkedInventory));
 }
-async function diagnoseBoundTarget(dataRoot, input, { operator }) {
+async function diagnoseBoundTarget(dataRoot, input, { operator }, checkedInventory) {
   await verifyRef(input.target_worktree, input.target_ref);
   const binding2 = await assertWorktreeBinding(input.target_worktree, input.target_ref.slice("refs/heads/".length));
   const primary = await primaryRepositoryRoot(binding2.topLevel, binding2.commonGitDir);
@@ -31837,7 +31985,7 @@ async function diagnoseBoundTarget(dataRoot, input, { operator }) {
     const candidate = await snapshot2();
     let inventory2;
     try {
-      inventory2 = await readAuthorityInventory(dataRoot);
+      inventory2 = checkedInventory ?? await readAuthorityInventory(dataRoot);
     } catch (error2) {
       worktree_ownership = { state: errorClass(error2), next_step: escalation };
       if (candidate?.state === "held") {
@@ -31861,9 +32009,12 @@ async function diagnoseBoundTarget(dataRoot, input, { operator }) {
         next_step: escalation
       };
       const holder = candidate?.state === "held" ? ownerRecords(inventory2, candidate) : [];
+      inventory2 = void 0;
       if (candidate?.state === "held") lease = await describeHolder(input, binding2, primary, store, candidate, holder, operator);
-      const refreshed = await readAuthorityInventory(dataRoot);
-      if (JSON.stringify(owners) !== JSON.stringify(activeWorktreeOwners(refreshed, binding2)) || candidate?.state === "held" && JSON.stringify(holder) !== JSON.stringify(ownerRecords(refreshed, candidate))) changed2 = true;
+      if (!checkedInventory) {
+        const refreshed = await readAuthorityInventory(dataRoot);
+        if (JSON.stringify(owners) !== JSON.stringify(activeWorktreeOwners(refreshed, binding2)) || candidate?.state === "held" && JSON.stringify(holder) !== JSON.stringify(ownerRecords(refreshed, candidate))) changed2 = true;
+      }
     }
     if (candidate?.state !== "held") lease = { state: candidate ? "released" : "absent", ownership_evidence: "authoritative" };
     if (JSON.stringify(candidate) !== JSON.stringify(await snapshot2())) changed2 = true;
@@ -32082,6 +32233,13 @@ async function readCaptainInventory(dataRoot, probeResource) {
     entries: entries2.sort((a, b) => a.bucket.localeCompare(b.bucket) || a.id.localeCompare(b.id)),
     leases: leases.sort((a, b) => a.id.localeCompare(b.id))
   };
+}
+function authorityFingerprint(authority) {
+  const fingerprint = createHash22("sha256");
+  for (const record3 of authority.entries) fingerprint.update(JSON.stringify(record3)).update("\0");
+  fingerprint.update("\0");
+  for (const lease of authority.leases) fingerprint.update(JSON.stringify(lease)).update("\0");
+  return fingerprint.digest("hex");
 }
 function groups(records3, bucket3) {
   return records3.filter((entry) => entry.bucket === bucket3 && !entry.historical);
@@ -32363,15 +32521,15 @@ async function auditBoundRepository(dataRoot, args, access2) {
     ));
     return empty("incomplete");
   }
-  const { entries: records3, leases } = authority;
+  const authorityAtStart = authorityFingerprint(authority);
   const worktrees = await Promise.all(git4.worktrees.map((item) => inspectWorktree(item, repository.common_git_dir)));
   if (worktrees.some((item) => item.inspection !== "verified")) gaps.push(finding(
     "worktree_coverage_gap",
     "At least one registered Git worktree could not be fully inspected.",
     "Review the affected checkout rows and verify their original paths."
   ));
-  const context = { dataRoot, repository, git: git4, records: records3, leases, worktrees, target: baseTarget, targetOverride: Boolean(args.target_ref) };
-  const registeredValues = [...groups(records3, "worktree-creations"), ...groups(records3, "worktree-registrations")].filter((entry) => boundToRepo(entry.value, repository.common_git_dir, git4.worktrees)).map((entry) => entry.value);
+  const context = { dataRoot, repository, git: git4, records: authority.entries, leases: authority.leases, worktrees, target: baseTarget, targetOverride: Boolean(args.target_ref) };
+  const registeredValues = [...groups(context.records, "worktree-creations"), ...groups(context.records, "worktree-registrations")].filter((entry) => boundToRepo(entry.value, repository.common_git_dir, git4.worktrees)).map((entry) => entry.value);
   const registrations = [...new Map(registeredValues.map((item) => [item.worktree_path + "\0" + item.intent_id, item])).values()];
   const tasks = buildTaskInputs(context, registrations), operations = operationsForRepo(context);
   const selected = new Set([...tasks.values()].flatMap((entries2) => entries2.flatMap((entry) => strings([entry.value.targetBranch]))).concat(operations.flatMap((operation) => strings([operation.target_branch]))).map(localRef));
@@ -32403,7 +32561,7 @@ async function auditBoundRepository(dataRoot, args, access2) {
     }
     const source_refs = [...new Set(operations.filter((operation) => operation.target_branch && localRef(operation.target_branch) === ref && operation.state !== "merged" && typeof operation.source_binding?.branch === "string").map((operation) => localRef(operation.source_binding.branch)).filter((source) => source !== ref && git4.refs.some((candidate) => candidate.ref === source)))];
     try {
-      target_diagnostics.push(await diagnoseMergeTarget(dataRoot, { target_worktree: checkout, target_ref: ref, session_id: args.session_id, source_refs }, access2));
+      target_diagnostics.push(await diagnoseMergeTarget(dataRoot, { target_worktree: checkout, target_ref: ref, session_id: args.session_id, source_refs }, access2, context.records));
     } catch {
       gaps.push(finding("target_diagnosis_unavailable", "The checked-out target could not be verified for " + ref + ".", "Rerun the read-only target diagnostic with the exact checkout and full ref."));
     }
@@ -32434,6 +32592,9 @@ async function auditBoundRepository(dataRoot, args, access2) {
     checkpoint_refs: git4.refs.filter((ref) => !ref.ref.startsWith("refs/heads/") && !ref.ref.startsWith("refs/remotes/") && !ref.ref.startsWith("refs/tags/") && ref.ref !== "refs/stash"),
     recorded_missing_checkouts: registrations.filter((record3) => !worktrees.some((tree) => samePath11(tree.checkout, record3.worktree_path))).map((record3) => ({ intent_id: record3.intent_id, checkout: record3.worktree_path }))
   };
+  context.records = [];
+  context.leases = [];
+  authority = void 0;
   let changed_during_inspection = false;
   try {
     await access2.afterSnapshot?.();
@@ -32442,11 +32603,12 @@ async function auditBoundRepository(dataRoot, args, access2) {
       readCaptainInventory(dataRoot, probeResource),
       Promise.all(git4.worktrees.map((item) => inspectWorktree(item, repository.common_git_dir)))
     ]);
-    changed_during_inspection = digest12(afterGit) !== digest12(git4) || digest12(afterAuthority) !== digest12(authority) || digest12(afterWorktrees) !== digest12(worktrees) || worktrees.some((item) => item.inspection === "changed") || target_diagnostics.some((item) => item.changed_during_inspection);
+    changed_during_inspection = digest12(afterGit) !== digest12(git4) || authorityFingerprint(afterAuthority) !== authorityAtStart || digest12(afterWorktrees) !== digest12(worktrees) || worktrees.some((item) => item.inspection === "changed") || target_diagnostics.some((item) => item.changed_during_inspection);
   } catch {
     changed_during_inspection = true;
   }
   if (changed_during_inspection) {
+    target_diagnostics.length = 0;
     const blocker = finding("snapshot_changed", "Git or signed Captain evidence changed while the audit was running.", "Repeat the read-only audit against a stable snapshot.");
     gaps.push(blocker);
     for (const row of intents) {
@@ -32758,7 +32920,9 @@ async function captainCommit(store, { intent_id, paths, subject, task_outcome, f
         const inspect = () => dependencies.reconcilePreparedCommit(run.worktreePath, prepared, run.branch, run.commonGitDir, run.gitDir, true);
         const pending = await inspect();
         const commit3 = await evidence();
-        if (pending && hasPendingCommitChanges(pending)) return await store.recoverDirtyPreparedCommit(intent_id, operation2, mutation, commit3, inspect);
+        if (!prepared.scopedPaths && pending && hasPendingCommitChanges(pending)) {
+          return await store.recoverDirtyPreparedCommit(intent_id, operation2, mutation, commit3, inspect);
+        }
         return await store.recordCommit(intent_id, commit3, prepared.final);
       } else throw new Error("prepared commit recovery found a branch HEAD outside the signed transition");
       return await store.recordCommit(intent_id, await evidence(), prepared.final);
@@ -32770,9 +32934,9 @@ async function captainCommit(store, { intent_id, paths, subject, task_outcome, f
     const written = await dependencies.commitAtomic(run.worktreePath, paths, subject, task_outcome, run.taskId, run.policy.commit, run.preparedMerges, run.branch, run.commonGitDir, expectedHead, run.gitDir, (prepared) => store.recordPreparedCommit(intent_id, { ...prepared, paths, subject, taskOutcome: task_outcome, final, ...breaking_description !== void 0 ? { breakingDescription: breaking_description } : {} }, operation).then(() => void 0), (prepared) => store.discardPreparedCommit(intent_id, prepared.candidate).then(() => void 0), void 0, async (prepared) => {
       await store.assertWorktreeMutation(intent_id, mutation);
       await store.assertPreparedCommitAuthority(intent_id, prepared, await store.commitOperationFor(intent_id, request2));
-    }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : void 0);
+    }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : void 0, !final);
     const commit2 = await evidence();
-    if (written && !commit2.clean && written.candidate === commit2.head && written.tree === commit2.tree)
+    if (written && !written.scopedPaths && !commit2.clean && written.candidate === commit2.head && written.tree === commit2.tree)
       throw new PreparedCommitCleanError(written.candidate, await dependencies.reconcilePreparedCommit(run.worktreePath, written, run.branch, run.commonGitDir, run.gitDir, true));
     return await store.recordCommit(intent_id, commit2, final);
   } catch (error2) {
@@ -32894,7 +33058,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.15.0" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.15.1" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

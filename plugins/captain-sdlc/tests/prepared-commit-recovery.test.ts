@@ -240,3 +240,93 @@ test("preflight blocks residual work and exact replay returns the clean receipt 
   assert.equal(await git(["status", "--porcelain"], f.worktree), "");
   assert.equal((await readdir(path.join(f.data, "commit-outcomes"))).length, 1);
 });
+
+test("the first signed intermediate commit preserves unrelated staged, unstaged, and untracked bytes", async t => {
+  const f = await fixture(t), checkpoint = f.request("1.0.1", false);
+  const texture = path.join(f.worktree, "texture.bin");
+  await writeFile(texture, Buffer.from([1, 4, 6, 8]));
+  await git(["add", "texture.bin"], f.worktree);
+  await writeFile(texture, Buffer.from([2, 5, 7, 9]));
+  const unrelated = path.join(f.worktree, "unrelated.bin");
+  await writeFile(unrelated, Buffer.from([255, 0, 11]));
+  const patch = ["--no-optional-locks", "diff", "--binary"];
+  const staged = await gitRaw([...patch, "--cached", "--", "texture.bin"], f.worktree);
+  const unstaged = await gitRaw([...patch, "--", "texture.bin"], f.worktree);
+  await f.edit("1.0.1");
+
+  const client = await mcp(f.data);
+  let result: Awaited<ReturnType<typeof captainCommit>>;
+  try {
+    const response = await client.callTool({ name: "captain_commit", arguments: checkpoint });
+    assert.equal(response.isError, undefined, JSON.stringify(response.content));
+    result = response.structuredContent as typeof result;
+  } finally {
+    await client.close();
+  }
+  const head = await git(["rev-parse", "HEAD"], f.worktree);
+  assert.notEqual(head, f.baseHead);
+  assert.equal(result.phase, "implement");
+  assert.equal(result.preparedCommit, undefined);
+  assert.equal(result.commitOperation, undefined);
+  assert.equal(result.evidence.find(item => item.kind === "phase_commit")?.clean, false);
+  assert.equal(await git(["rev-parse", "HEAD:texture.bin"], f.worktree),
+    await git(["rev-parse", f.baseHead + ":texture.bin"], f.worktree));
+  assert.equal(await gitRaw([...patch, "--cached", "--", "texture.bin"], f.worktree), staged);
+  assert.equal(await gitRaw([...patch, "--", "texture.bin"], f.worktree), unstaged);
+  assert.deepEqual(await readFile(unrelated), Buffer.from([255, 0, 11]));
+  assert.equal(await git(["status", "--porcelain"], f.worktree), "MM texture.bin\n?? unrelated.bin");
+  assert.equal((await captainCommit(f.store, checkpoint)).revision, result.revision);
+  await assert.rejects(() => f.store.prove(checkpoint.intent_id), /prove phase/);
+});
+
+test("a signed intermediate commit interrupted at the ref move settles when selected changes remain committed", async t => {
+  const f = await fixture(t), checkpoint = f.request("1.0.1", false);
+  await f.edit("1.0.1");
+  await writeFile(path.join(f.worktree, "texture.bin"), Buffer.from([4, 8, 16]));
+  await writeFile(path.join(f.worktree, "unrelated.bin"), Buffer.from([255, 0, 11]));
+  await assert.rejects(() => captainCommit(f.store, checkpoint, interruptAfterRef(async () => {
+    throw new Error("fixture crash after intermediate ref move");
+  })), /fixture crash after intermediate ref move/);
+  const head = await git(["rev-parse", "HEAD"], f.worktree);
+  assert.notEqual(head, f.baseHead);
+  const selected = path.join(f.worktree, "product.txt");
+  await writeFile(selected, "later selected change\n");
+  await assert.rejects(() => captainCommit(f.store, checkpoint), /selected index or worktree paths diverged/);
+  assert.equal((await f.store.status(checkpoint.intent_id)).preparedCommit?.candidate, head);
+  assert.equal(await readFile(selected, "utf8"), "later selected change\n");
+  await git(["update-index", "--assume-unchanged", "product.txt"], f.worktree);
+  await assert.rejects(() => captainCommit(f.store, checkpoint), /hidden or unresolved selected index entries/);
+  await git(["update-index", "--no-assume-unchanged", "product.txt"], f.worktree);
+  await writeFile(selected, "product phase 1.0.1\n");
+  // Refresh the fixture-owned index after rewriting the restored file so
+  // the snapshot measures recovery, including raw index bytes.
+  await git(["status", "--porcelain"], f.worktree);
+  const before = await snapshot(f.worktree);
+  const result = await captainCommit(new LifecycleStore(f.data, runner, sourceState), checkpoint);
+  assert.equal(result.phase, "implement");
+  assert.equal(result.preparedCommit, undefined);
+  assert.equal(result.evidence.find(item => item.kind === "phase_commit")?.clean, false);
+  assert.deepEqual(await snapshot(f.worktree), before);
+});
+
+test("a signed intermediate preparation can resume before the ref move with unrelated staged work", async t => {
+  const f = await fixture(t), checkpoint = f.request("1.0.1", false);
+  await f.edit("1.0.1");
+  await writeFile(path.join(f.worktree, "texture.bin"), Buffer.from([12, 1, 4]));
+  await git(["add", "texture.bin"], f.worktree);
+  const crashed = new LifecycleStore(f.data, runner, sourceState, {
+    afterRunRevision: async run => {
+      if (run.evidence.at(-1)?.kind === "commit_prepared") throw new Error("fixture stopped before ref move");
+    },
+  });
+  await assert.rejects(() => captainCommit(crashed, checkpoint), /stopped before ref move/);
+  const prepared = (await f.store.status(checkpoint.intent_id)).preparedCommit;
+  assert.ok(prepared);
+  assert.equal(await git(["rev-parse", "HEAD"], f.worktree), f.baseHead);
+
+  const result = await captainCommit(new LifecycleStore(f.data, runner, sourceState), checkpoint);
+  assert.equal(result.committedState?.head, prepared.candidate);
+  assert.equal(result.phase, "implement");
+  assert.equal(result.preparedCommit, undefined);
+  assert.equal(await git(["status", "--porcelain"], f.worktree), "M  texture.bin");
+});

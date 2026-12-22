@@ -45,6 +45,20 @@ The existing compact signed operational proof remains available in the Captain a
 
 In the same destination merge policy, a selection such as `"retirement_reference": { "files": [".captain-proof/summary.json"], "required": true }` binds the archive obligation to that approved integration. The machine environment selects the external archive root. The source repository records lasting development decisions and acceptance evidence in Git.
 
+## Legacy worktrees
+
+Run the operator audit from the retained checkout with the full destination ref. Verify the live registration, Git directory, branch tip, and original ownership for each proposed disposition.
+
+```text
+node <installed-plugin>/scripts/repository-diagnostics.mjs audit --checkout <retained-checkout> --target-ref refs/heads/<target>
+```
+
+Use the approved lineage record to account for unique commits, staged and unstaged edits, authored untracked and ignored paths, related stashes, and dependent PRs. Verify the exact landed destination for a historical squash. Preserve sources with missing required proof, active ownership, locks, changed checkout identities, or advanced refs. Use the authenticated lease diagnosis to investigate an exact historical reservation.
+
+If the runtime cannot authorize worktree removal, the operator can authorize safe ordinary Git removal of the exact reconciled legacy checkout. Preserve any required reference manifests and verify their hashes and recovery locations before removal. Use ordinary `git worktree remove` from the retained checkout, verify its registration and path afterward, and use compare-and-swap deletion for an independently eligible local topic. A hosted topic also needs a fresh dependency check and the exact approved hosted head. Record verification in the same disposition.
+
+Startup recovery follows signed retirement obligations bound to their merge or ordinary completion. A historical approval carries its operator disposition. Missing signed creation or cleanup records require the exact next action recorded in the reconciliation index.
+
 ## Qualification
 
 Run the plugin checks from the checked-in implementation before publishing. Use the repository's supported candidate and installed qualification workflow after the existing approvals and checks are satisfied.
