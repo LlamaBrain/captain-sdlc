@@ -18,6 +18,10 @@
 
 ### Added
 
+- Persist approved source retirement before integration and resume verified cleanup during an unrelated Begin in the same repository (v0.15.0).
+- Verify hosted squash results against exact PR identity, checked source, and durable request evidence. Allow explicitly configured exact topic ref pruning after verified checkout removal (v0.15.0).
+- Preserve selected reference files in a configurable archive. Keep ordinary storage recovery and legacy ownership inspection within their existing authority boundaries (v0.15.0).
+
 - Support hash-pinned native release checks, authenticated compatibility decisions, and pinned detached preview output slots for release coordinators (v0.14.0).
 
 - Diagnose shared merge destinations and notebook changes, recover already-written prepared commits while preserving later edits, and expose named intents and a read-only repository retirement audit (v0.13.0).

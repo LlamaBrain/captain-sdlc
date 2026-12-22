@@ -1,6 +1,6 @@
 import { assertReleaseIntentChecker, releaseIntentCommand } from "./release-intent.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, lstat, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -46,7 +46,20 @@ async function gitInvocation(args, cwd) {
         env.GIT_NO_LAZY_FETCH = "1";
         env.GIT_OPTIONAL_LOCKS = "0";
     }
-    return exec("git", ["-c", `core.hooksPath=${controls}`, "-c", `core.attributesFile=${path.join(controls, "attributes")}`, "-c", "merge.default=text", "-c", "core.fsmonitor=false", "-c", "pager.diff=false", ...args], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
+    return exec("git", [...gitControlArgs(controls), ...args], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
+}
+function gitControlArgs(controls) {
+    return ["-c", `core.hooksPath=${controls}`, "-c", `core.attributesFile=${path.join(controls, "attributes")}`,
+        "-c", "merge.default=text", "-c", "core.fsmonitor=false", "-c", "pager.diff=false"];
+}
+export async function prepareGitTransaction(cwd) {
+    const controls = gitControlArgs(await gitControls());
+    return {
+        run: (args) => git(args, cwd),
+        start: (args) => spawn("git", [...controls, ...args], {
+            cwd, env: scrubbedEnvironment(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true
+        })
+    };
 }
 export const gateRunner = async (command, cwd) => { try {
     const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env: scrubbedEnvironment(), maxBuffer: maxGitBuffer });

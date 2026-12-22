@@ -9,6 +9,7 @@ import {
 import { verifiedFailedBeginCancellationMarker } from "./failed-begin-cancellation.js";
 import { formatIntentDisplay } from "./intent-display.js";
 import { LifecycleStore } from "./lifecycle.js";
+import { recordedRetirement, type MergeRecord } from "./merge-workflow.js";
 import { diagnoseMergeTarget } from "./target-diagnostics.js";
 import { gitRaw, readOnlyWorktreeStatus, withReadOnlyGit } from "./workspace.js";
 
@@ -499,6 +500,7 @@ async function auditBoundRepository(dataRoot: string, args: RepositoryAuditArgs,
     target_checkout: operation.target_worktree as string, target_ref: localRef(operation.target_branch),
     state: operation.state as string, source_pin: (operation.source_binding as EvidenceRecord | undefined)?.head as string | undefined,
     target_pin: (operation.target_binding as EvidenceRecord | undefined)?.head as string | undefined, revision: operation.revision as number,
+    retirement: recordedRetirement(operation as unknown as MergeRecord),
   }));
   const shared_blockers = resources.filter(resource => resource.dependents.length > 0);
   const targetRefs = new Set(merge_operations.filter(operation => operation.state !== "merged").map(operation => operation.target_ref));

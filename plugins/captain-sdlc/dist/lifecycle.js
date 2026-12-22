@@ -824,13 +824,35 @@ export class LifecycleStore {
     async linkBlocker(blockedIntentId, blockerIntentId) { const blocked = await this.run(blockedIntentId), blocker = await this.run(blockerIntentId); if (blocked.status !== "paused" || blocker.status === "green" || !samePath(blocked.projectRoot, blocker.projectRoot))
         throw new Error("blocker link requires a paused parent and an active same-project blocker"); const candidate = { schemaVersion: 1, blockedIntentId: blocked.intentId, blockerIntentId: blocker.intentId, blockedRunId: blocked.runId, blockerRunId: blocker.runId, projectRoot: blocked.projectRoot, createdAt: new Date().toISOString() }, link = await putAuthorizedOnceExact(this.dataRoot, "blocker-links", `${blocked.intentId}-${blocker.intentId}`, candidate); const handoff = (await this.handoffs()).find(candidate => candidate.intentId === blocked.intentId && candidate.planPath); if (handoff?.planPath)
         await this.projectPlanState(blocked, handoff.planPath, { status: "blocked", phase: handoff.phaseLabel ?? blocked.phase, handoff: `${handoff.intentId}-${handoff.revision}`, blocker: blockerIntentId, next: handoff.nextSteps }); return link; }
-    async doctor() { const handoffs = await this.handoffs(); let names = []; try {
-        names = await readdir(path.join(this.dataRoot, "run-revisions"));
+    async doctor(commonGitDir) {
+        const handoffs = await this.handoffs();
+        let names = [];
+        try {
+            names = await readdir(path.join(this.dataRoot, "run-revisions"));
+        }
+        catch (error) {
+            if (error.code !== "ENOENT")
+                throw error;
+        }
+        const ids = [...new Set(names.map(name => /^(.*)-0\.json$/.exec(name)?.[1]).filter((value) => Boolean(value)))];
+        const runs = (await Promise.all(ids.map(async (id) => {
+            if (commonGitDir) {
+                const initial = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", `${safeId(id)}-0`);
+                if (typeof initial.commonGitDir === "string" && initial.commonGitDir && !samePath(initial.commonGitDir, commonGitDir))
+                    return;
+            }
+            return this.run(id);
+        }))).filter((run) => Boolean(run));
+        const scoped = new Set(runs.map(run => run.intentId));
+        return {
+            pausedHandoffs: commonGitDir ? handoffs.filter(handoff => scoped.has(handoff.intentId)) : handoffs,
+            activeRuns: runs.filter(run => run.status !== "green" || isPendingPlanReview(run)).map(run => ({
+                intentId: run.intentId, sessionId: run.sessionId, turnId: run.turnId, status: run.status, phase: run.phase,
+                worktreePath: run.worktreePath, branch: run.branch, projectRoot: run.projectRoot,
+                ...(run.taskId ? { taskId: run.taskId } : {})
+            }))
+        };
     }
-    catch (error) {
-        if (error.code !== "ENOENT")
-            throw error;
-    } const ids = [...new Set(names.map(name => /^(.*)-0\.json$/.exec(name)?.[1]).filter((value) => Boolean(value)))], runs = await Promise.all(ids.map(id => this.run(id))); return { pausedHandoffs: handoffs, activeRuns: runs.filter(run => run.status !== "green" || isPendingPlanReview(run)).map(run => ({ intentId: run.intentId, sessionId: run.sessionId, turnId: run.turnId, status: run.status, phase: run.phase, worktreePath: run.worktreePath, branch: run.branch, projectRoot: run.projectRoot, ...(run.taskId ? { taskId: run.taskId } : {}) })) }; }
     async migratePlanState(intentId, planPaths) {
         const run = await this.run(intentId);
         this.phase(run, "implement");

@@ -591,7 +591,29 @@ export class LifecycleStore {
   }
   async handoffs(): Promise<PauseHandoff[]> { let names: string[] = []; try { names = await readdir(path.join(this.dataRoot, "pause-handoffs")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } return (await Promise.all(names.filter(name => name.endsWith(".json")).map(name => this.load<PauseHandoff>("pause-handoffs", name.slice(0, -5))))).sort((left, right) => right.revision - left.revision); }
   async linkBlocker(blockedIntentId: string, blockerIntentId: string): Promise<BlockerLink> { const blocked = await this.run(blockedIntentId), blocker = await this.run(blockerIntentId); if (blocked.status !== "paused" || blocker.status === "green" || !samePath(blocked.projectRoot, blocker.projectRoot)) throw new Error("blocker link requires a paused parent and an active same-project blocker"); const candidate: BlockerLink = { schemaVersion: 1, blockedIntentId: blocked.intentId, blockerIntentId: blocker.intentId, blockedRunId: blocked.runId, blockerRunId: blocker.runId, projectRoot: blocked.projectRoot, createdAt: new Date().toISOString() }, link = await putAuthorizedOnceExact(this.dataRoot, "blocker-links", `${blocked.intentId}-${blocker.intentId}`, candidate); const handoff = (await this.handoffs()).find(candidate => candidate.intentId === blocked.intentId && candidate.planPath); if (handoff?.planPath) await this.projectPlanState(blocked, handoff.planPath, { status: "blocked", phase: handoff.phaseLabel ?? blocked.phase, handoff: `${handoff.intentId}-${handoff.revision}`, blocker: blockerIntentId, next: handoff.nextSteps }); return link; }
-  async doctor(): Promise<{ pausedHandoffs: PauseHandoff[]; activeRuns: Array<Pick<Run, "intentId" | "sessionId" | "turnId" | "status" | "phase" | "worktreePath" | "branch" | "projectRoot" | "taskId">> }> { const handoffs = await this.handoffs(); let names: string[] = []; try { names = await readdir(path.join(this.dataRoot, "run-revisions")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } const ids = [...new Set(names.map(name => /^(.*)-0\.json$/.exec(name)?.[1]).filter((value): value is string => Boolean(value)))], runs = await Promise.all(ids.map(id => this.run(id))); return { pausedHandoffs: handoffs, activeRuns: runs.filter(run => run.status !== "green" || isPendingPlanReview(run)).map(run => ({ intentId: run.intentId, sessionId: run.sessionId, turnId: run.turnId, status: run.status, phase: run.phase, worktreePath: run.worktreePath, branch: run.branch, projectRoot: run.projectRoot, ...(run.taskId ? { taskId: run.taskId } : {}) })) }; }
+  async doctor(commonGitDir?: string): Promise<{ pausedHandoffs: PauseHandoff[]; activeRuns: Array<Pick<Run, "intentId" | "sessionId" | "turnId" | "status" | "phase" | "worktreePath" | "branch" | "projectRoot" | "taskId">> }> {
+    const handoffs = await this.handoffs();
+    let names: string[] = [];
+    try { names = await readdir(path.join(this.dataRoot, "run-revisions")); }
+    catch (error: any) { if (error.code !== "ENOENT") throw error; }
+    const ids = [...new Set(names.map(name => /^(.*)-0\.json$/.exec(name)?.[1]).filter((value): value is string => Boolean(value)))];
+    const runs = (await Promise.all(ids.map(async id => {
+      if (commonGitDir) {
+        const initial = await readAuthorizedReadOnly<Run>(this.dataRoot, "run-revisions", `${safeId(id)}-0`);
+        if (typeof initial.commonGitDir === "string" && initial.commonGitDir && !samePath(initial.commonGitDir, commonGitDir)) return;
+      }
+      return this.run(id);
+    }))).filter((run): run is Run => Boolean(run));
+    const scoped = new Set(runs.map(run => run.intentId));
+    return {
+      pausedHandoffs: commonGitDir ? handoffs.filter(handoff => scoped.has(handoff.intentId)) : handoffs,
+      activeRuns: runs.filter(run => run.status !== "green" || isPendingPlanReview(run)).map(run => ({
+        intentId: run.intentId, sessionId: run.sessionId, turnId: run.turnId, status: run.status, phase: run.phase,
+        worktreePath: run.worktreePath, branch: run.branch, projectRoot: run.projectRoot,
+        ...(run.taskId ? { taskId: run.taskId } : {})
+      }))
+    };
+  }
   async migratePlanState(intentId: string, planPaths: string[]): Promise<string[]> { const run = await this.run(intentId); this.phase(run, "implement"); await this.assertSessionLease(run); if (!planPaths.length) throw new Error("select at least one Markdown plan to migrate"); const migrated: string[] = []; for (const relative of planPaths) { const normalized = this.safePlanPath(run, relative); if (this.isFrozenPlan(run, normalized)) throw new Error(`frozen approved plan cannot receive progress edits: ${relative}; use the signed handoff or a separate closure record`); const file = path.resolve(run.worktreePath, normalized); const original = await readFile(file, "utf8"); if (/<!-- captain:work-state\r?\n[\s\S]*?-->/.test(original)) continue; const heading = /^# .+\r?\n/.exec(original); if (!heading) throw new Error(`plan requires a level-one title before migration: ${relative}`); const line = heading[0].includes("\r\n") ? "\r\n" : "\n", block = `${line}<!-- captain:work-state${line}status: in-progress${line}phase: unspecified${line}updated: ${new Date().toISOString()}${line}handoff: none${line}blocker: none${line}next: []${line}-->${line}`;
       await writeFile(file, `${heading[0]}${block}${original.slice(heading[0].length)}`, "utf8"); migrated.push(normalized); }
     return migrated;

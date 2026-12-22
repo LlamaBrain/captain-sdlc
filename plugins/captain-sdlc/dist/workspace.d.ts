@@ -13,6 +13,10 @@ export type PreparedCommitCore = {
 };
 /** Keep nested Git readers offline and avoid optional index refreshes. */
 export declare function withReadOnlyGit<T>(read: () => Promise<T>): Promise<T>;
+export declare function prepareGitTransaction(cwd: string): Promise<{
+    run: (args: string[]) => Promise<string>;
+    start: (args: string[]) => import("child_process").ChildProcessWithoutNullStreams;
+}>;
 export declare const gateRunner: GateRunner;
 export declare function git(args: string[], cwd: string): Promise<string>;
 /** Preserve exact path bytes for NUL-delimited Git output. */

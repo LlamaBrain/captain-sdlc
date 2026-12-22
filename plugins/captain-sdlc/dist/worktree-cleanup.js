@@ -77,6 +77,29 @@ async function validateArchive(dataRoot, plan) {
             throw new Error("retained worktree proof archive changed");
     }
 }
+/** Authenticate an unfinished cleanup without acquiring its leases or writing a receipt. */
+export async function readWorktreeCleanupRecovery(dataRoot, registration, head, target) {
+    const id = cleanupId(registration, head);
+    const attempt = await readOptional(dataRoot, "worktree-cleanup-attempts", id);
+    if (!attempt)
+        return;
+    if (digest(attempt) !== digest({ schema_version: 1, cleanup_id: id, registration, head })) {
+        throw new Error("Worktree cleanup attempt differs from the exact retirement binding.");
+    }
+    const sourceMissing = !await exists(registration.worktree_path);
+    if (sourceMissing) {
+        const plan = await readOptional(dataRoot, "worktree-cleanup-plans", id);
+        if (!plan || plan.schema_version !== 1 || plan.cleanup_id !== id || plan.head !== head ||
+            digest(plan.registration) !== digest(registration) || !same(plan.target_worktree, target.topLevel) ||
+            plan.target_branch !== target.branch || !same(plan.target_common_git_dir, target.commonGitDir) ||
+            (await registeredTrees(target.topLevel)).some(tree => same(tree.path, registration.worktree_path))) {
+            throw new Error("Missing worktree has no authenticated retirement plan for this destination.");
+        }
+        await git(["merge-base", "--is-ancestor", plan.target_head, target.head], target.topLevel);
+        await validateArchive(dataRoot, plan);
+    }
+    return { id, sourceMissing };
+}
 export async function retainedWorktreeHead(dataRoot, registration) {
     let names;
     try {
@@ -96,7 +119,7 @@ export async function retainedWorktreeHead(dataRoot, registration) {
     }
     return undefined;
 }
-async function archiveEvidence(dataRoot, id, root, requested) {
+async function collectEvidence(root, requested) {
     const files = new Map();
     let bytes = 0, directories = 0;
     async function collect(relative) {
@@ -136,8 +159,14 @@ async function archiveEvidence(dataRoot, id, root, requested) {
     for (const relative of [".captain-sdlc/tasks", ".captain-sdlc/handoffs", ".captain-sdlc/closeouts", ".captain-sdlc/notebook"])
         if (await exists(path.join(root, relative)))
             await collect(relative);
-    const manifest = [];
-    for (const [relative, content] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
+    return [...files].sort(([a], [b]) => a.localeCompare(b));
+}
+function evidenceManifest(files) {
+    return files.map(([relative, content]) => ({ relative, sha256: digest(content), bytes: content.length }));
+}
+async function archiveEvidence(dataRoot, id, root, requested) {
+    const files = await collectEvidence(root, requested);
+    for (const [relative, content] of files) {
         const full = path.join(evidenceDirectory(dataRoot, id), relative);
         await safeAncestors(full);
         await mkdir(path.dirname(full), { recursive: true });
@@ -147,9 +176,8 @@ async function archiveEvidence(dataRoot, id, root, requested) {
         }
         else
             await writeFile(full, content, { flag: "wx", mode: 0o600 });
-        manifest.push({ relative, sha256: digest(content), bytes: content.length });
     }
-    return manifest;
+    return evidenceManifest(files);
 }
 async function registeredTrees(root) {
     return (await git(["worktree", "list", "--porcelain"], root)).split(/\r?\n\r?\n/).map(block => ({
@@ -232,9 +260,9 @@ async function assertIgnoredDataSafe(registration, evidence, outputRoots) {
     for (const raw of ignored)
         await check(raw.replaceAll("\\", "/").replace(/\/$/, ""));
 }
-async function completedOwners(dataRoot, root, intentId) {
+async function completedOwners(dataRoot, root, intentId, commonGitDir) {
     const lifecycle = new LifecycleStore(dataRoot, gateRunner);
-    if ((await lifecycle.doctor()).activeRuns.some(owner => same(owner.worktreePath, root)))
+    if ((await lifecycle.doctor(commonGitDir)).activeRuns.some(owner => same(owner.worktreePath, root)))
         throw new Error("worktree has an unfinished Captain task");
     let names;
     try {
@@ -271,8 +299,12 @@ async function completedOwners(dataRoot, root, intentId) {
         throw new Error("worktree creation attempt is still active");
     return result;
 }
-/** Only exact, newly registered checkouts are eligible. Retention is explicit; integration remains successful. */
-export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, assertAuthority = async () => { }) {
+function assertAncestry(candidate, target) {
+    return git(["merge-base", "--is-ancestor", candidate.head, target.head], target.topLevel);
+}
+export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, assertAuthority = async () => { }, checkIntegration = async (candidate, target) => {
+    await assertAncestry(candidate, target);
+}) {
     const result = { removed_worktrees: [], retained_worktrees: [] };
     const target = await assertWorktreeBinding(targetWorktree);
     for (const candidate of candidates) {
@@ -293,8 +325,8 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 throw new Error("cleanup primary repository binding diverged");
             await safeAncestors(root);
             await safeAncestors(dataRoot);
-            await git(["merge-base", "--is-ancestor", head, target.head], targetWorktree);
-            const owners = await completedOwners(dataRoot, root, registration.intent_id);
+            await checkIntegration(candidate, target);
+            const owners = await completedOwners(dataRoot, root, registration.intent_id, registration.common_git_dir);
             const originalAttempt = await readOptional(dataRoot, "worktree-cleanup-attempts", id);
             const attempt = { schema_version: 1, cleanup_id: id, registration, head };
             const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...owners.map(owner => digest(`worktree-mutation\0${owner.runId}`))].sort();
@@ -364,7 +396,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
             }
             const validate = async () => {
                 await assertFences();
-                await completedOwners(dataRoot, root, registration.intent_id);
+                await completedOwners(dataRoot, root, registration.intent_id, registration.common_git_dir);
                 await assertWorktreeBinding(root, registration.branch, registration.common_git_dir, head, true, registration.git_dir);
                 for (const marker of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer", "index.lock"]) {
                     if (await exists(path.join(registration.git_dir, marker)))
@@ -376,7 +408,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 if (entries.some(tree => !same(tree.path, root) && within(root, tree.path)))
                     throw new Error("worktree contains another registered worktree");
                 const actualTarget = await assertWorktreeBinding(targetWorktree, target.branch, target.commonGitDir, target.head, false, target.gitDir);
-                await git(["merge-base", "--is-ancestor", head, actualTarget.head], targetWorktree);
+                await checkIntegration(candidate, actualTarget);
             };
             await validate();
             await walkSafety(root);
@@ -387,9 +419,6 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
             if (removal) {
                 if (digest(removal.registration) !== digest(registration) || removal.head !== head || !same(removal.target_worktree, targetWorktree))
                     throw new Error("cleanup retry cannot adopt a replacement worktree");
-                for (const evidence of removal.evidence)
-                    if (digest(await readFile(path.join(root, evidence.relative))) !== evidence.sha256)
-                        throw new Error("source proof changed after the cleanup journal");
                 await validateArchive(dataRoot, removal);
             }
             else {
@@ -400,6 +429,11 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                     target_worktree: path.resolve(targetWorktree), target_branch: target.branch, target_common_git_dir: target.commonGitDir, target_head: target.head, evidence });
             }
             await validate();
+            await walkSafety(root);
+            await assertIgnoredDataSafe(registration, evidencePaths, outputRoots);
+            if (digest(evidenceManifest(await collectEvidence(root, evidencePaths))) !== digest(removal.evidence)) {
+                throw new Error("Source proof scope or contents changed after the cleanup journal.");
+            }
             await safeAncestors(root);
             // Normal Git removal protects tracked/untracked dirt and registered locks. Never force deletion.
             await assertFences();

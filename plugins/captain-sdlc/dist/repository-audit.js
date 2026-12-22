@@ -6,6 +6,7 @@ import { branchLeaseGeneration, branchLeaseResourceId, readAuthorityInventory, r
 import { verifiedFailedBeginCancellationMarker } from "./failed-begin-cancellation.js";
 import { formatIntentDisplay } from "./intent-display.js";
 import { LifecycleStore } from "./lifecycle.js";
+import { recordedRetirement } from "./merge-workflow.js";
 import { diagnoseMergeTarget } from "./target-diagnostics.js";
 import { gitRaw, readOnlyWorktreeStatus, withReadOnlyGit } from "./workspace.js";
 const hash = (input) => createHash("sha256").update(input).digest("hex");
@@ -514,6 +515,7 @@ async function auditBoundRepository(dataRoot, args, access) {
         target_checkout: operation.target_worktree, target_ref: localRef(operation.target_branch),
         state: operation.state, source_pin: operation.source_binding?.head,
         target_pin: operation.target_binding?.head, revision: operation.revision,
+        retirement: recordedRetirement(operation),
     }));
     const shared_blockers = resources.filter(resource => resource.dependents.length > 0);
     const targetRefs = new Set(merge_operations.filter(operation => operation.state !== "merged").map(operation => operation.target_ref));

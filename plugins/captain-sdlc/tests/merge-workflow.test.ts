@@ -2,23 +2,33 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { once } from "node:events";
 import path from "node:path";
 import { promisify } from "node:util";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, releaseAuthorizedLease } from "../src/authority.js";
 import { LifecycleStore } from "../src/lifecycle.js";
-import { assertWorktreeBinding, commitAtomic, commitEvidence, sourceState, loadPolicy } from "../src/workspace.js";
+import { assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, repositoryIdentity, sourceState, loadPolicy } from "../src/workspace.js";
 import { MergeWorkflowStore } from "../src/merge-workflow.js";
+import { captainBegin, captainIssueIntent } from "../src/server.js";
+import { cleanupRegisteredWorktrees } from "../src/worktree-cleanup.js";
+import { readWorktreeRegistration, storageRegistrationId } from "../src/worktree-storage.js";
 const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await exec("git", args, { cwd, windowsHide: true })).stdout.trim();
 const ok = { exitCode: 0, stdout: "pass", stderr: "" };
-async function fixture(strictness = "low") {
-  const container = await mkdtemp(path.join(tmpdir(), "captain-merge-")), target = path.join(container, "target"), source = path.join(target, ".captain-sdlc", "worktrees", "task"), data = path.join(container, "authority");
+async function fixture(strictness = "low", registered = false, hostedRepository?: { id: number; fullName: string }, pruneLocal = false,
+  retirement_reference?: { files: string[]; required: boolean }, fixtureTemp = tmpdir()) {
+  const container = await mkdtemp(path.join(fixtureTemp, "captain-merge-")), target = path.join(container, "target"), source = path.join(target, ".captain-sdlc", "worktrees", "task"), data = path.join(container, "authority");
   await mkdir(target); await git(target, "init", "-b", "main"); await git(target, "config", "core.autocrlf", "false"); await git(target, "config", "user.name", "Captain Test"); await git(target, "config", "user.email", "captain@example.invalid"); await mkdir(path.join(target, ".captain-sdlc"));
   await writeFile(path.join(target, ".captain-sdlc", "codex-policy.json"), JSON.stringify({ profile: "low", visualRequired: false, commands: { build: "trusted build", ticket: "trusted ticket", "feature-smoke": "trusted smoke", "affected-regression": "trusted affected", "super-smoke": "trusted ritual" }, commit: { conventional: true, require_version_suffix: false, require_task_trailer: false, version_file: "VERSION", version_surfaces: [], changelog_files: ["CHANGELOG.md"] }, sourceManifestExcludes: ["Temp"] }));
-  await writeFile(path.join(target, ".captain-sdlc", "merge-policy.json"), JSON.stringify({ schema_version: 1, strictness })); await writeFile(path.join(target, ".gitignore"), "Temp/\nvendor/\nvendor.meta\n.captain-sdlc/worktrees/\n"); await writeFile(path.join(target, "shared.txt"), "base\n"); await writeFile(path.join(target, "VERSION"), "1.0.0\n"); await writeFile(path.join(target, "CHANGELOG.md"), "base\n"); await git(target, "add", "."); await git(target, "commit", "-m", "baseline"); await git(target, "worktree", "add", "-b", "task", source);
+  const hosted_squash = hostedRepository ? { ...hostedRepository, allow_captain_merge: true, automation_mode: "solo",
+    prune_local_ref: pruneLocal, required_checks: [{ name: "fixture-ci", appId: 4432 }] } : undefined;
+  await writeFile(path.join(target, ".captain-sdlc", "merge-policy.json"), JSON.stringify({ schema_version: 1, strictness, hosted_squash, retirement_reference })); await writeFile(path.join(target, ".gitignore"), "Temp/\nvendor/\nvendor.meta\n.captain-sdlc/worktrees/\n"); await writeFile(path.join(target, "shared.txt"), "base\n"); await writeFile(path.join(target, "VERSION"), "1.0.0\n"); await writeFile(path.join(target, "CHANGELOG.md"), "base\n"); await git(target, "add", "."); await git(target, "commit", "-m", "baseline"); await git(target, "worktree", "add", "-b", "task", source);
+  if (registered) {
+    await git(target, "worktree", "remove", source);
+    await ensureWorktree(target, await git(target, "rev-parse", "HEAD"), "task", "task", undefined, data);
+  }
   return { container, target, source, data, args: { source_worktree: source, target_worktree: target, target_branch: "main", session_id: "session-a" } };
 }
 async function commit(cwd: string, filename: string, text: string) { await writeFile(path.join(cwd, filename), text); await git(cwd, "add", filename); await git(cwd, "commit", "-m", "fix(test): change fixture"); }
@@ -423,6 +433,222 @@ test("interrupted Back recovers the exact already integrated target without gate
   await putAuthorizedOnceExact(f.data, "merge-revisions", `${ready.merge_id}-${recovering.revision}`, recovering); await git(f.target, "merge", "--ff-only", ready.ready_inputs!.source.head);
   assert.equal((await store.back({ merge_id: ready.merge_id, session_id: f.args.session_id })).state, "merged"); assert.equal(count, 1);
 });
+test("required reference archive failure preserves the source and resumes the verified merge", async t => {
+  const fixtureTemp = await realpath(tmpdir());
+  const f = await fixture("low", true, undefined, false, { files: ["Temp/reference.json"], required: true }, fixtureTemp);
+  const originalRoot = process.env.CAPTAIN_REFERENCE_ARCHIVE_ROOT;
+  t.after(async () => {
+    if (originalRoot === undefined) delete process.env.CAPTAIN_REFERENCE_ARCHIVE_ROOT;
+    else process.env.CAPTAIN_REFERENCE_ARCHIVE_ROOT = originalRoot;
+    assert.equal(path.dirname(f.container), fixtureTemp);
+    assert.ok(path.basename(f.container).startsWith("captain-merge-"));
+    await rm(f.container, { recursive: true });
+  });
+  delete process.env.CAPTAIN_REFERENCE_ARCHIVE_ROOT;
+  await commit(f.source, "task.txt", "retirement proof\n");
+  await mkdir(path.join(f.source, "Temp"));
+  await writeFile(path.join(f.source, "Temp/reference.json"), '{"verified":true}\n');
+  let gates = 0;
+  const store = new MergeWorkflowStore(f.data, async () => { gates++; return ok; });
+  const ready = await store.prep(f.args);
+  const args = { session_id: f.args.session_id, merge_id: ready.merge_id };
+  const blocked = await store.back(args);
+  assert.equal(blocked.state, "merged");
+  assert.equal(blocked.retirement?.state, "blocked");
+  assert.match(blocked.retirement?.reason ?? "", /no configured archive root/);
+  await access(f.source);
+
+  const archiveRoot = path.join(f.container, "reference archive");
+  await mkdir(archiveRoot);
+  process.env.CAPTAIN_REFERENCE_ARCHIVE_ROOT = archiveRoot;
+  const restarted = new MergeWorkflowStore(f.data, async () => { gates++; return ok; });
+  await restarted.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+  const result = await restarted.status(args);
+  assert.equal(result.retirement?.state, "complete", result.retirement?.reason);
+  await assert.rejects(access(f.source), { code: "ENOENT" });
+  const resultArchive = result.reference_archive?.result;
+  assert.ok(resultArchive);
+  const bytes = await readFile(resultArchive.manifestPath);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), resultArchive.manifestSha256);
+  assert.equal(gates, 1);
+});
+for (const pruneLocal of [false, true]) {
+test(`hosted Back persists authority before a lost response and retires on fresh repository startup (prune local: ${pruneLocal})`, async t => {
+  const repository = { id: 4431, fullName: "fixture/captain" };
+  const f = await fixture("low", true, repository, pruneLocal);
+  t.after(async () => {
+    assert.equal(path.dirname(f.container), path.resolve(tmpdir()));
+    assert.ok(path.basename(f.container).startsWith("captain-merge-"));
+    await rm(f.container, { recursive: true });
+  });
+  await commit(f.source, "task.txt", "hosted change\n");
+  const approvedHead = await git(f.source, "rev-parse", "HEAD");
+  let landed: string | undefined;
+  let calls = 0;
+  let mergeId: string;
+  const host = {
+    readPullRequest: async () => ({
+      number: 7, state: landed ? "closed" as const : "open" as const, merged: Boolean(landed), landed, draft: false,
+      source: { repository, ref: "refs/heads/task", head: approvedHead },
+      target: { repository, ref: "refs/heads/main" }
+    }),
+    readBranchHead: async () => git(f.target, "rev-parse", "HEAD"),
+    readTopicHead: async () => approvedHead,
+    listOpenPullRequests: async () => [],
+    assertRequiredChecks: async (_repository: unknown, head: string) => {
+      assert.equal(head, approvedHead);
+      return [{ name: "fixture-ci", appId: 4432, id: 4433, head }];
+    },
+    mergeSquash: async (request: { commitTitle: string; commitMessage: string }) => {
+      calls++;
+      const journal = path.join(f.data, "merge-revisions");
+      const records = (await readdir(journal)).filter(name => name.startsWith(mergeId + "-"));
+      const latest = records.sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1)!;
+      const { payload } = JSON.parse(await readFile(path.join(journal, latest), "utf8"));
+      assert.equal(payload.state, "integrating");
+      assert.equal(payload.retirement_authorization.source_head, approvedHead);
+      assert.equal(payload.retirement_authorization.hosted.number, 7);
+      await git(f.target, "merge", "--squash", approvedHead);
+      await git(f.target, "commit", "-m", request.commitTitle, "-m", request.commitMessage);
+      landed = await git(f.target, "rev-parse", "HEAD");
+      throw new Error("Host accepted the squash before the response was lost");
+    }
+  };
+  const runner = async () => ok;
+  await new LifecycleStore(f.data, runner).recordUserAuthorization({ projectRoot: f.source,
+    sessionId: f.args.session_id, turnId: "hosted-approval", prompt: "merge to main", source: "client-adapter" });
+  const original = new MergeWorkflowStore(f.data, runner, host);
+  const ready = await original.prep(f.args);
+  mergeId = ready.merge_id;
+  const args = { session_id: f.args.session_id, merge_id: mergeId };
+  const back = await original.back({ ...args, hosted: { pull_request: 7, title: "fix: integrate task", message: "Scoped hosted proof" } });
+  assert.ok(landed);
+  assert.equal(back.state, "integrating");
+  assert.ok(!JSON.stringify(back).includes("Captain-Retirement:"));
+  await access(f.source);
+  await commit(f.target, "later.txt", "unrelated destination advancement\n");
+  const latest = await git(f.target, "rev-parse", "HEAD");
+  const fresh = new MergeWorkflowStore(f.data, runner, host);
+  await fresh.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+  assert.equal(calls, 1);
+  await assert.rejects(access(f.source), { code: "ENOENT" });
+  const result = await fresh.status(args);
+  assert.equal(result.state, "merged");
+  assert.equal(result.integrated_head, landed);
+  assert.equal(result.retirement?.state, "complete");
+  if (pruneLocal) {
+    assert.equal(result.ref_retirement?.local?.state, "retired");
+    await assert.rejects(git(f.target, "show-ref", "--verify", "refs/heads/task"));
+  } else {
+    assert.equal(await git(f.target, "rev-parse", "refs/heads/task"), approvedHead);
+  }
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), latest);
+  assert.deepEqual(await fresh.resumeRepositoryRetirements(ready.source_binding.commonGitDir), []);
+});
+}
+for (const scenario of ["landed", "not landed", "dirty source", "concurrent", "legacy", "after removal"] as const) {
+test(`unrelated Begin checks retirement after Merge Back was interrupted: ${scenario}`, async t => {
+  const f = await fixture("low", true);
+  t.after(async () => {
+    assert.equal(path.dirname(f.container), path.resolve(tmpdir()));
+    assert.ok(path.basename(f.container).startsWith("captain-merge-"));
+    await rm(f.container, { recursive: true });
+  });
+  const gates: string[] = [];
+  const merges = new MergeWorkflowStore(f.data, async command => {
+    gates.push(command);
+    return ok;
+  });
+  await commit(f.source, "task.txt", "task\n");
+  const ready = await merges.prep(f.args);
+  const file = path.join(f.data, "merge-revisions", `${ready.merge_id}-${ready.revision}.json`);
+  const { payload: previous } = JSON.parse(await readFile(file, "utf8"));
+  const integrating = {
+    ...previous,
+    revision: previous.revision + 1,
+    previous_sha256: createHash("sha256").update(JSON.stringify(previous)).digest("hex"),
+    state: "integrating",
+    retirement_authorization: scenario === "legacy" ? undefined : {
+      schema_version: 1,
+      kind: "merge-back",
+      approved_revision: ready.revision,
+      source_head: ready.ready_inputs!.source.head,
+      target_head: ready.target_binding.head
+    }
+  };
+  await putAuthorizedOnceExact(f.data, "merge-revisions", `${ready.merge_id}-${integrating.revision}`, integrating);
+  if (scenario !== "not landed") await git(f.target, "merge", "--ff-only", ready.ready_inputs!.source.head);
+  if (scenario === "dirty source") await writeFile(path.join(f.source, "authored.txt"), "keep this work\n");
+  const sourceHead = ready.ready_inputs!.source.head;
+  if (scenario === "after removal") {
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const merged = { ...integrating, state: "merged", integrated_head: sourceHead,
+      revision: integrating.revision + 1, previous_sha256: hash(JSON.stringify(integrating)) };
+    await putAuthorizedOnceExact(f.data, "merge-revisions", `${ready.merge_id}-${merged.revision}`, merged);
+    const binding = ready.source_binding;
+    const registration = (await readWorktreeRegistration(f.data, binding.commonGitDir, f.source))!;
+    const cleanup = await cleanupRegisteredWorktrees(f.data, f.target, [{ registration, head: sourceHead }]);
+    assert.deepEqual(cleanup.removed_worktrees, [f.source]);
+    const cleanupId = hash(`${storageRegistrationId(binding.commonGitDir, f.source)}\0${sourceHead}`);
+    await unlink(path.join(f.data, "worktree-cleanup-completions", `${cleanupId}.json`));
+    const stopped = { ownerPid: await stoppedOwnerPid(t), ownerHost: hostname() };
+    await acquireAuthorizedLease(f.data, hash(`merge-operation\0${ready.merge_id}`), {
+      ...stopped, intentId: ready.merge_id, leaseToken: "stopped-merge", sessionId: f.args.session_id, operation: "integration"
+    });
+    await acquireAuthorizedLease(f.data, hash(`${path.resolve(binding.commonGitDir)}\0refs/heads/${binding.branch}`.toLowerCase()), {
+      ...stopped, intentId: cleanupId, leaseToken: "stopped-cleanup", operation: "worktree-cleanup"
+    });
+    await commit(f.target, "following.txt", "unrelated destination advance\n");
+  }
+  const targetAfterFixture = await git(f.target, "rev-parse", "HEAD");
+  const startUnrelated = async (session_id: string) => {
+    const lifecycle = new LifecycleStore(f.data, async () => ok);
+    const intent = await captainIssueIntent(lifecycle, {
+      session_id,
+      turn_id: "unrelated-start",
+      project_root: f.target,
+      prompt: "Implement an unrelated task"
+    });
+    const unrelated = await captainBegin(lifecycle, {
+      intent_id: intent.intent_id,
+      objective: "Implement an unrelated task",
+      project_root: f.target
+    }, {
+      repositoryIdentity,
+      loadPolicy,
+      storageDataRoot: f.data,
+      ensureWorktree,
+      afterStage: async stage => {
+        if (scenario === "landed" && stage === "lease-acquired") {
+          await assert.rejects(access(f.source), { code: "ENOENT" });
+        }
+      },
+    });
+    assert.equal(unrelated.status, "running");
+  };
+  await Promise.all(scenario === "concurrent"
+    ? [startUnrelated("different-session"), startUnrelated("third-session")]
+    : [startUnrelated("different-session")]);
+  const receipt = await merges.status({ merge_id: ready.merge_id, session_id: f.args.session_id });
+  assert.deepEqual(gates, ["trusted build"]);
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), targetAfterFixture);
+  if (scenario === "not landed" || scenario === "legacy") {
+    assert.equal(receipt.state, "integrating");
+    await access(f.source);
+  } else {
+    assert.equal(receipt.state, "merged");
+    assert.equal(receipt.receipt_valid, true);
+    if (scenario === "dirty source") {
+      assert.equal(receipt.retirement?.state, "blocked");
+      assert.equal(await readFile(path.join(f.source, "authored.txt"), "utf8"), "keep this work\n");
+    } else {
+      assert.deepEqual(receipt.cleanup?.removed_worktrees, [f.source]);
+      assert.equal(receipt.retirement?.state, "complete");
+      assert.deepEqual(await merges.resumeRepositoryRetirements(ready.target_binding.commonGitDir), []);
+    }
+  }
+});
+}
 test("a failed subsequent prep supersedes an earlier successful receipt", async () => {
   const f = await fixture(); let failed = false; const store = new MergeWorkflowStore(f.data, async () => failed ? { ...ok, exitCode: 1 } : ok); await commit(f.source, "task.txt", "task\n"); const ready = await store.prep(f.args); await commit(f.source, "task.txt", "later\n"); failed = true;
   assert.equal((await store.prep({ ...f.args, merge_id: ready.merge_id })).state, "failed"); await assert.rejects(() => store.back({ merge_id: ready.merge_id, session_id: f.args.session_id }), /ready/);
