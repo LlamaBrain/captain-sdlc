@@ -10255,7 +10255,10 @@ ${result.stderr}`) }] });
       async assertPreparedCommitAuthority(intentId, prepared, operation) {
         const run = await this.run(intentId);
         this.phase(run, "implement");
-        if (!run.preparedCommit || JSON.stringify({ preCommitHead: run.preparedCommit.preCommitHead, candidate: run.preparedCommit.candidate, tree: run.preparedCommit.tree, ...run.preparedCommit.mergeHead ? { mergeHead: run.preparedCommit.mergeHead } : {} }) !== JSON.stringify(prepared) || operation.stage !== "prepared") throw new Error("signed prepared commit authority changed before Git mutation");
+        const signed = run.preparedCommit;
+        if (!signed || signed.preCommitHead !== prepared.preCommitHead || signed.candidate !== prepared.candidate || signed.tree !== prepared.tree || signed.mergeHead !== prepared.mergeHead || JSON.stringify(signed.scopedPaths) !== JSON.stringify(prepared.scopedPaths) || operation.stage !== "prepared") {
+          throw new Error("signed prepared commit authority changed before Git mutation");
+        }
         await this.assertCommitOperation(run, operation);
         await assertDocumentationScope(run, prepared.candidate);
       }
@@ -10276,6 +10279,9 @@ ${result.stderr}`) }] });
         await this.assertCommitOperation(run, operation);
         if (operation.requestSha256 !== commitRequestSha256(prepared)) throw new Error("prepared commit does not match its leased approved request");
         if (!/^[0-9a-f]{40,64}$/i.test(prepared.preCommitHead) || !/^[0-9a-f]{40,64}$/i.test(prepared.candidate) || !/^[0-9a-f]{40,64}$/i.test(prepared.tree) || !prepared.paths.length || prepared.subject.includes("\n")) throw new Error("prepared commit binding is invalid");
+        if (prepared.scopedPaths && (prepared.final || prepared.mergeHead || JSON.stringify(prepared.scopedPaths) !== JSON.stringify(prepared.paths.map((file) => file.replaceAll("\\", "/"))))) {
+          throw new Error("scoped intermediate commit does not match the signed selection");
+        }
         if (prepared.preCommitHead !== this.expectedHead(run)) throw new Error("prepared commit does not extend the governed HEAD");
         await assertDocumentationScope(run, prepared.candidate);
         if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), prepared.preCommitHead);
@@ -10492,7 +10498,9 @@ ${result.stderr}`) }] });
           if (!run.preparedCommit || operation.stage !== "prepared") throw new Error("commit operation cannot finalize before signed candidate authorization");
           await this.assertCommitOperation(run, operation);
         }
-        if (!commit2.clean || commit2.commitCount < 1 || !/^[0-9a-f]{40,64}$/i.test(commit2.head) || commit2.head === run.baseHead) throw new Error("commit gate requires at least one clean atomic phase commit after base");
+        const prepared = run.preparedCommit;
+        const scoped = !final && operation && prepared?.scopedPaths && prepared;
+        if (!commit2.clean && !scoped || commit2.commitCount < 1 || !/^[0-9a-f]{40,64}$/i.test(commit2.head) || commit2.head === run.baseHead) throw new Error("commit gate requires at least one clean atomic phase commit after base");
         const bookkeeping = commit2.bookkeepingOnly === true && Boolean(run.policy.commit && bookkeepingCaptured(run.policy.commit)) && bookkeepingSubjectAllowed(commit2.subject);
         if (commit2.bookkeepingOnly && !bookkeeping) throw new Error("bookkeeping commit requires captured trusted rules and a versionless Captain subject");
         const conventional = run.policy.commit?.mode === "branch_driven" ? commit2.phaseCommitsValid : /^(feat|fix|refactor|perf|test|docs|build|ci|chore)(\([^)]+\))?!?: .+/.test(commit2.subject);
@@ -10511,7 +10519,10 @@ ${result.stderr}`) }] });
         const committedState = await this.probe(run.worktreePath, run.policy);
         this.assertWorktreeBinding(run, committedState, commit2.head);
         if (committedState.head !== commit2.head || committedState.tree !== commit2.tree) throw new Error("commit evidence no longer matches the clean probed commit");
-        if (committedState.status) {
+        if (scoped) {
+          const { assertPreparedScope: assertPreparedScope2 } = await Promise.resolve().then(() => (init_workspace(), workspace_exports));
+          await assertPreparedScope2(run.worktreePath, scoped);
+        } else if (committedState.status) {
           if (run.preparedCommit?.candidate === commit2.head) {
             const { PreparedCommitCleanError: PreparedCommitCleanError2, pendingCommitChanges: pendingCommitChanges2 } = await Promise.resolve().then(() => (init_workspace(), workspace_exports));
             throw new PreparedCommitCleanError2(commit2.head, await pendingCommitChanges2(run.worktreePath));
@@ -11228,6 +11239,7 @@ __export(workspace_exports, {
   PreparedCommitCleanError: () => PreparedCommitCleanError,
   abortMerge: () => abortMerge,
   applyPreparedCommit: () => applyPreparedCommit,
+  assertPreparedScope: () => assertPreparedScope,
   assertSafeGitAttributesInWorktree: () => assertSafeGitAttributesInWorktree,
   assertWorktreeBinding: () => assertWorktreeBinding,
   bookkeepingBlobAllowed: () => bookkeepingBlobAllowed,
@@ -11257,7 +11269,7 @@ __export(workspace_exports, {
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile as execFile3 } from "node:child_process";
 import { createHash as createHash12 } from "node:crypto";
-import { cp, lstat as lstat6, mkdtemp, readFile as readFile6, readdir as readdir8, realpath as realpath5, writeFile as writeFile3 } from "node:fs/promises";
+import { copyFile, cp, lstat as lstat6, mkdtemp, readFile as readFile6, readdir as readdir8, realpath as realpath5, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path15 from "node:path";
 import { promisify as promisify3 } from "node:util";
@@ -11277,8 +11289,9 @@ async function gitControls() {
 function withReadOnlyGit(read) {
   return readOnlyGit.run(true, read);
 }
-async function gitInvocation(args, cwd) {
+async function gitInvocation(args, cwd, temporaryIndex) {
   const controls = await gitControls(), env = scrubbedEnvironment();
+  if (temporaryIndex) env.GIT_INDEX_FILE = temporaryIndex;
   if (readOnlyGit.getStore()) {
     env.GIT_NO_LAZY_FETCH = "1";
     env.GIT_OPTIONAL_LOCKS = "0";
@@ -11592,7 +11605,81 @@ async function pendingCommitChanges(worktree) {
   }
   return pending;
 }
-async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commitPolicy = defaultCommitPolicy, preparedMerges = [], expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, authorize, revoke, afterRefUpdate, validateAuthority, breakingDescription, requireCleanPreflight = false, captainRunId) {
+async function scopedIndexTree(worktree, base, paths) {
+  const index = await git(["rev-parse", "--path-format=absolute", "--git-path", "index"], worktree);
+  const temporary = await mkdtemp(path15.join(tmpdir(), "captain-intermediate-index-"));
+  const temporaryIndex = path15.join(temporary, "index");
+  try {
+    const info = await lstat6(index);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error("scoped commit requires a regular index");
+    await copyFile(index, temporaryIndex);
+    const exclude = paths.map((file) => ":(exclude,literal)" + file);
+    await gitInvocation(["reset", "--quiet", base, "--", ".", ...exclude], worktree, temporaryIndex);
+    return (await gitInvocation(["write-tree"], worktree, temporaryIndex)).stdout.trim();
+  } finally {
+    await rm2(temporary, { recursive: true, force: true });
+  }
+}
+async function assertPreparedScope(worktree, prepared) {
+  if (!prepared.scopedPaths?.length || prepared.mergeHead || await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree)) {
+    throw new Error("scoped intermediate commit requires a non-merge selection");
+  }
+  const paths = prepared.scopedPaths.map((file) => safeRepositoryPath(file, "scoped commit"));
+  const scope = literalPaths(paths);
+  await assertSafeGitAttributesInWorktree(worktree, paths);
+  const entries2 = await gitRaw(["--no-optional-locks", "ls-files", "-v", "-z", "--", ...scope], worktree);
+  if (entries2.split("\0").some((entry) => entry && !entry.startsWith("H "))) {
+    throw new Error("scoped intermediate commit has hidden or unresolved selected index entries");
+  }
+  const changed2 = await gitRaw([
+    "diff-tree",
+    "-r",
+    "--no-commit-id",
+    "--no-renames",
+    "--name-only",
+    "-z",
+    prepared.preCommitHead,
+    prepared.candidate
+  ], worktree);
+  if (!changed2 || changed2.split("\0").some((file) => file && !selectedPath(paths, file))) {
+    throw new Error("scoped intermediate commit has changes outside its signed selection");
+  }
+  const staged = await gitRaw([
+    "--no-optional-locks",
+    "diff",
+    "--cached",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--name-only",
+    "-z",
+    prepared.candidate,
+    "--",
+    ...scope
+  ], worktree);
+  const pending = await pendingCommitChanges(worktree);
+  if (staged || pending.unstaged.some((item) => selectedPath(paths, item.path)) || pending.untracked.some((file) => selectedPath(paths, file))) {
+    throw new Error("scoped intermediate commit selected index or worktree paths diverged");
+  }
+  const deleted = await gitRaw([
+    "diff-tree",
+    "-r",
+    "--no-commit-id",
+    "--no-renames",
+    "--diff-filter=D",
+    "--name-only",
+    "-z",
+    prepared.preCommitHead,
+    prepared.candidate
+  ], worktree);
+  for (const file of deleted.split("\0").filter(Boolean)) {
+    const entry = await lstat6(path15.join(worktree, file)).catch((error2) => {
+      if (error2.code !== "ENOENT") throw error2;
+      return void 0;
+    });
+    if (entry) throw new Error("scoped intermediate commit selected deletion reappeared");
+  }
+}
+async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commitPolicy = defaultCommitPolicy, preparedMerges = [], expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, authorize, revoke, afterRefUpdate, validateAuthority, breakingDescription, requireCleanPreflight = false, captainRunId, allowUnrelatedIntermediate = false) {
   if (!paths.length) throw new Error("commit paths must be explicit safe repository-relative paths");
   if (/\r|\n/.test(subject)) throw new Error("commit subject must be a single line");
   if (breakingDescription !== void 0 && (typeof breakingDescription !== "string" || !breakingDescription.trim() || breakingDescription !== breakingDescription.trim() || breakingDescription.length > 2e3 || /[\r\n\x00-\x1f\x7f]/.test(breakingDescription))) throw new Error("breaking description must be a nonempty single line of at most 2000 characters");
@@ -11604,15 +11691,21 @@ async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commi
   if (taskOutcome && !taskId || !taskOutcome && taskId && commitPolicy.require_task_trailer || taskTrailer && !hasTaskTrailer(taskTrailer, taskId) || commitPolicy.require_task_trailer && !taskTrailer) throw new Error("commit must include the governed run task trailer");
   const binding2 = await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, expectedHead, false, expectedGitDir);
   await assertSafeGitAttributesInWorktree(worktree, safePaths);
-  await git(["add", "--", ...safePaths], worktree);
-  const staged = splitLines(await git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only"], worktree));
-  if (!staged.length || staged.some((changed2) => !safePaths.some((selected) => changed2 === selected || changed2.startsWith(`${selected}/`)))) throw new Error("commit preflight found staged paths outside the explicit selection");
-  if (requireCleanPreflight) {
-    const pending = await pendingCommitChanges(worktree);
+  const head = binding2.head, mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree);
+  await git(["add", "--", ...literalPaths(safePaths)], worktree);
+  const pending = await pendingCommitChanges(worktree);
+  const canScope = allowUnrelatedIntermediate && !mergeHead && authorize && validateAuthority;
+  const stagedOutsideScope = pending.staged.some(({ path: path27 }) => !selectedPath(safePaths, path27));
+  if (!pending.staged.some(({ path: path27 }) => selectedPath(safePaths, path27)) || !canScope && stagedOutsideScope) {
+    throw new Error("commit preflight found staged paths outside the explicit selection");
+  }
+  const scoped = canScope && (stagedOutsideScope || pending.unstaged.length || pending.untracked.length);
+  if (requireCleanPreflight && !scoped) {
     if (pending.unstaged.length || pending.untracked.length) throw new Error(`Commit preflight found edits outside the staged selection. Preserve or scope them before committing. ${JSON.stringify({ unstaged: pending.unstaged, untracked: pending.untracked })}`);
   }
   await assertWorktreeBinding(worktree, binding2.branch, binding2.commonGitDir, binding2.head, false, binding2.gitDir);
-  const head = binding2.head, mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree), tree = await git(["write-tree"], worktree), candidateArgs = ["commit-tree", tree, "-p", head];
+  const tree = scoped && stagedOutsideScope ? await scopedIndexTree(worktree, head, safePaths) : await git(["write-tree"], worktree);
+  const candidateArgs = ["commit-tree", tree, "-p", head];
   if (mergeHead) {
     if (splitLines(mergeHead).length !== 1) throw new Error("commit preflight rejects octopus merge state");
     candidateArgs.push("-p", mergeHead);
@@ -11624,19 +11717,32 @@ async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commi
   const candidate = await git(candidateArgs, worktree);
   await assertSafeGitAttributesAtCommit(worktree, candidate);
   if (!await candidateCommitValid(worktree, candidate, head, commitPolicy, taskId, preparedMerges)) throw new Error("commit preflight rejected semantic version, changelog, trailer, or prepared merge evidence");
-  const prepared = { preCommitHead: head, candidate, tree, ...mergeHead ? { mergeHead } : {} };
+  const prepared = {
+    preCommitHead: head,
+    candidate,
+    tree,
+    ...mergeHead ? { mergeHead } : {},
+    ...scoped ? { scopedPaths: safePaths } : {}
+  };
+  if (scoped) await assertPreparedScope(worktree, prepared);
   if (authorize) await authorize(prepared);
   try {
-    if (await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree) !== head || await git(["write-tree"], worktree) !== tree || await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) !== mergeHead) throw new Error("commit preflight state changed before commit");
+    if (!scoped && await git(["write-tree"], worktree) !== tree || await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) !== mergeHead) {
+      throw new Error("commit preflight state changed before commit");
+    }
     await assertWorktreeBinding(worktree, binding2.branch, binding2.commonGitDir, head, false, binding2.gitDir);
     if (validateAuthority) await validateAuthority(prepared);
+    if (scoped) await assertPreparedScope(worktree, prepared);
     await git(["update-ref", "-m", subject, `refs/heads/${binding2.branch}`, candidate, head], worktree);
     if (afterRefUpdate) await afterRefUpdate();
     if (mergeHead) await git(["reset", "--mixed", candidate], worktree);
     const actual = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), actualValid = await candidateCommitValid(worktree, actual, head, commitPolicy, taskId, preparedMerges), actualTree = await git(["rev-parse", `${actual}^{tree}`], worktree);
     if (actual !== candidate || !actualValid || actualTree !== tree) throw new Error(`created commit diverged from validated preflight evidence (head=${actual === candidate}, semantic=${actualValid}, tree=${actualTree === tree})`);
-    const pending = await pendingCommitChanges(worktree);
-    if (hasPendingCommitChanges(pending)) throw new PreparedCommitCleanError(candidate, pending);
+    if (scoped) await assertPreparedScope(worktree, prepared);
+    else {
+      const pending2 = await pendingCommitChanges(worktree);
+      if (hasPendingCommitChanges(pending2)) throw new PreparedCommitCleanError(candidate, pending2);
+    }
     await assertWorktreeBinding(worktree, binding2.branch, binding2.commonGitDir, candidate, false, binding2.gitDir);
     return prepared;
   } catch (error2) {
@@ -11666,13 +11772,21 @@ async function applyPreparedCommit(worktree, prepared, expectedBranch, expectedC
   const binding2 = await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, prepared.preCommitHead, false, expectedGitDir);
   const candidateTree = await git(["rev-parse", `${prepared.candidate}^{tree}`], worktree), parents = (splitLines(await git(["rev-list", "--parents", "-n", "1", prepared.candidate], worktree))[0] ?? "").split(" ").slice(1), expectedParents = [prepared.preCommitHead, ...prepared.mergeHead ? [prepared.mergeHead] : []];
   if (candidateTree !== prepared.tree || JSON.stringify(parents) !== JSON.stringify(expectedParents)) throw new Error("signed prepared candidate object does not match its tree and parent binding");
-  const indexTree = await git(["write-tree"], worktree), mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree), unstaged = await git(["diff", "--no-ext-diff", "--no-textconv", "--name-only"], worktree), untracked = await git(["ls-files", "--others", "--exclude-standard"], worktree);
-  if (indexTree !== prepared.tree || mergeHead !== (prepared.mergeHead ?? null) || unstaged || untracked) throw new Error("worktree and index no longer match the signed prepared candidate");
+  if (!prepared.scopedPaths) {
+    const indexTree = await git(["write-tree"], worktree);
+    const mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree);
+    const unstaged = await git(["diff", "--no-ext-diff", "--no-textconv", "--name-only"], worktree);
+    const untracked = await git(["ls-files", "--others", "--exclude-standard"], worktree);
+    if (indexTree !== prepared.tree || mergeHead !== (prepared.mergeHead ?? null) || unstaged || untracked) {
+      throw new Error("worktree and index no longer match the signed prepared candidate");
+    }
+  }
   await assertWorktreeBinding(worktree, binding2.branch, binding2.commonGitDir, prepared.preCommitHead, false, binding2.gitDir);
   await validateAuthority(prepared);
+  if (prepared.scopedPaths) await assertPreparedScope(worktree, prepared);
   await git(["update-ref", "-m", "Captain signed prepared commit recovery", `refs/heads/${binding2.branch}`, prepared.candidate, prepared.preCommitHead], worktree);
   if (prepared.mergeHead) await git(["reset", "--mixed", prepared.candidate], worktree);
-  await reconcilePreparedCommit(worktree, prepared, expectedBranch, expectedCommonGitDir, expectedGitDir);
+  await reconcilePreparedCommit(worktree, prepared, expectedBranch, expectedCommonGitDir, expectedGitDir, Boolean(prepared.scopedPaths));
 }
 async function prepareMerge(worktree, commitOid, strategy = "ort", authorize, revoke, expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, afterMerge, operationToken, validateAuthority) {
   await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, expectedHead, false, expectedGitDir);
@@ -12149,7 +12263,7 @@ function rootFilePatternMatches(file, pattern) {
   const lower = file.toLowerCase(), expected = pattern.toLowerCase();
   return expected.startsWith("*.") ? lower.endsWith(expected.slice(1)) : lower === expected;
 }
-var exec2, maxGitBuffer, maxPolicyInput, defaultCommitPolicy, ignoredNativeGeneratedPaths, approvedGeneratedPaths, approvedGeneratedRootFilePatterns, isolatedGitControlRoot, readOnlyGit, gateRunner, pathKey4, sameDirectory, PreparedCommitCleanError, hasPendingCommitChanges, normalizeSourceStatus, digest6, splitLines;
+var exec2, maxGitBuffer, maxPolicyInput, defaultCommitPolicy, ignoredNativeGeneratedPaths, approvedGeneratedPaths, approvedGeneratedRootFilePatterns, isolatedGitControlRoot, readOnlyGit, gateRunner, pathKey4, sameDirectory, PreparedCommitCleanError, hasPendingCommitChanges, selectedPath, literalPaths, normalizeSourceStatus, digest6, splitLines;
 var init_workspace = __esm({
   "src/workspace.ts"() {
     "use strict";
@@ -12228,6 +12342,8 @@ var init_workspace = __esm({
       }
     };
     hasPendingCommitChanges = (pending) => Boolean(pending.staged.length || pending.unstaged.length || pending.untracked.length);
+    selectedPath = (paths, file) => paths.some((selected) => file === selected || file.startsWith(selected + "/"));
+    literalPaths = (paths) => paths.map((file) => ":(literal)" + file);
     normalizeSourceStatus = (status) => status.split(/\r?\n/).filter((line) => line && !(line.startsWith("?? ") && line.slice(3).trim().toLowerCase().endsWith(".meta"))).join("\n");
     digest6 = (text2) => createHash12("sha256").update(text2).digest("hex");
     splitLines = (value) => value.split(/\r?\n/).filter(Boolean);
@@ -31087,7 +31203,9 @@ async function captainCommit(store, { intent_id, paths, subject, task_outcome, f
         const inspect = () => dependencies.reconcilePreparedCommit(run.worktreePath, prepared, run.branch, run.commonGitDir, run.gitDir, true);
         const pending = await inspect();
         const commit3 = await evidence();
-        if (pending && hasPendingCommitChanges(pending)) return await store.recoverDirtyPreparedCommit(intent_id, operation2, mutation, commit3, inspect);
+        if (!prepared.scopedPaths && pending && hasPendingCommitChanges(pending)) {
+          return await store.recoverDirtyPreparedCommit(intent_id, operation2, mutation, commit3, inspect);
+        }
         return await store.recordCommit(intent_id, commit3, prepared.final);
       } else throw new Error("prepared commit recovery found a branch HEAD outside the signed transition");
       return await store.recordCommit(intent_id, await evidence(), prepared.final);
@@ -31099,9 +31217,9 @@ async function captainCommit(store, { intent_id, paths, subject, task_outcome, f
     const written = await dependencies.commitAtomic(run.worktreePath, paths, subject, task_outcome, run.taskId, run.policy.commit, run.preparedMerges, run.branch, run.commonGitDir, expectedHead, run.gitDir, (prepared) => store.recordPreparedCommit(intent_id, { ...prepared, paths, subject, taskOutcome: task_outcome, final, ...breaking_description !== void 0 ? { breakingDescription: breaking_description } : {} }, operation).then(() => void 0), (prepared) => store.discardPreparedCommit(intent_id, prepared.candidate).then(() => void 0), void 0, async (prepared) => {
       await store.assertWorktreeMutation(intent_id, mutation);
       await store.assertPreparedCommitAuthority(intent_id, prepared, await store.commitOperationFor(intent_id, request2));
-    }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : void 0);
+    }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : void 0, !final);
     const commit2 = await evidence();
-    if (written && !commit2.clean && written.candidate === commit2.head && written.tree === commit2.tree)
+    if (written && !written.scopedPaths && !commit2.clean && written.candidate === commit2.head && written.tree === commit2.tree)
       throw new PreparedCommitCleanError(written.candidate, await dependencies.reconcilePreparedCommit(run.worktreePath, written, run.branch, run.commonGitDir, run.gitDir, true));
     return await store.recordCommit(intent_id, commit2, final);
   } catch (error2) {
@@ -31223,7 +31341,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.14.0" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.14.2" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
