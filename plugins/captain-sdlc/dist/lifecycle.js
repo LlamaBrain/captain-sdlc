@@ -1042,8 +1042,12 @@ export class LifecycleStore {
     async assertPreparedCommitAuthority(intentId, prepared, operation) {
         const run = await this.run(intentId);
         this.phase(run, "implement");
-        if (!run.preparedCommit || JSON.stringify({ preCommitHead: run.preparedCommit.preCommitHead, candidate: run.preparedCommit.candidate, tree: run.preparedCommit.tree, ...(run.preparedCommit.mergeHead ? { mergeHead: run.preparedCommit.mergeHead } : {}) }) !== JSON.stringify(prepared) || operation.stage !== "prepared")
+        const signed = run.preparedCommit;
+        if (!signed || signed.preCommitHead !== prepared.preCommitHead || signed.candidate !== prepared.candidate ||
+            signed.tree !== prepared.tree || signed.mergeHead !== prepared.mergeHead ||
+            JSON.stringify(signed.scopedPaths) !== JSON.stringify(prepared.scopedPaths) || operation.stage !== "prepared") {
             throw new Error("signed prepared commit authority changed before Git mutation");
+        }
         await this.assertCommitOperation(run, operation);
         await assertDocumentationScope(run, prepared.candidate);
     }
@@ -1069,6 +1073,10 @@ export class LifecycleStore {
             throw new Error("prepared commit does not match its leased approved request");
         if (!/^[0-9a-f]{40,64}$/i.test(prepared.preCommitHead) || !/^[0-9a-f]{40,64}$/i.test(prepared.candidate) || !/^[0-9a-f]{40,64}$/i.test(prepared.tree) || !prepared.paths.length || prepared.subject.includes("\n"))
             throw new Error("prepared commit binding is invalid");
+        if (prepared.scopedPaths && (prepared.final || prepared.mergeHead ||
+            JSON.stringify(prepared.scopedPaths) !== JSON.stringify(prepared.paths.map(file => file.replaceAll("\\", "/"))))) {
+            throw new Error("scoped intermediate commit does not match the signed selection");
+        }
         if (prepared.preCommitHead !== this.expectedHead(run))
             throw new Error("prepared commit does not extend the governed HEAD");
         await assertDocumentationScope(run, prepared.candidate);
@@ -1298,7 +1306,9 @@ export class LifecycleStore {
                 throw new Error("commit operation cannot finalize before signed candidate authorization");
             await this.assertCommitOperation(run, operation);
         }
-        if (!commit.clean || commit.commitCount < 1 || !/^[0-9a-f]{40,64}$/i.test(commit.head) || commit.head === run.baseHead)
+        const prepared = run.preparedCommit;
+        const scoped = !final && operation && prepared?.scopedPaths && prepared;
+        if ((!commit.clean && !scoped) || commit.commitCount < 1 || !/^[0-9a-f]{40,64}$/i.test(commit.head) || commit.head === run.baseHead)
             throw new Error("commit gate requires at least one clean atomic phase commit after base");
         const bookkeeping = commit.bookkeepingOnly === true && Boolean(run.policy.commit && bookkeepingCaptured(run.policy.commit)) && bookkeepingSubjectAllowed(commit.subject);
         if (commit.bookkeepingOnly && !bookkeeping)
@@ -1330,7 +1340,11 @@ export class LifecycleStore {
         this.assertWorktreeBinding(run, committedState, commit.head);
         if (committedState.head !== commit.head || committedState.tree !== commit.tree)
             throw new Error("commit evidence no longer matches the clean probed commit");
-        if (committedState.status) {
+        if (scoped) {
+            const { assertPreparedScope } = await import("./workspace.js");
+            await assertPreparedScope(run.worktreePath, scoped);
+        }
+        else if (committedState.status) {
             if (run.preparedCommit?.candidate === commit.head) {
                 const { PreparedCommitCleanError, pendingCommitChanges } = await import("./workspace.js");
                 throw new PreparedCommitCleanError(commit.head, await pendingCommitChanges(run.worktreePath));

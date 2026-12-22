@@ -27,6 +27,13 @@ start its MCP transport when installation is authorized.
    its regular checks. Set `final` to true only for the final clean phase that
    should proceed to proof. Preserve unresolved or unrelated changes in place.
 
+A signed non-final, non-merge request can commit its selected paths while
+unrelated staged, unstaged or untracked work remains in the checkout. Captain
+keeps the implementation open and validates the same signed selection on an
+exact retry. If a selected path changes after preparation, restore or account
+for that drift before retrying. The terminal commit and proof still require a
+clean checkout.
+
 Captain signs the candidate OID, tree and parents before moving the branch ref.
 If this evidence is missing or the worktree has unfinished merge metadata
 after the ref move, preserve the preparation and inspect the signed operation.

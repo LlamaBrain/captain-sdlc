@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- Preserve unrelated staged, unstaged and untracked work while signing and recovering non-final prepared commits (v0.14.1).
+
 - Fence merge mutations and recover terminal merge lease generations from exact signed closure evidence without retiring live work based on age (v0.14.0).
 
 - Verify a deterministic absent PID in the synthetic Windows stopped-owner recovery fixture while preserving live and foreign-owner rejection checks (v0.11.3).
