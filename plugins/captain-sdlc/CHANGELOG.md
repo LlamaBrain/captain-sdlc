@@ -28,6 +28,7 @@
 
 ### Added
 
+- Prepare an authorized shared GitHub squash before the protected review workflow and resume signed retirement after verified integration (v0.15.2).
 - Persist approved source retirement before integration and resume verified cleanup during an unrelated Begin in the same repository (v0.15.0).
 - Verify hosted squash results against exact PR identity, checked source, and durable request evidence. Allow explicitly configured exact topic ref pruning after verified checkout removal (v0.15.0).
 - Preserve selected reference files in a configurable archive. Keep ordinary storage recovery and legacy ownership inspection within their existing authority boundaries (v0.15.0).

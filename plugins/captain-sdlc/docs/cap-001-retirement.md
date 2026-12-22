@@ -39,6 +39,8 @@ The committed destination `.captain-sdlc/merge-policy.json` selects hosted autom
 
 For configured hosted Back, pass the same signed merge and session IDs with `hosted.pull_request`, `hosted.title`, and `hosted.message`. The installed authentication must resolve that exact repository and its hosted checks. Captain reuses the exact signed source-to-destination approval. An ambiguous provider response leaves the obligation pending for read-only result verification.
 
+For an externally merged shared repository, commit `hosted_squash.automation_mode` as `shared` and opt into `hosted_squash.allow_external_retirement`. After exact Prep and approval, call Merge Back with `hosted.mode` set to `prepare-external` and the exact `hosted.pull_request`. Captain signs the obligation and returns `hosted_handoff.append_to_squash_body` to the authorized session. Add that single trailer to the squash commit body when using the existing GitHub review and merge workflow. A fresh Begin reports the open handoff until the authorized PR lands and verifies the landed commit before retiring the eligible checkout. Shared handoffs retain both topic refs.
+
 ## Evidence
 
 The existing compact signed operational proof remains available in the Captain authority store. An optional reference archive can use the operator's absolute `CAPTAIN_REFERENCE_ARCHIVE_ROOT`. Set it outside every registered checkout and control directory. A committed archive selection names individual relative files and whether verified publication is required. Future recovery verifies the exact manifest and hashes. A required archive failure keeps the source available with the retirement pending.

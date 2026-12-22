@@ -27,6 +27,15 @@ export type MergePrepArgs = {
     commit?: MergeCommitInput;
     finalization?: MergeFinalizationInput;
 };
+type HostedSelection = {
+    mode?: "submit";
+    pull_request: number;
+    title: string;
+    message: string;
+} | {
+    mode: "prepare-external";
+    pull_request: number;
+};
 export type MergeBackArgs = {
     merge_id: string;
     session_id: string;
@@ -34,11 +43,7 @@ export type MergeBackArgs = {
     target_worktree?: string;
     target_branch?: string;
     finalization?: MergeFinalizationInput;
-    hosted?: {
-        pull_request: number;
-        title: string;
-        message: string;
-    };
+    hosted?: HostedSelection;
 };
 export type MergeLeaseRecoveryArgs = MergeBackArgs & {
     source_worktree: string;
@@ -72,6 +77,7 @@ type RetirementAuthorization = {
         mergeAttempt: HostedMergeAttempt;
         approvalId: string;
         checks: VerifiedGitHubCheck[];
+        external_handoff?: true;
     };
 };
 export type RetirementRecovery = {
@@ -117,6 +123,7 @@ export type MergeRecord = {
     retirement_authorization?: RetirementAuthorization;
     hosted_repository?: HostedRepository;
     hosted_automation?: true;
+    hosted_external_handoff?: true;
     hosted_checks?: GitHubRequiredCheck[];
     hosted_pruning?: {
         local: boolean;
@@ -166,6 +173,10 @@ export type MergeStatus = MergeRecord & {
     captain_green: false;
     operation_lease?: MergeOperationLeaseStatus;
     retirement?: RetirementRecovery;
+    hosted_handoff?: {
+        pull_request: number;
+        append_to_squash_body: string;
+    };
 };
 export type MergeDiagnosticArgs = Pick<MergePrepArgs, "session_id" | "source_worktree" | "target_worktree" | "target_branch">;
 export type MergeDiagnostic = {
@@ -215,6 +226,8 @@ export declare class MergeWorkflowStore {
     private assertRetirementAuthorization;
     private hostedBack;
     private verifyHosted;
+    private assertOpenExternalHandoff;
+    private readHostedTargetCommit;
     private assertHostedTopicUnencumbered;
     private hostedApproval;
     status(args: MergeBackArgs): Promise<MergeStatus>;

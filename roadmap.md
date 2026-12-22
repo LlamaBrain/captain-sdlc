@@ -23,7 +23,7 @@ Two orthogonal axes (ADR-0002 — *SemVer is process, milestones are design*):
 
 ## CAP-001 worktree lifecycle
 
-CAP-001 is working. The primary Captain checkout uses `dev`. Six approved historical worktrees and two hosted topic refs were retired after checking integration, local work, ownership, dependencies, and available proof. G04 prepared commits landed through PR #14 at `c62d1fe05eabda455ab32cd49dbcf913cf29c301`. G05 Git LFS has an independent signed repair and qualification scope. Historical sources with active reservations, unresolved scope, or missing exact proof remain protected.
+CAP-001 is in integration and qualification. The primary Captain checkout uses `dev`. Six approved historical worktrees and two hosted topic refs were retired after checking integration, local work, ownership, dependencies, and available proof. G04 prepared commits landed through PR #14 at `c62d1fe05eabda455ab32cd49dbcf913cf29c301`. G05 Git LFS has an independent signed repair and qualification scope. Historical sources with active reservations, unresolved scope, or missing exact proof remain protected.
 
 The lifecycle scope covers separate integration and retirement outcomes, durable evidence, and recovery when a new task starts in the same repository. Completion requires scoped CI and an installed-runtime run that recovers after hosted acceptance and each cleanup step. See [CAP-001 worktree retirement](./plugins/captain-sdlc/docs/cap-001-retirement.md).
 

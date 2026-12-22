@@ -34,6 +34,13 @@ const safeId = (id) => { if (!/^[a-zA-Z0-9_-]+$/.test(id))
 const relativePath = (value) => { if (!value || value.includes("\0") || path.isAbsolute(value) || /(^|[\\/])\.\.([\\/]|$)/.test(value))
     throw new Error("dependency input must use a safe repository-relative path"); return value.replaceAll("\\", "/"); };
 const resourceId = (common, branch) => hash(`${path.resolve(common)}\0refs/heads/${branch}`.toLowerCase());
+const retryableRetirementRead = (error) => ["EBUSY", "EAGAIN", "ETIMEDOUT"].includes(error?.code ?? "");
+function exactOpenHostedPull(pull, { repository, number, sourceRef, targetRef, approvedHead }) {
+    return pull.number === number && pull.state === "open" && !pull.draft && !pull.merged &&
+        pull.source.repository?.id === repository.id && pull.source.repository.fullName === repository.fullName &&
+        pull.target.repository?.id === repository.id && pull.target.repository.fullName === repository.fullName &&
+        pull.source.ref === sourceRef && pull.source.head === approvedHead && pull.target.ref === targetRef;
+}
 export function recordedRetirement(record) {
     const merge_id = record.merge_id;
     if (record.state !== "merged" && !record.retirement_authorization)
@@ -41,6 +48,10 @@ export function recordedRetirement(record) {
     if (record.hosted_refusal)
         return { merge_id, state: "blocked", reason: record.hosted_refusal,
             next_action: "Resolve the host refusal and request fresh authorized Merge Prep in the same source checkout." };
+    if (record.state === "integrating" && record.retirement_authorization?.hosted?.external_handoff) {
+        return { merge_id, state: "pending",
+            next_action: "Awaiting external squash of the approved pull request through the existing GitHub review and merge workflow." };
+    }
     const refBlocker = Object.values(record.ref_retirement ?? {}).find(result => result.state === "blocked");
     if (refBlocker?.state === "blocked")
         return { merge_id, state: "blocked",
@@ -153,7 +164,8 @@ export class MergeWorkflowStore {
                         ...(reference ? { reference_policy: { files: reference.files, required: reference.required === true } } : {}),
                         ...(hosted_repository ? { hosted_repository, hosted_checks, ...(hostedPolicy.allow_captain_merge === true && hostedPolicy.automation_mode === "solo"
                                 ? { hosted_automation: true, hosted_pruning: { local: hostedPolicy.prune_local_ref === true, remote: hostedPolicy.prune_remote_ref === true } }
-                                : {}) } : {}) });
+                                : hostedPolicy.automation_mode === "shared" && hostedPolicy.allow_external_retirement === true
+                                    ? { hosted_external_handoff: true } : {}) } : {}) });
                 }
                 durableMergeId = record.merge_id;
                 if (record.state === "merged")
@@ -395,8 +407,7 @@ export class MergeWorkflowStore {
                         break;
                     }
                     catch (error) {
-                        const code = error.code;
-                        if (attempt >= 2 || !["EBUSY", "EAGAIN", "ETIMEDOUT"].includes(code ?? ""))
+                        if (attempt >= 2 || !retryableRetirementRead(error))
                             throw error;
                         await delay(50 * 2 ** attempt);
                     }
@@ -501,6 +512,10 @@ export class MergeWorkflowStore {
             !/^[a-f0-9]{64}$/.test(hosted.mergeAttempt.nonce))) {
             throw new Error("Signed hosted authorization does not match the approved PR scope.");
         }
+        if (hosted?.external_handoff !== undefined && (hosted.external_handoff !== true ||
+            record.hosted_external_handoff !== true || record.hosted_automation || record.hosted_pruning || record.hosted_receipt)) {
+            throw new Error("Signed external handoff cannot authorize hosted submission or pruning.");
+        }
         return authorization;
     }
     async hostedBack(record, args, activity, assertOperation, invocationWorktree, recoveryOnly) {
@@ -509,14 +524,22 @@ export class MergeWorkflowStore {
             throw new Error("The committed destination policy has no trusted hosted squash repository.");
         if (record.hosted_refusal)
             return this.output(record, false);
+        const selection = args.hosted;
+        const external = selection?.mode === "prepare-external";
+        if (external && args.finalization !== undefined) {
+            throw new Error("External squash handoff requires ready Prep with finalized inputs.");
+        }
         if (!record.retirement_authorization) {
-            if (record.hosted_automation !== true)
-                throw new Error("The committed destination policy does not authorize Captain to perform a hosted squash.");
-            const selection = args.hosted;
-            if (record.state !== "ready" || !selection || !Number.isSafeInteger(selection.pull_request) ||
-                selection.pull_request < 1 || !selection.title.trim() || selection.title.length > 256 ||
+            if (external ? record.hosted_external_handoff !== true : record.hosted_automation !== true) {
+                throw new Error("The committed destination policy does not authorize the selected hosted squash mode.");
+            }
+            if (record.state !== "ready" || !selection || !Number.isSafeInteger(selection.pull_request) || selection.pull_request < 1) {
+                throw new Error("Hosted Merge Back needs ready Prep and an explicit approved PR.");
+            }
+            if (!external && ((selection.mode !== undefined && selection.mode !== "submit") ||
+                !selection.title.trim() || selection.title.length > 256 ||
                 /[\r\n\0]/.test(selection.title) || /^\s*Captain-Retirement\s*:/im.test(selection.message) ||
-                selection.message.length > 12000 || selection.message.includes("\0")) {
+                selection.message.length > 12000 || selection.message.includes("\0"))) {
                 throw new Error("Hosted Merge Back needs ready Prep and an explicit approved PR, title and message.");
             }
             record = await this.finalizeSelected(record, args.finalization, assertOperation);
@@ -532,10 +555,7 @@ export class MergeWorkflowStore {
                 const approvedHead = this.deliveryInputs(record).source.head, approvedBase = record.target_binding.head;
                 const sourceRef = `refs/heads/${record.source_binding.branch}`, targetRef = `refs/heads/${record.target_branch}`;
                 const number = selection.pull_request, pull = await this.host.readPullRequest(repository, number);
-                if (pull.number !== number || pull.state !== "open" || pull.draft || pull.merged ||
-                    pull.source.repository?.id !== repository.id || pull.source.repository.fullName !== repository.fullName ||
-                    pull.target.repository?.id !== repository.id || pull.target.repository.fullName !== repository.fullName ||
-                    pull.source.ref !== sourceRef || pull.source.head !== approvedHead || pull.target.ref !== targetRef ||
+                if (!exactOpenHostedPull(pull, { repository, number, sourceRef, targetRef, approvedHead }) ||
                     await this.host.readBranchHead(repository, targetRef) !== approvedBase) {
                     throw new Error("Hosted PR or destination does not match the exact ready Prep.");
                 }
@@ -549,10 +569,13 @@ export class MergeWorkflowStore {
                 const checks = await this.host.assertRequiredChecks(repository, approvedHead, record.hosted_checks ?? []);
                 const nonce = randomBytes(32).toString("hex");
                 const mergeAttempt = { method: "squash", repository, pullRequest: number, sourceHead: approvedHead, nonce };
-                const hosted = { repository, number, sourceRef, targetRef, approvedHead, approvedBase, sourceBase, approvedPaths, mergeAttempt, approvalId, checks };
+                const hosted = { repository, number, sourceRef, targetRef, approvedHead, approvedBase, sourceBase, approvedPaths, mergeAttempt, approvalId, checks,
+                    ...(external ? { external_handoff: true } : {}) };
                 const retirement_authorization = { schema_version: 1, kind: "merge-back",
                     approved_revision: record.revision, source_head: approvedHead, target_head: approvedBase, hosted };
                 record = await this.update({ ...record, state: "integrating", retirement_authorization }, assertAuthority);
+                if (external)
+                    return record;
                 const commitMessage = `${selection.message.trimEnd()}\n\nCaptain-Retirement: ${nonce}`.trimStart();
                 let hosted_receipt;
                 try {
@@ -580,15 +603,38 @@ export class MergeWorkflowStore {
                 }
                 return this.update({ ...record, hosted_receipt }, assertAuthority);
             }, true);
-            if (!record.hosted_receipt)
+            if (!external && !record.hosted_receipt)
                 return this.output(record, false);
         }
         const attempt = this.assertRetirementAuthorization(record).hosted;
-        if (!attempt || (args.hosted && attempt.number !== args.hosted.pull_request)) {
+        if (!attempt || (selection && (attempt.number !== selection.pull_request || Boolean(attempt.external_handoff) !== external))) {
             throw new Error("Hosted merge request does not match the signed hosted PR.");
+        }
+        if (external) {
+            if (record.state !== "integrating" ||
+                !exactOpenHostedPull(await this.host.readPullRequest(repository, attempt.number), attempt)) {
+                throw new Error("The external squash handoff no longer matches the approved open PR.");
+            }
+            await this.assertOpenExternalHandoff(record, attempt);
+            await assertOperation();
+            return { ...this.output(record, false), hosted_handoff: { pull_request: attempt.number,
+                    append_to_squash_body: `Captain-Retirement: ${attempt.mergeAttempt.nonce}` } };
         }
         if (record.state !== "merged") {
             try {
+                if (attempt.external_handoff && exactOpenHostedPull(await this.host.readPullRequest(repository, attempt.number), attempt)) {
+                    try {
+                        await this.assertOpenExternalHandoff(record, attempt);
+                    }
+                    catch (error) {
+                        if (recoveryOnly && retryableRetirementRead(error))
+                            throw error;
+                        return { ...this.output(record, false), retirement: { merge_id: record.merge_id, state: "blocked",
+                                reason: error.message,
+                                next_action: "Resolve the destination or required hosted check blocker. Changed approval or base requires fresh authorized Merge Prep." } };
+                    }
+                    return this.output(record, false);
+                }
                 const hosted_integration = await this.verifyHosted(record);
                 record = await this.update({ ...record, state: "merged", hosted_integration, integrated_head: hosted_integration.landed }, assertOperation);
             }
@@ -622,7 +668,19 @@ export class MergeWorkflowStore {
         const authorization = this.assertRetirementAuthorization(record).hosted;
         if (!authorization)
             throw new Error("The signed merge has no hosted authorization.");
-        const { repository, targetRef } = authorization;
+        const { target } = await this.readHostedTargetCommit(record, authorization);
+        return verifyHostedSquash(target, { ...authorization, ...(record.hosted_receipt ? { mergeReceipt: record.hosted_receipt } : {}) }, this.host);
+    }
+    async assertOpenExternalHandoff(record, scope) {
+        if (await this.hostedApproval(record) !== scope.approvalId)
+            throw new Error("The external squash approval changed.");
+        const { target, targetHead } = await this.readHostedTargetCommit(record, scope);
+        if (!await ancestor(scope.approvedBase, targetHead, target)) {
+            throw new Error("The hosted destination no longer descends from the approved base.");
+        }
+        await this.host.assertRequiredChecks(scope.repository, scope.approvedHead, record.hosted_checks ?? []);
+    }
+    async readHostedTargetCommit(record, { repository, targetRef }) {
         const targetHead = await this.host.readBranchHead(repository, targetRef);
         if (!targetHead || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(targetHead))
             throw new Error("Hosted target commit is unavailable.");
@@ -631,7 +689,7 @@ export class MergeWorkflowStore {
             await gitForGitHub(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
                 `https://github.com/${repository.fullName}.git`, targetRef], target);
         }
-        return verifyHostedSquash(target, { ...authorization, ...(record.hosted_receipt ? { mergeReceipt: record.hosted_receipt } : {}) }, this.host);
+        return { target, targetHead };
     }
     async assertHostedTopicUnencumbered(record) {
         const scope = this.assertRetirementAuthorization(record).hosted;
@@ -839,6 +897,10 @@ export class MergeWorkflowStore {
     async cleanupMergedChain(record, activity, assertOperation, invocationWorktree) {
         let cleanup;
         try {
+            const hosted = record.retirement_authorization?.hosted;
+            if (hosted?.external_handoff && await this.hostedApproval(record) !== hosted.approvalId) {
+                throw new Error("The external squash approval changed before retirement.");
+            }
             record = await this.preserveReferenceForMerge(record, assertOperation);
             const candidates = (await this.cleanupCandidates(record)).map(candidate => invocationWorktree && samePath(candidate.registration.worktree_path, invocationWorktree)
                 ? { ...candidate, retentionReason: "The predecessor is the invoking checkout. Retry from a retained checkout." }
@@ -1057,6 +1119,8 @@ export class MergeWorkflowStore {
         this.assertLeaseOwnerStopped(lease, args.confirm_owner_stopped);
         const retirement = record.state === "merged" && record.retirement_authorization
             ? this.assertRetirementAuthorization(record) : undefined;
+        const pending = record.state === "integrating" && record.retirement_authorization
+            ? this.assertRetirementAuthorization(record) : undefined;
         let cleanupRecovery;
         if (retirement) {
             await this.assertHistoricalMerge(record);
@@ -1111,16 +1175,25 @@ export class MergeWorkflowStore {
                 await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, retirement.source_head, false, record.source_binding.gitDir);
             }
         }
-        else if (record.state === "integrating" && record.retirement_authorization &&
+        else if (pending?.hosted?.external_handoff && exactOpenHostedPull(await this.host.readPullRequest(pending.hosted.repository, pending.hosted.number), pending.hosted)) {
+            const target = await assertWorktreeBinding(record.target_worktree, record.target_branch, record.target_binding.commonGitDir, undefined, true, record.target_binding.gitDir);
+            await assertNoOperation(target.topLevel);
+            if (!await ancestor(pending.target_head, target.head, target.topLevel)) {
+                throw new Error("The local target no longer descends from the approved base.");
+            }
+            await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, pending.source_head, true, record.source_binding.gitDir);
+            await assertNoOperation(record.source_worktree);
+            await this.assertOpenExternalHandoff(record, pending.hosted);
+        }
+        else if (pending &&
             await git(["rev-parse", "HEAD"], record.target_worktree) !== record.target_binding.head) {
-            const authorization = this.assertRetirementAuthorization(record);
-            if (authorization.hosted)
+            if (pending.hosted)
                 await this.verifyHosted(record);
             else {
                 await assertWorktreeBinding(record.target_worktree, record.target_branch, record.target_binding.commonGitDir, undefined, true, record.target_binding.gitDir);
-                await this.assertHistoricalMerge({ ...record, state: "merged", integrated_head: authorization.source_head });
+                await this.assertHistoricalMerge({ ...record, state: "merged", integrated_head: pending.source_head });
             }
-            await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, authorization.source_head, false, record.source_binding.gitDir);
+            await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, pending.source_head, false, record.source_binding.gitDir);
         }
         else {
             const targetIntegrated = !!record.ready_inputs && await git(["rev-parse", "HEAD"], record.target_worktree) === record.ready_inputs.source.head;
@@ -1425,7 +1498,7 @@ export class MergeWorkflowStore {
         }
         const identity = (r) => [r.session_id, r.source_worktree, r.target_worktree, r.target_branch,
             r.source_binding, { ...r.target_binding, head: undefined }, r.policy_sha256, r.captured_policy, r.strictness, r.scopes,
-            r.hosted_repository, r.hosted_automation, r.hosted_checks, r.hosted_pruning, r.reference_policy];
+            r.hosted_repository, r.hosted_automation, r.hosted_external_handoff, r.hosted_checks, r.hosted_pruning, r.reference_policy];
         if (digest(identity(current)) !== digest(identity(previous)))
             throw new Error("signed merge identity or policy changed between revisions");
         if (current.target_binding.head !== previous.target_binding.head) {

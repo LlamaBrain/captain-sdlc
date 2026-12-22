@@ -18,12 +18,12 @@ const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await exec("git", args, { cwd, windowsHide: true })).stdout.trim();
 const ok = { exitCode: 0, stdout: "pass", stderr: "" };
 async function fixture(strictness = "low", registered = false, hostedRepository?: { id: number; fullName: string }, pruneLocal = false,
-  retirement_reference?: { files: string[]; required: boolean }, fixtureTemp = tmpdir()) {
+  retirement_reference?: { files: string[]; required: boolean }, fixtureTemp = tmpdir(), hostedConfig: Record<string, unknown> = {}) {
   const container = await mkdtemp(path.join(fixtureTemp, "captain-merge-")), target = path.join(container, "target"), source = path.join(target, ".captain-sdlc", "worktrees", "task"), data = path.join(container, "authority");
   await mkdir(target); await git(target, "init", "-b", "main"); await git(target, "config", "core.autocrlf", "false"); await git(target, "config", "user.name", "Captain Test"); await git(target, "config", "user.email", "captain@example.invalid"); await mkdir(path.join(target, ".captain-sdlc"));
   await writeFile(path.join(target, ".captain-sdlc", "codex-policy.json"), JSON.stringify({ profile: "low", visualRequired: false, commands: { build: "trusted build", ticket: "trusted ticket", "feature-smoke": "trusted smoke", "affected-regression": "trusted affected", "super-smoke": "trusted ritual" }, commit: { conventional: true, require_version_suffix: false, require_task_trailer: false, version_file: "VERSION", version_surfaces: [], changelog_files: ["CHANGELOG.md"] }, sourceManifestExcludes: ["Temp"] }));
   const hosted_squash = hostedRepository ? { ...hostedRepository, allow_captain_merge: true, automation_mode: "solo",
-    prune_local_ref: pruneLocal, required_checks: [{ name: "fixture-ci", appId: 4432 }] } : undefined;
+    prune_local_ref: pruneLocal, required_checks: [{ name: "fixture-ci", appId: 4432 }], ...hostedConfig } : undefined;
   await writeFile(path.join(target, ".captain-sdlc", "merge-policy.json"), JSON.stringify({ schema_version: 1, strictness, hosted_squash, retirement_reference })); await writeFile(path.join(target, ".gitignore"), "Temp/\nvendor/\nvendor.meta\n.captain-sdlc/worktrees/\n"); await writeFile(path.join(target, "shared.txt"), "base\n"); await writeFile(path.join(target, "VERSION"), "1.0.0\n"); await writeFile(path.join(target, "CHANGELOG.md"), "base\n"); await git(target, "add", "."); await git(target, "commit", "-m", "baseline"); await git(target, "worktree", "add", "-b", "task", source);
   if (registered) {
     await git(target, "worktree", "remove", source);
@@ -31,6 +31,216 @@ async function fixture(strictness = "low", registered = false, hostedRepository?
   }
   return { container, target, source, data, args: { source_worktree: source, target_worktree: target, target_branch: "main", session_id: "session-a" } };
 }
+for (const scenario of ["disabled", "missing correlation", "revoked", "exact correlation", "check rerun", "destination changes", "stopped handoff"] as const)
+test(`shared hosted external prepare: ${scenario}`, async t => {
+  const repository = { id: 4431, fullName: "fixture/captain" };
+  const f = await fixture("low", true, repository, true, undefined, tmpdir(),
+    { automation_mode: "shared", allow_captain_merge: false, allow_external_retirement: scenario !== "disabled", prune_remote_ref: true });
+  t.after(async () => {
+    assert.equal(path.dirname(f.container), path.resolve(tmpdir()));
+    assert.match(path.basename(f.container), /^captain-merge-/);
+    await rm(f.container, { recursive: true });
+  });
+  await commit(f.source, "task.txt", "external reviewed change\n");
+  const head = await git(f.source, "rev-parse", "HEAD");
+  const base = await git(f.target, "rev-parse", "HEAD");
+  const request = { mode: "prepare-external" as const, pull_request: 7 };
+  let landed: string | null = null;
+  let hostedTarget: string | undefined;
+  let putCalls = 0;
+  let checksAllowed = false;
+  let checkId = 4433;
+  const host = {
+    readPullRequest: async () => ({
+      number: 7, state: landed ? "closed" as const : "open" as const, merged: Boolean(landed), landed, draft: false,
+      source: { repository, ref: "refs/heads/task", head },
+      target: { repository, ref: "refs/heads/main", head: await git(f.target, "rev-parse", "HEAD") },
+    }),
+    readBranchHead: async () => hostedTarget ?? git(f.target, "rev-parse", "HEAD"),
+    readTopicHead: async () => head,
+    listOpenPullRequests: async () => [],
+    assertRequiredChecks: async (_repository: unknown, checkHead: string) => {
+      assert.equal(checkHead, head);
+      if (!checksAllowed) throw new Error("Fixture hosted check did not pass");
+      return [{ name: "fixture-ci", appId: 4432, id: scenario === "check rerun" ? checkId++ : checkId, head }];
+    },
+    mergeSquash: async () => { putCalls++; throw new Error("Shared preparation cannot send PUT"); },
+  };
+  const runner = async () => ok;
+  const lifecycle = new LifecycleStore(f.data, runner);
+  const store = new MergeWorkflowStore(f.data, runner, host);
+  const ready = await store.prep(f.args);
+  const args = { merge_id: ready.merge_id, session_id: f.args.session_id };
+  if (scenario === "disabled") {
+    await assert.rejects(store.back({ ...args, hosted: request }), /committed destination policy does not authorize/i);
+    assert.equal((await store.status(args)).state, "ready");
+    assert.equal(putCalls, 0);
+    return;
+  }
+  await assert.rejects(store.back({ ...args, hosted: request }), /approval.*unavailable/i);
+  await lifecycle.recordUserAuthorization({ projectRoot: f.source, sessionId: f.args.session_id, turnId: "external-approval",
+    prompt: "merge to main", source: "client-adapter" });
+  await assert.rejects(store.back({ ...args, hosted: request }), /check did not pass/i);
+  await assert.rejects(store.back({ ...args, hosted: { pull_request: 7, title: "fix: direct", message: "" } }), /does not authorize/i);
+  checksAllowed = true;
+  const armed = await store.back({ ...args, hosted: request });
+  assert.equal(armed.state, "integrating");
+  const trailer = armed.hosted_handoff?.append_to_squash_body;
+  assert.match(trailer ?? "", /^Captain-Retirement: [a-f0-9]{64}$/);
+  assert.equal(armed.hosted_handoff?.pull_request, 7);
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), base);
+  assert.equal(await git(f.source, "rev-parse", "HEAD"), head);
+  assert.equal(putCalls, 0);
+  const pending = await store.status(args);
+  assert.equal(pending.hosted_handoff, undefined);
+  assert.ok(!JSON.stringify(pending).includes(trailer!));
+  await assert.rejects(store.back({ ...args, session_id: "other-session", hosted: request }), /session ownership mismatch/i);
+  await assert.rejects(store.back({ ...args, hosted: { ...request, pull_request: 8 } }), /does not match the signed hosted PR/i);
+  assert.equal((await store.back({ ...args, hosted: request })).hosted_handoff?.append_to_squash_body, trailer);
+  const before = await store.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+  assert.equal(before[0].state, "pending");
+  assert.match(before[0].next_action ?? "", /awaiting external squash/i);
+  assert.ok(!JSON.stringify(before).includes(trailer!));
+  await access(f.source);
+  if (scenario === "check rerun") {
+    checksAllowed = false;
+    const fresh = new MergeWorkflowStore(f.data, runner, host);
+    const blocked = await fresh.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+    assert.equal(blocked[0].state, "blocked");
+    assert.match(blocked[0].reason ?? "", /check did not pass/i);
+    assert.match(blocked[0].next_action ?? "", /check/i);
+    checksAllowed = true;
+    assert.equal((await fresh.back({ ...args, hosted: request })).hosted_handoff?.append_to_squash_body, trailer);
+    await access(f.source);
+    assert.equal(putCalls, 0);
+    return;
+  }
+  if (scenario === "destination changes") {
+    const tree = await git(f.target, "rev-parse", `${base}^{tree}`);
+    const fresh = new MergeWorkflowStore(f.data, runner, host);
+    hostedTarget = await git(f.target, "commit-tree", tree, "-m", "diverged hosted target");
+    await assert.rejects(fresh.back({ ...args, hosted: request }), /destination.*approved base/i);
+    const blocked = await fresh.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+    assert.equal(blocked[0].state, "blocked");
+    assert.match(blocked[0].reason ?? "", /destination.*approved base/i);
+    assert.match(blocked[0].next_action ?? "", /prep|destination/i);
+    hostedTarget = await git(f.target, "commit-tree", tree, "-p", base, "-m", "valid hosted target descendant");
+    assert.equal((await fresh.back({ ...args, hosted: request })).hosted_handoff?.append_to_squash_body, trailer);
+    const pending = await fresh.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+    assert.equal(pending[0].state, "pending");
+    assert.match(pending[0].next_action ?? "", /awaiting external squash/i);
+    await access(f.source);
+    assert.equal(putCalls, 0);
+    return;
+  }
+  if (scenario === "stopped handoff") {
+    const fresh = new MergeWorkflowStore(f.data, runner, host);
+    await git(f.target, "commit", "--allow-empty", "-m", "valid local advancement while the PR remains open");
+    const localTip = await git(f.target, "rev-parse", "HEAD");
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const operationId = hash(`merge-operation\0${ready.merge_id}`);
+    const ownership = { intentId: ready.merge_id, sessionId: args.session_id, ownerHost: hostname() };
+    const recovery = { ...f.args, ...args, expected_revision: armed.revision, expected_lease_token: "handoff-stopped" };
+    await acquireAuthorizedLease(f.data, operationId,
+      { ...ownership, operation: "integration", leaseToken: "handoff-live", ownerPid: process.pid });
+    const liveRecord = await readAuthorizedLeaseSnapshotReadOnly(f.data, operationId);
+    await assert.rejects(fresh.recoverStaleLease({ ...recovery, expected_lease_token: "handoff-live" }), /still active/i);
+    assert.deepEqual(await readAuthorizedLeaseSnapshotReadOnly(f.data, operationId), liveRecord);
+    await releaseAuthorizedLease(f.data, operationId, ready.merge_id, "handoff-live");
+
+    const stopped = { ...ownership, ownerPid: await stoppedOwnerPid(t) };
+    await acquireAuthorizedLease(f.data, operationId,
+      { ...stopped, operation: "integration", leaseToken: recovery.expected_lease_token });
+    const leaseIds = [operationId];
+    for (const binding of [ready.source_binding, ready.target_binding]) {
+      const id = hash(`${path.resolve(binding.commonGitDir)}\0refs/heads/${binding.branch}`.toLowerCase());
+      leaseIds.push(id);
+      await acquireAuthorizedLease(f.data, id, { ...stopped, operation: "integration-branch", leaseToken: `interrupted-${binding.branch}`,
+        commonGitDir: binding.commonGitDir, targetBranch: binding.branch, targetOid: binding.head,
+        mergeOperationToken: recovery.expected_lease_token });
+    }
+    const snapshots = () => Promise.all(leaseIds.map(id => readAuthorizedLeaseSnapshotReadOnly(f.data, id)));
+    const held = await snapshots();
+    const unchanged = async () => assert.deepEqual(await snapshots(), held);
+    const recoveryFailure = async () => {
+      const message = await fresh.recoverStaleLease(recovery).then(() => "", (error: Error) => error.message);
+      assert.ok(message, "expected stopped lease recovery to preserve the original generation");
+      await unchanged();
+      return message;
+    };
+    const tree = await git(f.target, "rev-parse", `${base}^{tree}`);
+    const unrelatedTarget = await git(f.target, "commit-tree", tree, "-m", "unrelated target identity");
+    hostedTarget = unrelatedTarget;
+    const blocked = await fresh.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+    assert.equal(blocked[0].state, "blocked");
+    await unchanged();
+    hostedTarget = localTip;
+    await git(f.target, "update-ref", "refs/heads/main", unrelatedTarget, localTip);
+    const localFailure = await recoveryFailure();
+    await git(f.target, "update-ref", "refs/heads/main", localTip, unrelatedTarget);
+    checksAllowed = false;
+    const checkFailure = await recoveryFailure();
+    checksAllowed = true;
+    await git(f.target, "switch", "-c", "replacement-target-branch");
+    const branchFailure = await recoveryFailure();
+    await git(f.target, "switch", "main");
+    const report = await fresh.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+    const resumed = report.find(item => item.merge_id === ready.merge_id);
+    assert.equal(resumed?.state, "pending", JSON.stringify(resumed));
+    assert.match(blocked[0].reason ?? "", /destination.*approved base/i);
+    assert.match(localFailure, /local.*target.*approved base/i);
+    assert.match(checkFailure, /check did not pass/i);
+    assert.match(branchFailure, /branch/i);
+    const released = await snapshots();
+    assert.deepEqual(released.map(item => item?.state), ["released", "released", "released"]);
+    const after = await fresh.back({ ...args, hosted: request });
+    assert.equal(after.revision, armed.revision);
+    assert.equal(after.hosted_handoff?.append_to_squash_body, trailer);
+    assert.equal(await git(f.target, "rev-parse", "HEAD"), localTip);
+    await access(f.source);
+    assert.equal(putCalls, 0);
+    return;
+  }
+  if (scenario === "revoked") {
+    await lifecycle.recordUserAuthorization({ projectRoot: f.source, sessionId: f.args.session_id, turnId: "external-revocation",
+      prompt: "do not merge to main", source: "client-adapter" });
+    await assert.rejects(store.back({ ...args, hosted: request }), /approval.*revoked/i);
+  }
+
+  await git(f.target, "merge", "--squash", head);
+  if (scenario === "missing correlation") {
+    await git(f.target, "commit", "-m", "fix: uncorrelated matching squash");
+    landed = await git(f.target, "rev-parse", "HEAD");
+    const unverified = await store.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+    assert.equal(unverified[0].state, "blocked");
+    assert.match(unverified[0].reason ?? "", /exact single merge correlation trailer/);
+    assert.equal((await store.status(args)).state, "integrating");
+    await access(f.source);
+    assert.equal(putCalls, 0);
+    return;
+  }
+  await git(f.target, "commit", "-m", "fix: external reviewed merge", "-m", trailer!);
+  landed = await git(f.target, "rev-parse", "HEAD");
+  await commit(f.target, "other.txt", "unrelated target advancement\n");
+  const fresh = new MergeWorkflowStore(f.data, runner, host);
+  await fresh.resumeRepositoryRetirements(ready.source_binding.commonGitDir, f.target);
+  const complete = await fresh.status(args);
+  assert.equal(complete.integrated_head, landed);
+  assert.equal(complete.receipt_valid, true);
+  if (scenario === "revoked") {
+    assert.equal(complete.retirement?.state, "blocked");
+    assert.match(complete.retirement?.reason ?? "", /approval.*revoked/i);
+    await access(f.source);
+    assert.equal(putCalls, 0);
+    return;
+  }
+  assert.equal(complete.retirement?.state, "complete");
+  assert.equal(complete.hosted_handoff, undefined);
+  assert.equal(complete.ref_retirement, undefined);
+  await assert.rejects(access(f.source), { code: "ENOENT" });
+  assert.equal(await git(f.target, "rev-parse", "refs/heads/task"), head);
+  assert.equal(putCalls, 0);
+});
 async function commit(cwd: string, filename: string, text: string) { await writeFile(path.join(cwd, filename), text); await git(cwd, "add", filename); await git(cwd, "commit", "-m", "fix(test): change fixture"); }
 async function mergeCommit(cwd: string, paths: string[], subject: string) { await writeFile(path.join(cwd, "VERSION"), "1.0.1\n"); await writeFile(path.join(cwd, "CHANGELOG.md"), "base\nmerge preparation\n"); return { paths: [...paths, "VERSION", "CHANGELOG.md"], subject }; }
 

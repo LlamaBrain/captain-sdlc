@@ -298,7 +298,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessi
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.15.1" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.15.2" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -493,7 +493,11 @@ for (const name of ["captain_merge_prep", "captain_merge_begin"]) {
 const mergeBackConfig = {
   description: "Under matching user integration authorization, verify signed Merge Prep and integrate the prepared source. A destination policy may opt into a specified GitHub squash. Retain Prep gates at their tested revision and resume existing retirement from the signed operation.",
   inputSchema: { merge_id: z.string().min(1), session_id: z.string().min(1).max(256), source_worktree: z.string().optional(), target_worktree: z.string().optional(), target_branch: z.string().optional(), finalization: mergeFinalizationSchema,
-    hosted: z.object({ pull_request: z.number().int().positive(), title: z.string().min(1).max(256), message: z.string().max(12000) }).optional() }
+    hosted: z.union([
+      z.object({ mode: z.literal("prepare-external"), pull_request: z.number().int().positive() }).strict(),
+      z.object({ mode: z.literal("submit").optional(), pull_request: z.number().int().positive(),
+        title: z.string().min(1).max(256), message: z.string().max(12000) })
+    ]).optional() }
 };
 for (const name of ["captain_merge_back", "captain_merge_finish"]) {
   server.registerTool(name, mergeBackConfig, async args => guardedMerge(() => merges.back(args), args));
