@@ -18,6 +18,9 @@
 
 ### Added
 
+- CAP-001 G05 adds signed Git LFS worktree checkout, staging, merge planning, and fast-forward recovery for canonical local LFS object storage. Captain validates LFS pointers and object contents while keeping repository-configured filters out of guarded operations (v0.15.0).
+- Run `npm run smoke:lfs` with Git LFS installed to verify the packaged MCP flow through readiness invalidation, recovery, and hydrated integration.
+
 - Support hash-pinned native release checks, authenticated compatibility decisions, and pinned detached preview output slots for release coordinators (v0.14.0).
 
 - Diagnose shared merge destinations and notebook changes, recover already-written prepared commits while preserving later edits, and expose named intents and a read-only repository retirement audit (v0.13.0).
