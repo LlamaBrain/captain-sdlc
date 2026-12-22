@@ -17,8 +17,8 @@ export declare const gateRunner: GateRunner;
 export declare function git(args: string[], cwd: string): Promise<string>;
 /** Preserve exact path bytes for NUL-delimited Git output. */
 export declare function gitRaw(args: string[], cwd: string): Promise<string>;
-/** Inspect files without executing repository-local clean filters or reading into submodules. */
-export declare function readOnlyWorktreeStatus(worktree: string, includeIgnored?: boolean): Promise<{
+/** Inspect files without executing repository-local clean filters. */
+export declare function readOnlyWorktreeStatus(worktree: string, includeIgnored?: boolean, ignoreSubmodules?: "dirty" | "none"): Promise<{
     status: string;
     uninspected: string[];
 }>;
@@ -126,7 +126,7 @@ export declare function assertWorktreeBinding(worktree: string, expectedBranch?:
     head: string;
 }>;
 export declare function assertSafeGitAttributesAtCommit(cwd: string, commit: string): Promise<boolean>;
-export declare function assertSafeGitAttributesInWorktree(cwd: string, selectedPaths: string[]): Promise<boolean>;
+export declare function assertSafeGitAttributesInWorktree(cwd: string, selectedPaths: string[]): Promise<void>;
 export declare function bookkeepingPathAllowed(relative: string, policy: CommitPolicy): Promise<boolean>;
 /** Blob validation preserves raw bytes at whitespace/control boundaries. */
 export declare function bookkeepingBlobAllowed(worktree: string, oid: string): Promise<boolean>;

@@ -443,6 +443,12 @@ export const safeGitStatus = async (worktree: string, git: GitReader) => (await 
 /** NUL-delimited status detects edits and modes even under manifest-excluded directories. */
 export const safeGitJournalStatusRaw = (worktree: string, git: GitReader) => safeWorktreeQuery(worktree, git, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
 
+/** Read Git LFS status without invoking conversion or refreshing the original index. */
+export function safeGitDiagnosticStatusRaw(worktree: string, git: GitReader, includeIgnored: boolean, ignoreSubmodules: "dirty" | "none") {
+  return safeWorktreeQuery(worktree, git, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+    "--ignore-submodules=" + ignoreSubmodules, ...(includeIgnored ? ["--ignored=matching"] : [])]);
+}
+
 /** The tracked worktree diff must not run repository-configured clean filters. */
 export const safeGitDiffNames = async (worktree: string, git: GitReader) => (await safeWorktreeQuery(worktree, git, ["diff", "--no-ext-diff", "--no-textconv", "--name-only"])).toString("utf8").trim();
 

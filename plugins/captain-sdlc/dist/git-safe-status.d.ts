@@ -38,6 +38,8 @@ export declare const listIndexedLfs: (worktree: string, git: GitReader) => Promi
 export declare const safeGitStatus: (worktree: string, git: GitReader) => Promise<string>;
 /** NUL-delimited status detects edits and modes even under manifest-excluded directories. */
 export declare const safeGitJournalStatusRaw: (worktree: string, git: GitReader) => Promise<Buffer<ArrayBufferLike>>;
+/** Read Git LFS status without invoking conversion or refreshing the original index. */
+export declare function safeGitDiagnosticStatusRaw(worktree: string, git: GitReader, includeIgnored: boolean, ignoreSubmodules: "dirty" | "none"): Promise<Buffer<ArrayBufferLike>>;
 /** The tracked worktree diff must not run repository-configured clean filters. */
 export declare const safeGitDiffNames: (worktree: string, git: GitReader) => Promise<string>;
 /** Preserve NUL-delimited bytes for a pinned-commit versus working-tree diff. */

@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- Use verified LFS contents when checking read-only worktree status so timestamp-only changes leave valid hydrated assets clean and real byte edits still block Merge Prep (v0.15.1).
+
 - Fence merge mutations and recover terminal merge lease generations from exact signed closure evidence without retiring live work based on age (v0.14.0).
 
 - Verify a deterministic absent PID in the synthetic Windows stopped-owner recovery fixture while preserving live and foreign-owner rejection checks (v0.11.3).

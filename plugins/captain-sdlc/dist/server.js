@@ -11957,6 +11957,17 @@ async function safeWorktreeQuery(worktree, git2, command) {
   }
   return result.output;
 }
+function safeGitDiagnosticStatusRaw(worktree, git2, includeIgnored, ignoreSubmodules) {
+  return safeWorktreeQuery(worktree, git2, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+    "--ignore-submodules=" + ignoreSubmodules,
+    ...includeIgnored ? ["--ignored=matching"] : []
+  ]);
+}
 function safeGitDiffRaw(worktree, git2, base) {
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)) throw new Error("working-tree diff requires a full commit object ID");
   return safeWorktreeQuery(worktree, git2, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, "--"]);
@@ -12393,12 +12404,10 @@ async function git(args, cwd) {
   const names = invocation === ["diff", "--no-ext-diff", "--no-textconv", "--name-only"].join("\0");
   const fromHead = invocation === ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "HEAD"].join("\0");
   const unmerged = invocation === ["diff", "--name-only", "--diff-filter=U"].join("\0") || invocation === ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "--diff-filter=U"].join("\0");
-  if ((ordinaryStatus || names || fromHead || unmerged) && await hasIndexedGitAttributes(cwd)) {
-    if (ordinaryStatus) return safeGitStatus(cwd, git);
-    if (names) return safeGitDiffNames(cwd, git);
-    if (fromHead) return (await safeGitDiffHeadRaw(cwd, git)).toString("utf8");
-    return safeGitUnmergedNames(cwd, git);
-  }
+  if (ordinaryStatus) return safeGitStatus(cwd, git);
+  if (names) return safeGitDiffNames(cwd, git);
+  if (fromHead) return (await safeGitDiffHeadRaw(cwd, git)).toString("utf8");
+  if (unmerged) return safeGitUnmergedNames(cwd, git);
   if (args.length === 3 && args[0] === "merge" && args[1] === "--ff-only") {
     const current = await git(["rev-parse", "--verify", "HEAD^{commit}"], cwd);
     const incoming = await git(["rev-parse", "--verify", `${args[2]}^{commit}`], cwd);
@@ -12409,21 +12418,33 @@ async function git(args, cwd) {
 }
 async function gitRaw(args, cwd) {
   const prefix = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z"];
-  if (args.length === 8 && args.slice(0, 6).join("\0") === prefix.join("\0") && args[7] === "--" && await hasIndexedGitAttributes(cwd))
+  if (args.length === 8 && args.slice(0, 6).join("\0") === prefix.join("\0") && args[7] === "--")
     return (await safeGitDiffRaw(cwd, git, args[6])).toString("utf8");
   return (await gitInvocation(args, cwd)).stdout;
 }
-function readOnlyWorktreeStatus(worktree, includeIgnored = false) {
+async function readOnlyStatusUsesLfs(worktree) {
+  if (!await hasIndexedGitAttributes(worktree)) return false;
+  const head = await optionalGit(["rev-parse", "--verify", "HEAD^{commit}"], worktree);
+  if (!head) return false;
+  const attributes = await committedGitAttributes(worktree, head);
+  return attributes.some(({ content }) => hasLfsGitAttributes(content)) && attributes.every(({ content }) => !hasExecutableGitAttributes(content, true));
+}
+function readOnlyWorktreeStatus(worktree, includeIgnored = false, ignoreSubmodules = "dirty") {
   return withReadOnlyGit(async () => {
-    const [config2, entries3] = await Promise.all([
-      gitRaw(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process)$"], worktree).catch((error2) => {
-        if (Number(error2.code) === 1) return "";
-        throw error2;
-      }),
+    const [usesLfs, entries3] = await Promise.all([
+      readOnlyStatusUsesLfs(worktree),
       gitRaw(["ls-files", "-v", "--stage", "-z"], worktree)
     ]);
-    const overrides = [...new Set(config2.split("\0").filter(Boolean))].flatMap((key4) => ["-c", `${key4}=`, "-c", `${key4.replace(/\.(clean|process)$/, ".required")}=false`]);
     const uninspected = [...new Set(entries3.split("\0").filter((row) => /^[a-zS] |^\S 160000 /.test(row)).map((row) => row.slice(row.indexOf("	") + 1)))].sort();
+    if (usesLfs) {
+      const status2 = (await safeGitDiagnosticStatusRaw(worktree, git, includeIgnored, ignoreSubmodules)).toString("utf8");
+      return { status: status2, uninspected };
+    }
+    const config2 = await gitRaw(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process)$"], worktree).catch((error2) => {
+      if (Number(error2.code) === 1) return "";
+      throw error2;
+    });
+    const overrides = [...new Set(config2.split("\0").filter(Boolean))].flatMap((key4) => ["-c", key4 + "=", "-c", key4.replace(/\.(clean|process)$/, ".required") + "=false"]);
     const status = await gitRaw([
       ...overrides,
       "status",
@@ -12431,7 +12452,7 @@ function readOnlyWorktreeStatus(worktree, includeIgnored = false) {
       "-z",
       "--no-renames",
       "--untracked-files=all",
-      "--ignore-submodules=dirty",
+      "--ignore-submodules=" + ignoreSubmodules,
       ...includeIgnored ? ["--ignored=matching"] : []
     ], worktree);
     return { status, uninspected };
@@ -12702,7 +12723,7 @@ async function commitEvidence(worktree, baseHead, policy, taskId, preparedMerges
   return { head, tree: tree2, firstParent: headParent, changedPaths: changed2, commitCount: hashes.length, clean: initialStatus === "" && finalStatus === "" && finalHead === head, subject, versionChanged: changed2.includes(commitPolicy.version_file), changelogChanged: commitPolicy.changelog_files.some((value) => changed2.includes(value)), taskTrailerValid: !commitPolicy.require_task_trailer || taskTrailerPresent, taskTrailerPresent, versionSurfacesValid: bookkeepingOnly || (commitPolicy.mode === "branch_driven" ? phaseCommitsValid : await versionSurfacesMatch(worktree, head, subject, commitPolicy)), ...commitPolicy.bookkeeping ? { bookkeepingOnly } : {}, preparedMergesValid, phaseCommitsValid, previousPhaseHead, previousPhaseRetained };
 }
 async function pendingCommitChanges(worktree) {
-  const status = await hasIndexedGitAttributes(worktree) ? (await safeGitJournalStatusRaw(worktree, git)).toString("utf8") : await gitRaw(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], worktree);
+  const status = (await safeGitJournalStatusRaw(worktree, git)).toString("utf8");
   const entries3 = status.split("\0").filter(Boolean);
   const pending = { staged: [], unstaged: [], untracked: [] };
   for (const entry of entries3) {
@@ -12727,9 +12748,8 @@ async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commi
   const taskTrailer = taskOutcome && taskId ? `${taskOutcome}: ${taskId}` : void 0;
   if (taskOutcome && !taskId || !taskOutcome && taskId && commitPolicy.require_task_trailer || taskTrailer && !hasTaskTrailer(taskTrailer, taskId) || commitPolicy.require_task_trailer && !taskTrailer) throw new Error("commit must include the governed run task trailer");
   const binding2 = await assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, expectedHead, false, expectedGitDir);
-  const usesLfs = await assertSafeGitAttributesInWorktree(worktree, safePaths);
-  if (usesLfs || await hasIndexedGitAttributes(worktree)) await stageLfsSelection(worktree, safePaths, git);
-  else await git(["add", "--", ...safePaths], worktree);
+  await assertSafeGitAttributesInWorktree(worktree, safePaths);
+  await stageLfsSelection(worktree, safePaths, git);
   const staged = splitLines(await git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only"], worktree));
   if (!staged.length || staged.some((changed2) => !safePaths.some((selected) => changed2 === selected || changed2.startsWith(`${selected}/`)))) throw new Error("commit preflight found staged paths outside the explicit selection");
   if (requireCleanPreflight) {
@@ -12923,11 +12943,21 @@ async function boundedGitShow(cwd, object3, label) {
   if (Buffer.byteLength(value) > maxPolicyInput) throw new Error(`${label} exceeds the bounded input limit`);
   return value;
 }
+async function committedGitAttributes(cwd, commit2) {
+  const names = (await gitRaw(["ls-tree", "-r", "-z", "--name-only", commit2], cwd)).split("\0").filter((value) => value.toLowerCase() === ".gitattributes" || value.toLowerCase().endsWith("/.gitattributes"));
+  const attributes = [];
+  for (const file of names) {
+    const content = await boundedGitShow(cwd, commit2 + ":" + file, "Git attributes");
+    attributes.push({ file, content });
+  }
+  return attributes;
+}
 async function assertSafeGitAttributesAtCommit(cwd, commit2) {
   let hasLfs = false;
-  for (const file of (await gitRaw(["ls-tree", "-r", "-z", "--name-only", commit2], cwd)).split("\0").filter((value) => value.toLowerCase() === ".gitattributes" || value.toLowerCase().endsWith("/.gitattributes"))) {
-    const content = await boundedGitShow(cwd, `${commit2}:${file}`, "Git attributes");
-    if (hasExecutableGitAttributes(content, true)) throw new Error(`Git attributes may not configure clean filters or merge drivers: ${file}`);
+  for (const { file, content } of await committedGitAttributes(cwd, commit2)) {
+    if (hasExecutableGitAttributes(content, true)) {
+      throw new Error("Git attributes may not configure clean filters or merge drivers: " + file);
+    }
     hasLfs ||= hasLfsGitAttributes(content);
   }
   return hasLfs;
@@ -12974,7 +13004,6 @@ async function assertSafeGitAttributesInWorktree(cwd, selectedPaths) {
     if (path19.basename(target).toLowerCase() === ".gitattributes") files.add(target);
     await collect(target);
   }
-  let hasLfs = false;
   for (const file of files) {
     try {
       const info = await lstat10(file);
@@ -12983,12 +13012,10 @@ async function assertSafeGitAttributesInWorktree(cwd, selectedPaths) {
       const content = await readFile9(file, "utf8");
       if (Buffer.byteLength(content) > maxPolicyInput) throw new Error(`Git attributes exceeds the bounded input limit: ${relative}`);
       if (hasExecutableGitAttributes(content, true)) throw new Error(`Git attributes may not configure clean filters or merge drivers: ${relative}`);
-      hasLfs ||= hasLfsGitAttributes(content);
     } catch (error2) {
       if (error2.code !== "ENOENT") throw error2;
     }
   }
-  return hasLfs;
 }
 function hasLfsGitAttributes(content) {
   return content.split(/\r?\n/).some((line) => /(?:^|\s)(?:filter|merge)=lfs(?=\s|$)/.test(line.replace(/\s+#.*$/, "").trim()));
@@ -28803,7 +28830,8 @@ import path23 from "node:path";
 var records2 = (output) => output.split("\0").filter(Boolean);
 var stashConfig = ["-c", "core.autocrlf=false", "-c", "user.name=Captain SDLC", "-c", "user.email=captain@localhost.invalid"];
 async function snapshotMergeStrays(worktree) {
-  const status = records2(await gitRaw(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"], worktree));
+  const { status: porcelain } = await readOnlyWorktreeStatus(worktree, false, "none");
+  const status = records2(porcelain);
   const tracked = status.find((entry) => !entry.startsWith("?? "));
   if (tracked) throw new Error("Merge Prep needs a clean tracked index and worktree. Resolve " + JSON.stringify(tracked.slice(3)) + " in " + worktree);
   const paths = status.map((entry) => entry.slice(3)).sort();
@@ -33367,7 +33395,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.15.0" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.15.1" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

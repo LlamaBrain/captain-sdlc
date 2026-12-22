@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
 import { MergeWorkflowStore } from "../src/merge-workflow.js";
 import { applyLfsFastForward, moveWindowsDirectoryNoReplace, prepareLfsFastForward } from "../src/git-lfs-fastforward.js";
-import { git as captainGit } from "../src/workspace.js";
+import { git as captainGit, readOnlyWorktreeStatus } from "../src/workspace.js";
 
 const exec = promisify(execFile);
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_TERMINAL_PROMPT: "0" };
@@ -283,7 +283,10 @@ test("fast-forward refuses a changed user file on recovery and preserves it", as
 });
 
 test("fast-forward preserves a foreign edit to a newly published file on recovery", async t => {
-  const f = await fixture(t), ready = await f.store.prep(f.args);
+  const f = await fixture(t);
+  const tracked = path.join(f.target, "assets", "changed.uasset");
+  await utimes(tracked, 1, 1);
+  const ready = await f.store.prep(f.args);
   interruptOnce(f.store, "file");
   await assert.rejects(f.store.back({ merge_id: ready.merge_id, session_id: f.args.session_id }), /simulated interruption/);
   const file = path.join(f.target, "assets", "added.uasset"), foreign = Buffer.from("foreign addition edit");
@@ -292,6 +295,23 @@ test("fast-forward preserves a foreign edit to a newly published file on recover
   await assert.rejects(resumed.back({ merge_id: ready.merge_id, session_id: f.args.session_id }), /changed|conflict|diverged|foreign|stale/i);
   assert.deepEqual(await readFile(file), foreign);
   assert.equal(await git(f.target, "rev-parse", "HEAD"), f.oldHead);
+});
+
+test("read-only target status distinguishes refreshed LFS file metadata from changed asset bytes", async t => {
+  const f = await fixture(t);
+  const tracked = path.join(f.target, "assets", "changed.uasset");
+  const index = await git(f.target, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const before = await readFile(index);
+  await utimes(tracked, 1, 1);
+  const clean = await readOnlyWorktreeStatus(f.target);
+  assert.equal(clean.status, "");
+  await writeFile(tracked, newAsset);
+  await utimes(tracked, 1, 1);
+  const dirty = await readOnlyWorktreeStatus(f.target);
+  assert.equal(dirty.status, " M assets/changed.uasset\0");
+  assert.deepEqual(await readFile(index), before);
+  await assert.rejects(f.store.prep(f.args), /clean tracked index and worktree.*assets\/changed\.uasset/);
+  assert.deepEqual(await readFile(tracked), newAsset);
 });
 
 for (const phase of ["prepared", "index"] as const) {

@@ -600,6 +600,11 @@ async function safeWorktreeQuery(worktree, git, command) {
 export const safeGitStatus = async (worktree, git) => (await safeWorktreeQuery(worktree, git, ["status", "--porcelain", "--untracked-files=normal"])).toString("utf8").trim();
 /** NUL-delimited status detects edits and modes even under manifest-excluded directories. */
 export const safeGitJournalStatusRaw = (worktree, git) => safeWorktreeQuery(worktree, git, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
+/** Read Git LFS status without invoking conversion or refreshing the original index. */
+export function safeGitDiagnosticStatusRaw(worktree, git, includeIgnored, ignoreSubmodules) {
+    return safeWorktreeQuery(worktree, git, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+        "--ignore-submodules=" + ignoreSubmodules, ...(includeIgnored ? ["--ignored=matching"] : [])]);
+}
 /** The tracked worktree diff must not run repository-configured clean filters. */
 export const safeGitDiffNames = async (worktree, git) => (await safeWorktreeQuery(worktree, git, ["diff", "--no-ext-diff", "--no-textconv", "--name-only"])).toString("utf8").trim();
 /** Preserve NUL-delimited bytes for a pinned-commit versus working-tree diff. */
