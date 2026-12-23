@@ -30745,7 +30745,7 @@ async function verifyPlan(plan, git4, allowAdvanced = false) {
     try {
       await git4(["merge-base", "--is-ancestor", plan.new_head, head], plan.root);
     } catch (error2) {
-      throw new Error("Git LFS fast-forward destination no longer contains the approved result", { cause: error2 });
+      throw new Error("Git LFS fast-forward destination HEAD no longer contains the approved result", { cause: error2 });
     }
   }
   for (const change of plan.changes) {
@@ -35429,7 +35429,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.15.3" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.15.4" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

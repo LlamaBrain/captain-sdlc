@@ -613,7 +613,7 @@ async function verifyPlan(plan, git, allowAdvanced = false) {
             await git(["merge-base", "--is-ancestor", plan.new_head, head], plan.root);
         }
         catch (error) {
-            throw new Error("Git LFS fast-forward destination no longer contains the approved result", { cause: error });
+            throw new Error("Git LFS fast-forward destination HEAD no longer contains the approved result", { cause: error });
         }
     }
     for (const change of plan.changes) {

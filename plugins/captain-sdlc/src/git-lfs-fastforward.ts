@@ -463,7 +463,7 @@ async function verifyPlan(plan: LfsFastForwardPlan, git: GitReader, allowAdvance
   if (head !== plan.old_head && head !== plan.new_head) {
     if (!allowAdvanced) throw new Error("signed Git LFS fast-forward HEAD diverged");
     try { await git(["merge-base", "--is-ancestor", plan.new_head, head], plan.root); }
-    catch (error) { throw new Error("Git LFS fast-forward destination no longer contains the approved result", { cause: error }); }
+    catch (error) { throw new Error("Git LFS fast-forward destination HEAD no longer contains the approved result", { cause: error }); }
   }
   for (const change of plan.changes) {
     safeRelative(change.path);
