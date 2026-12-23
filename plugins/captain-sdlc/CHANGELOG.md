@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Isolate paired-startup recovery to one hydrated asset and allow more time for the full hosted Windows release suite (v0.18.2).
+
+- Use full local Windows qualification, focused hosted Windows checks during development, and both full hosted Windows shards for main promotion (v0.17.3).
+
 - Retain the signed merge changelog for temporary stray-file preservation (v0.12.1).
 
 ### Fixed

@@ -7,6 +7,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
+import { stoppedOwnerPid } from "./fixtures/stopped-owner.js";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { acquireAuthorizedLease, releaseAuthorizedLease } from "../src/authority.js";
@@ -109,10 +110,7 @@ async function fixture(t: TestContext, options: { hosted?: boolean; badProof?: b
     hostedTrees.set(archivedReplacement.replacement_head, await git(retained, "rev-parse", `${archivedReplacement.replacement_head}^{tree}`));
   }
 
-  const child = spawn(process.execPath, ["-e", "0"], { windowsHide: true, stdio: "ignore" });
-  const stopped = child.pid;
-  assert.ok(stopped);
-  await once(child, "exit");
+  const stopped = await stoppedOwnerPid(t);
   const leaseId = createHash("sha256").update(`merge-operation\0${ready.merge_id}`).digest("hex");
   const token = "retired-fixture-owner";
   await acquireAuthorizedLease(data, leaseId, { intentId: ready.merge_id, sessionId: historical.session_id,

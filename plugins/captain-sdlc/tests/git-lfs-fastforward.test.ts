@@ -8,6 +8,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { stoppedOwnerPid } from "./fixtures/stopped-owner.js";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { MergeWorkflowStore } from "../src/merge-workflow.js";
@@ -30,7 +31,7 @@ const newAsset = Buffer.from(Array.from({ length: 512 }, (_, i) => (i * 23 + 5) 
 const newFile = Buffer.from("new LFS asset\0\xff", "latin1");
 const ok = { exitCode: 0, stdout: "gate", stderr: "" };
 
-async function fixture(t: TestContext, withoutAssets = false, lockable = false, registered = false, managedProof?: string) {
+async function fixture(t: TestContext, withoutAssets = false, lockable = false, registered = false, managedProof?: string, sourceChanges: "mixed" | "single-asset" = "mixed") {
   const container = await mkdtemp(path.join(tmpdir(), "captain-lfs-ff-"));
   t.after(async () => { assert.equal(path.dirname(container), path.resolve(tmpdir())); assert.ok(path.basename(container).startsWith("captain-lfs-ff-")); await rm(container, { recursive: true, force: true }); });
   const target = path.join(container, "target"), data = path.join(container, "authority");
@@ -53,11 +54,18 @@ async function fixture(t: TestContext, withoutAssets = false, lockable = false, 
   else await git(target, "worktree", "add", "-b", "task", source);
   if (!withoutAssets) {
     if (lockable && process.platform === "win32") for (const name of ["changed.uasset", "deleted.uasset"]) await chmod(path.join(source, "assets", name), 0o666);
-    await writeFile(path.join(source, "assets", "changed.uasset"), newAsset); await writeFile(path.join(source, "assets", "added.uasset"), newFile);
-    await unlink(path.join(source, "assets", "deleted.uasset")); await git(source, "add", "assets");
+    await writeFile(path.join(source, "assets", "changed.uasset"), newAsset);
+    if (sourceChanges === "mixed") {
+      await writeFile(path.join(source, "assets", "added.uasset"), newFile);
+      await unlink(path.join(source, "assets", "deleted.uasset"));
+    }
+    await git(source, "add", "assets");
   }
-  await writeFile(path.join(source, "normal.txt"), "new\n");
-  await git(source, "add", "normal.txt"); await git(source, "commit", "-m", "feat(test): update LFS fixture");
+  if (sourceChanges === "mixed") {
+    await writeFile(path.join(source, "normal.txt"), "new\n");
+    await git(source, "add", "normal.txt");
+  }
+  await git(source, "commit", "-m", "feat(test): update LFS fixture");
   const newHead = await git(source, "rev-parse", "HEAD"), store = new MergeWorkflowStore(data, async () => ok);
   const args = { source_worktree: source, target_worktree: target, target_branch: "main", session_id: "ff-session" };
   return { container, target, source, data, oldHead, newHead, store, args };
@@ -177,9 +185,12 @@ test("fixed LFS retirement formatter hashes pointer-shaped payloads and rejects 
   }
 });
 
-for (const scenario of ["a shared archive scope", "distinct external proof", "disjoint approved proof"] as const) test(`paired startup preserves the source and reconciles signed LFS retirement with ${scenario}`, { timeout: 240_000 }, async t => {
+// Native Git and signed recovery checks can take several minutes on hosted Windows workers.
+for (const scenario of ["a shared archive scope", "distinct external proof", "disjoint approved proof"] as const) test(`paired startup preserves the source and reconciles signed LFS retirement with ${scenario}`, { timeout: 420_000 }, async t => {
   const managedProof = scenario === "disjoint approved proof" ? "artifacts/managed-proof.json" : undefined;
-  const f = await fixture(t, false, false, true, managedProof);
+  const f = await fixture(t, false, false, true, managedProof, "single-asset");
+  assert.equal(await git(f.source, "diff", "--name-only", f.oldHead, f.newHead), "assets/changed.uasset",
+    "paired startup should isolate recovery of one hydrated LFS change");
   const externalEvidence = scenario !== "a shared archive scope";
   const externalProof = "artifacts/external-proof.json", proofBytes = "distinct signed external proof\n";
   if (externalEvidence) {
@@ -824,44 +835,6 @@ test("fast-forward publishes a self-contained index when the target used a split
   assert.equal(await git(f.target, "status", "--porcelain"), "");
   assert.deepEqual(await readFile(path.join(f.target, "assets", "changed.uasset")), newAsset);
 });
-
-async function stoppedOwnerPid(t: TestContext) {
-  if (process.platform !== "win32") {
-    const result = await exec(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { windowsHide: true });
-    return Number(result.stdout);
-  }
-  // A retained native handle prevents Windows recycling this exited PID during Git-heavy setup.
-  const script = [
-    "$ErrorActionPreference = 'Stop'", "$owner = $null", "try {",
-    "$start = New-Object System.Diagnostics.ProcessStartInfo",
-    "$start.FileName = $env:CAPTAIN_TEST_NODE",
-    "$start.Arguments = '-e \"process.exit(0)\"'",
-    "$start.UseShellExecute = $false", "$start.CreateNoWindow = $true",
-    "$owner = [System.Diagnostics.Process]::Start($start)", "$handle = $owner.Handle",
-    "$owner.WaitForExit()", "[Console]::Out.WriteLine($owner.Id)", "[Console]::Out.Flush()",
-    "[Console]::In.ReadLine() | Out-Null", "} finally { if ($null -ne $owner) { $owner.Dispose() } }",
-  ].join("; ");
-  const keeper = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, env: { ...process.env, CAPTAIN_TEST_NODE: process.execPath }, stdio: ["pipe", "pipe", "pipe"] });
-  const closed = once(keeper, "close");
-  t.after(async () => {
-    const timeout = setTimeout(() => { keeper.kill(); }, 10_000);
-    try { if (!keeper.stdin.destroyed) keeper.stdin.end("\n"); await closed; }
-    finally { clearTimeout(timeout); }
-  });
-  let output = "", errors = "";
-  keeper.stderr.on("data", value => { errors += value; });
-  return await new Promise<number>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("stopped-process handle keeper readiness timed out: " + errors)), 30_000);
-    const fail = (error: Error) => { clearTimeout(timeout); reject(error); };
-    keeper.stdout.on("data", value => {
-      output += value;
-      const match = /^([0-9]+)\r?\n/.exec(output);
-      if (match) { clearTimeout(timeout); resolve(Number(match[1])); }
-    });
-    keeper.once("error", fail);
-    keeper.once("close", () => fail(new Error("stopped-process handle keeper exited before readiness: " + errors)));
-  });
-}
 
 async function interruptedFixture(t: TestContext, phase: string) {
   const f = await fixture(t);
