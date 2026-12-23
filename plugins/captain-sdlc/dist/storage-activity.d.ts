@@ -3,6 +3,10 @@ export type OrdinaryActivityGeneration = {
     revision: number;
     generation: string;
 };
+type MutationKind = "lifecycle" | "producer" | "compaction";
+export declare function ordinaryStorageMutationId(registration: WorktreeRegistration): string;
+/** The short fence serializes filesystem changes while the task retains its branch reservation. */
+export declare function withOrdinaryStorageMutation<T>(dataRoot: string, registration: WorktreeRegistration, kind: MutationKind, run: (assertLease: () => Promise<void>, revision: number, stoppedCompaction: boolean) => Promise<T>): Promise<T>;
 export declare function captureOrdinaryActivity(dataRoot: string, registration: WorktreeRegistration): Promise<{
     revision: number;
     generation: string;
@@ -17,3 +21,4 @@ export declare function releaseStoppedOrdinaryTopicRetirement(dataRoot: string, 
 export declare function withOrdinaryTopicRetirement<T>(dataRoot: string, registration: WorktreeRegistration, approval: string, validateApproval: () => Promise<void>, run: (assertLease: () => Promise<void>) => Promise<T>): Promise<T>;
 /** Only explicit completion of the selected task can release its active reservation. */
 export declare function finishOrdinaryActivity(dataRoot: string, registration: WorktreeRegistration): Promise<void>;
+export {};

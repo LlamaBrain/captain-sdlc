@@ -18,6 +18,7 @@ import { diagnoseMergeTarget } from "./target-diagnostics.js";
 import { formatIntentDisplay, isNamedIntentBranch, newIntentDisplay, safeTaskTitle } from "./intent-display.js";
 import { auditRepository } from "./repository-audit.js";
 import { lookupRepositoryIntent } from "./intent-lookup.js";
+import { createRetainedLifecycleStorage } from "./worktree-compaction-driver.js";
 export const taskIdSchema = z.string().regex(/^[A-Za-z0-9._#-]+$/);
 export type CaptainBeginStage = "reservation" | "lease-acquired" | "worktree-created" | "run" | "permit" | "active";
 export type ClientOwnerArgs = { client_pid?: number; close_token_hash?: string };
@@ -37,6 +38,9 @@ export async function captainBegin(store: LifecycleStore, { intent_id, objective
     return store.status(activated.intentId);
   }
   const identified = await dependencies.repositoryIdentity(project_root, operation.targetBranch, operation.targetOid), policy = await dependencies.loadPolicy(identified.projectRoot, identified.baseHead, plan_paths, hitl_checks), repository = await store.checkpointBeginRepository(operation, identified, policy);
+  const compactionRecovery = await store.resumeRepositoryCompactions(repository.commonGitDir)
+    .then(operations => operations.length ? { operations } : undefined)
+    .catch(error => ({ error: (error as Error).message }));
   const retirementRecovery = dependencies.storageDataRoot
     ? await new MergeWorkflowStore(dependencies.storageDataRoot).resumeRepositoryRetirements(repository.commonGitDir, identified.invocationWorktree ?? identified.projectRoot)
       .then(operations => operations.length ? { operations } : undefined)
@@ -50,7 +54,8 @@ export async function captainBegin(store: LifecycleStore, { intent_id, objective
   await dependencies.afterStage?.("worktree-created");
   await store.checkpointBeginWorkspace(operation, workspace);
   const run = await store.checkpointBeginRun(operation, policy); await dependencies.afterStage?.("run"); await store.checkpointBeginActive(operation); await dependencies.afterStage?.("active"); const activatedRun = await store.checkpointBeginActivated(operation); await store.checkpointBeginPermit(operation, activatedRun); await dependencies.afterStage?.("permit"); const result = await store.status(operation.intentId); await bindClientOwner(store, result, { client_pid, close_token_hash });
-  return retirementRecovery ? { ...result, retirement_recovery: retirementRecovery } : result;
+  return { ...result, ...(retirementRecovery ? { retirement_recovery: retirementRecovery } : {}),
+    ...(compactionRecovery ? { compaction_recovery: compactionRecovery } : {}) };
   });
 }
 export { captainCancelFailedBegin };
@@ -151,11 +156,11 @@ export async function captainResume(store: LifecycleStore, resumeIntentId: strin
   }
   const resumed = await store.resume(resumeIntentId);
   await bindClientOwner(store, resumed, client);
-  if (recoverCandidate && prepared && resumed.preparedCommit) return captainCommit(store, {
+  const current = recoverCandidate && prepared && resumed.preparedCommit ? await captainCommit(store, {
     intent_id: resumed.intentId, paths: prepared.paths, subject: prepared.subject,
     task_outcome: prepared.taskOutcome, final: prepared.final, breaking_description: prepared.breakingDescription,
-  });
-  return store.status(resumed.intentId);
+  }) : await store.status(resumed.intentId);
+  return resumed.storage_compaction ? { ...current, storage_compaction: resumed.storage_compaction } : current;
 }
 export type CaptainCommitDependencies = { applyPreparedCommit: typeof applyPreparedCommit; assertWorktreeBinding: typeof assertWorktreeBinding; commitAtomic: typeof commitAtomic; commitEvidence: typeof commitEvidence; reconcilePreparedCommit: typeof reconcilePreparedCommit };
 const commitDependencies: CaptainCommitDependencies = { applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, reconcilePreparedCommit };
@@ -294,11 +299,11 @@ export async function captainAbortMerge(store: LifecycleStore, { intent_id }: { 
 export async function startCaptainMcp() {
 const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
 const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
-const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessionOwner });
+const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessionOwner, retainedStorage: createRetainedLifecycleStorage(dataRoot) });
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.15.2" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.17.0" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
