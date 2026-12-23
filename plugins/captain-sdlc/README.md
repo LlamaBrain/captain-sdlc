@@ -248,6 +248,34 @@ npm run typecheck
 npm run smoke
 ```
 
+### Native Windows qualification
+
+From the plugin directory on Windows, install the locked dependencies and run the
+full local qualification before publishing a Captain change.
+
+```powershell
+npm.cmd ci
+npm.cmd run qualify:windows
+```
+
+This runs the type check, complete native test suite, packaged launcher tests,
+and package and merge smokes. The full native TAP report is written to
+`Temp/automation-scratch/package-test.tap` in this directory. Preserve the signed
+Captain gate evidence for the commit being published.
+
+GitHub Actions runs the full Ubuntu suite and smokes on development PRs and
+pushes to `dev`. Its Windows development job checks real symlinks, native ACLs,
+LFS index-lock recovery, process ownership and junctions, then runs the packaged
+launcher tests and LFS smoke. The `test:windows:hosted` command requires a pass
+for every selected case. Symlink tests may skip in the full local suite when the
+local Windows account cannot create symlinks. A skip in the hosted focused job
+fails qualification.
+
+For changes covered by the plugin workflow, both full hosted Windows shards run
+on PRs targeting `main` and pushes to `main`. The first shard and Ubuntu also run
+the full package and merge smokes. The development check appears as
+`plugin (windows native)` in GitHub.
+
 ## Installation
 
 New worktrees use bounded generated output slots and automatic cleanup after a

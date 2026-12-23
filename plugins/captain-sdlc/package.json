@@ -1,11 +1,13 @@
 {
   "name": "@captain-sdlc/codex-plugin",
-  "version": "0.17.2",
+  "version": "0.17.3",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild src/server.ts --bundle --platform=node --format=esm --outfile=dist/server.js && node scripts/build-windows-launcher.mjs",
     "test:windows": "node --test tests/windows-launcher.test.mjs",
+    "test:windows:hosted": "node scripts/windows-native-ci.mjs",
+    "qualify:windows": "npm run typecheck && npm test && npm run test:windows && npm run smoke && npm run smoke:merge",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "pretest": "node -e \"require('node:fs').mkdirSync('Temp/automation-scratch', { recursive: true })\"",
     "test": "npm run build && node --import tsx --test --test-concurrency=4 --test-reporter=tap --test-reporter=tap --test-reporter-destination=stdout --test-reporter-destination=Temp/automation-scratch/package-test.tap tests/*.test.ts",
