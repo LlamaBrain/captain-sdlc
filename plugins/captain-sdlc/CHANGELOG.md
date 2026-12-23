@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Verify native relative symlink targets independently of the exact staged Git link (v0.17.2).
 - Retire verified hydrated Git LFS checkouts through native Git with a bundled clean-only pointer formatter and repository filter commands disabled (v0.15.5).
 - Exercise native Windows Git LFS ACL inheritance without PowerShell module autoloading and split the Windows CI test files across two runners (v0.15.5).
 - Identify a divergent destination HEAD in the Git LFS recovery refusal while preserving its current commit (v0.15.4).

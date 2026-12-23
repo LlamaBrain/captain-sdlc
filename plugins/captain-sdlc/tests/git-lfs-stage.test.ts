@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -107,6 +107,23 @@ test("explicit deletion resolves LFS and ordinary modify/delete conflicts safely
   await assertNoMarker(marker);
 });
 
+function assertNativeSymlinkTarget(
+  file: string,
+  before: Buffer,
+  after: Buffer,
+  target: string,
+  pathImplementation: Pick<typeof path, "dirname" | "resolve"> = path,
+) {
+  assert.deepEqual(after, before);
+  assert.equal(pathImplementation.resolve(pathImplementation.dirname(file), after.toString()), target);
+}
+
+test("Windows native symlink target preserves the bytes returned by readlink", () => {
+  const before = Buffer.from("..\\other.txt");
+  const after = Buffer.from("..\\other.txt");
+  assertNativeSymlinkTarget("C:\\fixture\\assets\\ordinary-link", before, after, "C:\\fixture\\other.txt", path.win32);
+});
+
 test("ordinary symlink staging records the link without following it", async t => {
   const root = await fixture(t), file = path.join(root, "assets", "ordinary-link");
   await unlink(path.join(root, ".gitattributes")); await git(root, "add", "-u", ".gitattributes"); await git(root, "commit", "-m", "use ordinary Git");
@@ -114,10 +131,13 @@ test("ordinary symlink staging records the link without following it", async t =
   catch (error: any) { if (["EPERM", "EACCES", "ENOTSUP"].includes(error.code)) return t.skip(`creating symlinks is unavailable: ${error.code}`); throw error; }
   await git(root, "config", "core.symlinks", "true");
   const marker = await hostileLfsFilter(root);
+  const before = await readlink(file, { encoding: "buffer" });
   await stageLfsSelection(root, ["assets/ordinary-link"], captainGit);
   assert.match(await git(root, "ls-files", "--stage", "--", "assets/ordinary-link"), /^120000 /);
   assert.equal(await git(root, "show", ":assets/ordinary-link"), "../other.txt");
-  assert.equal(await readlink(file), "../other.txt");
+  const target = path.join(root, "other.txt");
+  assertNativeSymlinkTarget(file, before, await readlink(file, { encoding: "buffer" }), target);
+  assert.equal(await realpath(file), await realpath(target));
   await assertNoMarker(marker);
 });
 
