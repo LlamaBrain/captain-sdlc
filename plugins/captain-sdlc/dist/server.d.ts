@@ -38,7 +38,53 @@ export type CaptainBeginDependencies = {
     storageDataRoot?: string;
     afterStage?: (stage: CaptainBeginStage) => Promise<void>;
 };
-export declare function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies?: CaptainBeginDependencies): Promise<Run>;
+export declare function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies?: CaptainBeginDependencies): Promise<Run | {
+    retirement_recovery: {
+        operations: import("./merge-workflow.js").RetirementRecovery[];
+    } | {
+        error: string;
+    };
+    user_request?: import("./user-request.js").UserRequestStatus;
+    schemaVersion: 1 | 2;
+    revision: number;
+    previousRevisionSha256?: string;
+    runId: string;
+    operationToken: string;
+    intentId: string;
+    sessionId: string;
+    turnId: string;
+    activationToken?: string;
+    taskId?: string;
+    objective: string;
+    projectRoot: string;
+    worktreePath: string;
+    baseHead: string;
+    branch: string;
+    targetBranch?: string;
+    commonGitDir: string;
+    gitDir: string;
+    leaseId?: string;
+    leaseToken?: string;
+    sessionLeaseId?: string;
+    sessionLeaseToken?: string;
+    profile: import("./lifecycle.js").Profile;
+    visualRequired: boolean;
+    startedAt: string;
+    phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+    status: "running" | "paused" | "green" | "red";
+    policy: import("./lifecycle.js").ProjectPolicy;
+    documentationScope?: import("./documentation-scope.js").DocumentationScope;
+    taskTicket?: import("./lifecycle.js").TaskTicket;
+    preparedMerges?: import("./workspace.js").PreparedMerge[];
+    mutationOperation?: import("./lifecycle.js").WorktreeMutationOperation;
+    commitOperation?: import("./lifecycle.js").CommitOperation;
+    preparedCommit?: import("./lifecycle.js").PreparedCommit;
+    terminalCommit?: import("./lifecycle.js").TerminalCommit;
+    committedState?: import("./lifecycle.js").SourceState;
+    accountedCommit?: import("./lifecycle.js").AccountedCommit;
+    continuityState?: import("./lifecycle.js").SourceState;
+    evidence: Array<Record<string, unknown>>;
+}>;
 export { captainCancelFailedBegin };
 export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
     activeRuns: Pick<Run, "status" | "intentId" | "branch" | "projectRoot" | "worktreePath" | "phase" | "sessionId" | "turnId" | "taskId">[];

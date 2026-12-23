@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LifecycleStore, type GateRunner, type StateProbe } from "../src/lifecycle.js";
@@ -12,6 +13,30 @@ const policy = { profile: "feature" as const, visualRequired: false, commands: {
 const binding = (root: string, worktree: string, branch = `captain/${path.basename(worktree)}`) => ({ branch, commonGitDir: path.join(root, ".git"), gitDir: path.join(root, ".git", "worktrees", path.basename(worktree)) });
 const boundState = (root: string, worktree: string, head: string, tree: string, status = "", branch = `captain/${path.basename(worktree)}`) => ({ head, tree, status, branch, branchHead: head, commonGitDir: path.join(root, ".git"), topLevel: worktree, gitDir: path.join(root, ".git", "worktrees", path.basename(worktree)) });
 const probe: StateProbe = async (cwd) => { const root = path.resolve(cwd, "..", "..", ".."); return boundState(root, cwd, "a".repeat(40), "c".repeat(40)); };
+
+test("repository-scoped ownership discovery preserves strict validation of its own signed run history", async t => {
+  const container = await temp(), foreign = path.join(container, "foreign"), data = path.join(container, "authority");
+  t.after(async () => {
+    assert.equal(path.dirname(container), path.resolve(tmpdir()));
+    assert.ok(path.basename(container).startsWith("captain-codex-"));
+    await rm(container, { recursive: true });
+  });
+  await mkdir(foreign);
+  const worktree = path.join(foreign, ".captain-sdlc", "worktrees", "legacy");
+  const store = new LifecycleStore(data, runner({}), probe);
+  await store.markIntent({ intentId: "foreign-legacy", sessionId: "legacy", turnId: "start", projectRoot: foreign, prompt: "legacy task" });
+  const run = await store.begin({ intentId: "foreign-legacy", objective: "legacy task", projectRoot: foreign,
+    worktreePath: worktree, baseHead: "a".repeat(40), ...binding(foreign, worktree), policy });
+  const stored = await readAuthorized<Record<string, unknown>>(data, "run-revisions", `foreign-legacy-${run.revision}`);
+  const previousRevisionSha256 = createHash("sha256").update(JSON.stringify(stored)).digest("hex");
+  await writeAuthorized(data, "run-revisions", `foreign-legacy-${run.revision + 1}`, {
+    ...stored, revision: run.revision + 1, previousRevisionSha256, schemaVersion: 2, phase: "implement",
+    documentationScope: { schemaVersion: 2 }
+  });
+  await assert.rejects(store.doctor(), /signed run documentation schema transition/);
+  assert.deepEqual(await store.doctor(path.join(container, "unrelated", ".git")), { activeRuns: [], pausedHandoffs: [] });
+  await assert.rejects(store.doctor(run.commonGitDir), /signed run documentation schema transition/);
+});
 
 test("one-time intent starts one idempotent owned run and rejects changed replay arguments", async () => {
   const root = await temp(); const data = await temp();

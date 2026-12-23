@@ -6,7 +6,7 @@ import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnap
 import { git } from "./workspace.js";
 import { intentBranchDisambiguator } from "./intent-display.js";
 import { LifecycleStore, type Run } from "./lifecycle.js";
-import { assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
+import { assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
 import { BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { createBeginDiagnosticAdapter } from "./begin-diagnostic-adapter.js";
 import { verifiedFailedBeginCancellationMarker } from "./failed-begin-cancellation.js";
@@ -600,7 +600,7 @@ async function leaseInventory(root: string): Promise<Array<{ id: string; snapsho
   const snapshots = await Promise.all([...ids].map(async id => ({ id: safeId(id), snapshot: await readAuthorizedLeaseSnapshotReadOnly<Payload>(root, safeId(id)) })));
   return snapshots.filter((entry): entry is { id: string; snapshot: Lease } => Boolean(entry.snapshot));
 }
-async function inventory(root: string, buckets = signedBuckets): Promise<Entry[]> {
+async function inventory(root: string, buckets = signedBuckets, validateRunRevision = assertRunRevisionTransition): Promise<Entry[]> {
   const entries: Entry[] = [], byBucket = new Map<string, Map<string, Entry>>();
   for (const bucket of buckets) {
     const map = new Map<string, Entry>(); byBucket.set(bucket, map);
@@ -623,7 +623,7 @@ async function inventory(root: string, buckets = signedBuckets): Promise<Entry[]
       for (const revision of numbers) {
         const entry = revisions.get(`${id}-${revision}`)!, current = entry.value, mark = marks.get(`${id}-${revision}`)?.value;
         if (!mark || current[idField] !== id || current.revision !== revision || current[previousField] !== (previous ? digest(previous) : undefined) || mark[idField] !== id || mark.revision !== revision || mark[hashField] !== digest(current)) throw new Error("signed ownership revision chain or watermark is invalid");
-        if (kind === "run") assertRunRevisionTransition(previous as Run | undefined, current as Run);
+        if (kind === "run") validateRunRevision(previous as Run | undefined, current as Run);
         if (revision < numbers.length - 1) obsolete.add(entry);
         previous = current;
       }
@@ -646,5 +646,5 @@ export const readAuthorityInventory = (root: string) => inventory(root, [...sign
   "worktree-creations", "worktree-registrations", "worktree-cleanup-attempts", "worktree-cleanup-completions",
   "worktree-cleanup-plans", "ordinary-worktree-completions", "failed-begin-operator-results",
   "branch-lease-repossession-results",
-]);
+], assertHistoricalOwnershipRunRevisionTransition);
 export const readLeaseInventory = leaseInventory;

@@ -21,6 +21,12 @@ Two orthogonal axes (ADR-0002 — *SemVer is process, milestones are design*):
 - [ ] The DAG is acyclic.
 - [ ] Every MRC release milestone has a gate (M-cluster) and a criterion.
 
+## CAP-001 worktree lifecycle
+
+CAP-001 is in integration and qualification. The primary Captain checkout uses `dev`. Six approved historical worktrees and two hosted topic refs were retired after checking integration, local work, ownership, dependencies, and available proof. G04 prepared commits landed through PR #14 at `c62d1fe05eabda455ab32cd49dbcf913cf29c301`. G05 Git LFS has an independent signed repair and qualification scope. Historical sources with active reservations, unresolved scope, or missing exact proof remain protected.
+
+The lifecycle scope covers separate integration and retirement outcomes, durable evidence, and recovery when a new task starts in the same repository. Completion requires scoped CI and an installed-runtime run that recovers after hosted acceptance and each cleanup step. See [CAP-001 worktree retirement](./plugins/captain-sdlc/docs/cap-001-retirement.md).
+
 ## 1.0 Thesis
 Captain SDLC is a series of independently-versioned tools — like a swiss army knife — that enable creatives to smooth away the processy bits of solo Unity game development that do matter (SemVer maintenance, roadmaps, mechanical QA, contract enforcement) but don't deserve human attention. Each tool bridges idea-space to plan-space via Socratic interview. Tools eat the process; the human eats the design. — anchor: `./README.md`
 

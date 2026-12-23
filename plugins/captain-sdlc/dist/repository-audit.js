@@ -6,6 +6,7 @@ import { branchLeaseGeneration, branchLeaseResourceId, readAuthorityInventory, r
 import { verifiedFailedBeginCancellationMarker } from "./failed-begin-cancellation.js";
 import { formatIntentDisplay } from "./intent-display.js";
 import { LifecycleStore } from "./lifecycle.js";
+import { recordedRetirement } from "./merge-workflow.js";
 import { diagnoseMergeTarget } from "./target-diagnostics.js";
 import { gitRaw, readOnlyWorktreeStatus, withReadOnlyGit } from "./workspace.js";
 const hash = (input) => createHash("sha256").update(input).digest("hex");
@@ -178,6 +179,15 @@ async function readCaptainInventory(dataRoot, probeResource) {
     const [entries, leases] = await Promise.all([readAuthorityInventory(dataRoot), readLeaseInventory(dataRoot)]);
     return { entries: entries.sort((a, b) => a.bucket.localeCompare(b.bucket) || a.id.localeCompare(b.id)),
         leases: leases.sort((a, b) => a.id.localeCompare(b.id)) };
+}
+function authorityFingerprint(authority) {
+    const fingerprint = createHash("sha256");
+    for (const record of authority.entries)
+        fingerprint.update(JSON.stringify(record)).update("\0");
+    fingerprint.update("\0");
+    for (const lease of authority.leases)
+        fingerprint.update(JSON.stringify(lease)).update("\0");
+    return fingerprint.digest("hex");
 }
 function groups(records, bucket) {
     return records.filter(entry => entry.bucket === bucket && !entry.historical);
@@ -490,12 +500,12 @@ async function auditBoundRepository(dataRoot, args, access) {
         gaps.push(finding(code === "EACCES" || code === "EPERM" ? "authority_access_denied" : code === "ENOENT" ? "authority_unavailable" : "authority_inconsistent", "The Captain authority store or signed history could not be verified.", operatorCommand));
         return empty("incomplete");
     }
-    const { entries: records, leases } = authority;
+    const authorityAtStart = authorityFingerprint(authority);
     const worktrees = await Promise.all(git.worktrees.map(item => inspectWorktree(item, repository.common_git_dir)));
     if (worktrees.some(item => item.inspection !== "verified"))
         gaps.push(finding("worktree_coverage_gap", "At least one registered Git worktree could not be fully inspected.", "Review the affected checkout rows and verify their original paths."));
-    const context = { dataRoot, repository, git, records, leases, worktrees, target: baseTarget, targetOverride: Boolean(args.target_ref) };
-    const registeredValues = [...groups(records, "worktree-creations"), ...groups(records, "worktree-registrations")]
+    const context = { dataRoot, repository, git, records: authority.entries, leases: authority.leases, worktrees, target: baseTarget, targetOverride: Boolean(args.target_ref) };
+    const registeredValues = [...groups(context.records, "worktree-creations"), ...groups(context.records, "worktree-registrations")]
         .filter(entry => boundToRepo(entry.value, repository.common_git_dir, git.worktrees))
         .map(entry => entry.value);
     const registrations = [...new Map(registeredValues.map(item => [item.worktree_path + "\0" + item.intent_id, item])).values()];
@@ -514,6 +524,7 @@ async function auditBoundRepository(dataRoot, args, access) {
         target_checkout: operation.target_worktree, target_ref: localRef(operation.target_branch),
         state: operation.state, source_pin: operation.source_binding?.head,
         target_pin: operation.target_binding?.head, revision: operation.revision,
+        retirement: recordedRetirement(operation),
     }));
     const shared_blockers = resources.filter(resource => resource.dependents.length > 0);
     const targetRefs = new Set(merge_operations.filter(operation => operation.state !== "merged").map(operation => operation.target_ref));
@@ -531,7 +542,7 @@ async function auditBoundRepository(dataRoot, args, access) {
                 .map(operation => localRef(operation.source_binding.branch))
                 .filter(source => source !== ref && git.refs.some(candidate => candidate.ref === source)))];
         try {
-            target_diagnostics.push(await diagnoseMergeTarget(dataRoot, { target_worktree: checkout, target_ref: ref, session_id: args.session_id, source_refs }, access));
+            target_diagnostics.push(await diagnoseMergeTarget(dataRoot, { target_worktree: checkout, target_ref: ref, session_id: args.session_id, source_refs }, access, context.records));
         }
         catch {
             gaps.push(finding("target_diagnosis_unavailable", "The checked-out target could not be verified for " + ref + ".", "Rerun the read-only target diagnostic with the exact checkout and full ref."));
@@ -550,6 +561,9 @@ async function auditBoundRepository(dataRoot, args, access) {
         recorded_missing_checkouts: registrations.filter(record => !worktrees.some(tree => samePath(tree.checkout, record.worktree_path)))
             .map(record => ({ intent_id: record.intent_id, checkout: record.worktree_path })),
     };
+    context.records = [];
+    context.leases = [];
+    authority = undefined;
     let changed_during_inspection = false;
     try {
         await access.afterSnapshot?.();
@@ -557,7 +571,7 @@ async function auditBoundRepository(dataRoot, args, access) {
             readGitInventory(repository.checkout), readCaptainInventory(dataRoot, probeResource),
             Promise.all(git.worktrees.map(item => inspectWorktree(item, repository.common_git_dir))),
         ]);
-        changed_during_inspection = digest(afterGit) !== digest(git) || digest(afterAuthority) !== digest(authority) ||
+        changed_during_inspection = digest(afterGit) !== digest(git) || authorityFingerprint(afterAuthority) !== authorityAtStart ||
             digest(afterWorktrees) !== digest(worktrees) || worktrees.some(item => item.inspection === "changed") ||
             target_diagnostics.some(item => item.changed_during_inspection);
     }
@@ -565,6 +579,8 @@ async function auditBoundRepository(dataRoot, args, access) {
         changed_during_inspection = true;
     }
     if (changed_during_inspection) {
+        // Reused per-target evidence depends on this same signed snapshot.
+        target_diagnostics.length = 0;
         const blocker = finding("snapshot_changed", "Git or signed Captain evidence changed while the audit was running.", "Repeat the read-only audit against a stable snapshot.");
         gaps.push(blocker);
         for (const row of intents) {

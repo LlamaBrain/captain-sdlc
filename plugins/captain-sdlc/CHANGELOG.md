@@ -8,6 +8,12 @@
 
 ### Fixed
 
+- Enforce the pinned destination retirement policy and retain precise hosted verification blockers (v0.15.1).
+
+- Recover a stopped direct merge after its destination advances, and preserve predecessors with an outstanding required archive (v0.15.1).
+
+- Reuse authenticated snapshots for repository audit diagnostics and bound authenticated hosted Git requests (v0.15.1).
+
 - Rebuild the prepared-commit distribution from the governed checkout's own dependencies and canonical line endings (v0.14.2).
 
 - Preserve unrelated staged, unstaged and untracked work while signing and recovering non-final prepared commits (v0.14.1).
@@ -21,6 +27,11 @@
 - Normalize migration sources and patch context formatting so hardened Git merge verification passes consistently across platforms (v0.11.1).
 
 ### Added
+
+- Prepare an authorized shared GitHub squash before the protected review workflow and resume signed retirement after verified integration (v0.15.2).
+- Persist approved source retirement before integration and resume verified cleanup during an unrelated Begin in the same repository (v0.15.0).
+- Verify hosted squash results against exact PR identity, checked source, and durable request evidence. Allow explicitly configured exact topic ref pruning after verified checkout removal (v0.15.0).
+- Preserve selected reference files in a configurable archive. Keep ordinary storage recovery and legacy ownership inspection within their existing authority boundaries (v0.15.0).
 
 - Support hash-pinned native release checks, authenticated compatibility decisions, and pinned detached preview output slots for release coordinators (v0.14.0).
 

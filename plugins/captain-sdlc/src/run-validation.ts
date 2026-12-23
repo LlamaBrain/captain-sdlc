@@ -13,15 +13,29 @@ export function isSupportedRunSchema(value: unknown): boolean {
 }
 
 export function assertRunRevisionTransition(previous: Run | undefined, current: Run): void {
+  assertRevisionTransition(previous, current, false);
+}
+
+/** Recognize older, authenticated documentation receipts for read-only ownership inventory. */
+export function assertHistoricalOwnershipRunRevisionTransition(previous: Run | undefined, current: Run): void {
+  assertRevisionTransition(previous, current, true);
+}
+
+function assertRevisionTransition(previous: Run | undefined, current: Run, ownershipOnly: boolean): void {
   if (!previous) {
     if (current.schemaVersion !== 1 || current.documentationScope || current.accountedCommit) throw new Error("initial signed run must use ordinary schema before documentation classification or commit accounting");
     return;
   }
   const scope = current.documentationScope;
+  const scopeVersion = (scope as { schemaVersion: number } | undefined)?.schemaVersion;
+  const hydration = scope && "verifiedUnityHydration" in scope ? scope.verifiedUnityHydration : undefined;
+  const historicalHydration = ownershipOnly && scopeVersion === 2 &&
+    typeof hydration === "object" && hydration !== null && "schemaVersion" in hydration && hydration.schemaVersion === 1;
+  const recognizedScope = scopeVersion === 1 && (!ownershipOnly || hydration === undefined) || historicalHydration;
   const documentationMigration = previous.schemaVersion === 1 && current.schemaVersion === 2
     && previous.phase === "tdd_red" && current.phase === "implement"
     && previous.status === "running" && current.status === "running"
-    && !previous.documentationScope && scope?.schemaVersion === 1
+    && !previous.documentationScope && scope !== undefined && recognizedScope
     && scope.expectedHead === executionHead(previous)
     && scope.policySha256 === digest(JSON.stringify(previous.policy))
     && scope.sessionId === previous.sessionId && scope.turnId === previous.turnId
@@ -34,6 +48,7 @@ export function assertRunRevisionTransition(previous: Run | undefined, current: 
   // Version 2 fences older runtimes: their immutable-schema guard rejects this
   // transition before they can commit without understanding documentation scope.
   if (![1, 2].includes(current.schemaVersion) || (current.schemaVersion === 2) !== Boolean(scope)
+    || (ownershipOnly && current.schemaVersion === 2 && !recognizedScope)
     || (previous.schemaVersion !== current.schemaVersion && !documentationMigration))
     throw new Error("signed run documentation schema transition is invalid");
   const stable = (run: Run) => ({ runId: run.runId, operationToken: run.operationToken, intentId: run.intentId,

@@ -37,6 +37,11 @@ export async function captainBegin(store: LifecycleStore, { intent_id, objective
     return store.status(activated.intentId);
   }
   const identified = await dependencies.repositoryIdentity(project_root, operation.targetBranch, operation.targetOid), policy = await dependencies.loadPolicy(identified.projectRoot, identified.baseHead, plan_paths, hitl_checks), repository = await store.checkpointBeginRepository(operation, identified, policy);
+  const retirementRecovery = dependencies.storageDataRoot
+    ? await new MergeWorkflowStore(dependencies.storageDataRoot).resumeRepositoryRetirements(repository.commonGitDir, identified.invocationWorktree ?? identified.projectRoot)
+      .then(operations => operations.length ? { operations } : undefined)
+      .catch(error => ({ error: (error as Error).message }))
+    : undefined;
   const lease = await store.ensureBeginTargetLease(operation, repository); await dependencies.afterStage?.("lease-acquired"); await store.checkpointBeginLease(operation, repository, lease);
   const workspace = await dependencies.ensureWorktree(repository.projectRoot, repository.baseHead, intent_id, operation.targetBranch, repository.commonGitDir, dependencies.storageDataRoot, identified.invocationWorktree ?? project_root, operation.generatedBranch);
   if (!operation.targetBranch && operation.generatedBranch && !isNamedIntentBranch(workspace.branch, operation.generatedBranch)) {
@@ -44,7 +49,8 @@ export async function captainBegin(store: LifecycleStore, { intent_id, objective
   }
   await dependencies.afterStage?.("worktree-created");
   await store.checkpointBeginWorkspace(operation, workspace);
-  const run = await store.checkpointBeginRun(operation, policy); await dependencies.afterStage?.("run"); await store.checkpointBeginActive(operation); await dependencies.afterStage?.("active"); const activatedRun = await store.checkpointBeginActivated(operation); await store.checkpointBeginPermit(operation, activatedRun); await dependencies.afterStage?.("permit"); const result = await store.status(operation.intentId); await bindClientOwner(store, result, { client_pid, close_token_hash }); return result;
+  const run = await store.checkpointBeginRun(operation, policy); await dependencies.afterStage?.("run"); await store.checkpointBeginActive(operation); await dependencies.afterStage?.("active"); const activatedRun = await store.checkpointBeginActivated(operation); await store.checkpointBeginPermit(operation, activatedRun); await dependencies.afterStage?.("permit"); const result = await store.status(operation.intentId); await bindClientOwner(store, result, { client_pid, close_token_hash });
+  return retirementRecovery ? { ...result, retirement_recovery: retirementRecovery } : result;
   });
 }
 export { captainCancelFailedBegin };
@@ -292,7 +298,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessi
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.14.2" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.15.2" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -485,8 +491,13 @@ for (const name of ["captain_merge_prep", "captain_merge_begin"]) {
   server.registerTool(name, mergePrepConfig, async args => guardedMerge(() => merges.prep(args), args));
 }
 const mergeBackConfig = {
-  description: "Merge Back: under matching user integration authorization, verify an existing signed Merge Prep receipt and fast-forward its prepared source into the pinned target. Retain Prep gates at their tested revision; do not rerun them or modify prior implementation proof.",
-  inputSchema: { merge_id: z.string().min(1), session_id: z.string().min(1).max(256), source_worktree: z.string().optional(), target_worktree: z.string().optional(), target_branch: z.string().optional(), finalization: mergeFinalizationSchema }
+  description: "Under matching user integration authorization, verify signed Merge Prep and integrate the prepared source. A destination policy may opt into a specified GitHub squash. Retain Prep gates at their tested revision and resume existing retirement from the signed operation.",
+  inputSchema: { merge_id: z.string().min(1), session_id: z.string().min(1).max(256), source_worktree: z.string().optional(), target_worktree: z.string().optional(), target_branch: z.string().optional(), finalization: mergeFinalizationSchema,
+    hosted: z.union([
+      z.object({ mode: z.literal("prepare-external"), pull_request: z.number().int().positive() }).strict(),
+      z.object({ mode: z.literal("submit").optional(), pull_request: z.number().int().positive(),
+        title: z.string().min(1).max(256), message: z.string().max(12000) })
+    ]).optional() }
 };
 for (const name of ["captain_merge_back", "captain_merge_finish"]) {
   server.registerTool(name, mergeBackConfig, async args => guardedMerge(() => merges.back(args), args));

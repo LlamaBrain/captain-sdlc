@@ -33,6 +33,7 @@ export type AuthorizationQuery = {
     intentId?: string;
     operation?: UserAuthorization["operation"];
     targetBranch?: string;
+    sourceBranch?: string;
 };
 export declare function parseUserAuthorizations(prompt: string): UserAuthorization[];
 export declare function recordUserAuthorizations(data: string, input: RecordInput): Promise<AuthorizationReceipt[]>;

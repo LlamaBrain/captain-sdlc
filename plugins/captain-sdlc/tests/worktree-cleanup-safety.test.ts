@@ -113,6 +113,22 @@ test("cleanup refuses a missing explicitly requested report before deleting the 
   assert.equal(await exists(f.source), true); assert.equal(await exists(f.completion), false);
 });
 
+test("a cleanup retry keeps new proof outside an interrupted archive plan", async t => {
+  const f = await fixture(t, true);
+  const plan = path.join(f.data, "worktree-cleanup-plans", f.id + ".json");
+  const interrupted = await cleanupRegisteredWorktrees(f.data, f.target, [f.candidate], async () => {
+    if (await exists(plan)) throw new Error("fixture interrupted after archive plan");
+  });
+  assert.equal(interrupted.retained_worktrees.length, 1);
+  const later = path.join(f.source, "Artifacts/second.json");
+  await writeFile(later, '{"capture":"new proof"}\n');
+  const retried = await cleanupRegisteredWorktrees(f.data, f.target,
+    [{ ...f.candidate, evidencePaths: ["Artifacts/report.json", "Artifacts/second.json"] }]);
+  assert.deepEqual(retried.removed_worktrees, []);
+  assert.match(retried.retained_worktrees[0]?.reason ?? "", /scope or contents changed/);
+  assert.equal(await readFile(later, "utf8"), '{"capture":"new proof"}\n');
+});
+
 test("cleanup archive tampering invalidates its signed completion", async t => {
   const f = await fixture(t, true), result = await cleanupRegisteredWorktrees(f.data, f.target, [f.candidate]);
   assert.deepEqual(result.removed_worktrees, [f.source]); await writeFile(f.archive, "tampered\n");

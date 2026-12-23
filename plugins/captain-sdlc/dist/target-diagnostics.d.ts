@@ -1,3 +1,4 @@
+import { type AuthorityInventoryEntry } from "./branch-lease-recovery.js";
 export type TargetDiagnosticArgs = {
     target_worktree: string;
     target_ref: string;
@@ -6,7 +7,7 @@ export type TargetDiagnosticArgs = {
 };
 export declare function diagnoseMergeTarget(dataRoot: string, input: TargetDiagnosticArgs, access: {
     operator: boolean;
-}): Promise<{
+}, checkedInventory?: AuthorityInventoryEntry[]): Promise<{
     read_only: boolean;
     captain_green: boolean;
     inspected_at: string;
