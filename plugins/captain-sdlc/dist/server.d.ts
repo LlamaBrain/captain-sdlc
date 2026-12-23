@@ -57,6 +57,7 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
         };
         handoffId: string;
         evidenceCount: number;
+        storage_compaction?: import("./lifecycle-storage.js").RetainedStorageReport;
         user_request?: import("./user-request.js").UserRequestStatus;
         schemaVersion: 1;
         intentId: string;

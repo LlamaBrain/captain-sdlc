@@ -2,10 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { MergeWorkflowStore } from "./merge-workflow.js";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly,
   releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { userAuthorizationStatus, type ExternalRetirementSelection } from "./user-authorization.js";
-import { captureWorktreeCleanupEvidence, cleanupRegisteredWorktrees, readExternalCleanupDisposition, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery,
+import { captureWorktreeCleanupEvidence, cleanupRegisteredWorktrees, dirtyRetirementSourceReason, externalRetirementBucket, readExternalCleanupDisposition, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery,
   type CleanupApproval, type WorktreeCleanupCompletion } from "./worktree-cleanup.js";
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { assertWorktreeBinding, git, primaryRepositoryRoot, withReadOnlyGit } from "./workspace.js";
@@ -28,7 +29,6 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 const key = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
 const fullOid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const signedId = /^[a-f0-9]{64}$/;
-const bucket = (commonGitDir: string) => `external-retirements-${digest(key(commonGitDir))}`;
 const completionBucket = "external-retirement-completions";
 const claimId = (record: Obligation) => `external-retirement-${record.operation_id}`;
 const generation = (leaseId: string, revision: number, payload: Claim) => digest({ leaseId, revision, state: "held", payload });
@@ -122,7 +122,7 @@ export async function recordExternalRetirement(dataRoot: string, request: Extern
     const operationId = digest({ common: key(target.commonGitDir), registration: storageRegistrationId(target.commonGitDir, sourcePath),
       sourceHead: request.source_head, approval: request.authorization_id ?? null });
     const targetPin = { ...target, head: request.integrated_head };
-    const existing = await optionalRecord<Obligation>(dataRoot, bucket(target.commonGitDir), operationId);
+    const existing = await optionalRecord<Obligation>(dataRoot, externalRetirementBucket(target.commonGitDir), operationId);
     if (existing && (digest(existing.authorization) !== digest(authorization) || digest(existing.evidence_paths) !== digest(evidencePaths) ||
       digest(existing.approval.target) !== digest(targetPin))) throw new Error("External retirement already has different signed authorization, destination or evidence.");
     if (existing && await checkCompletion(dataRoot, existing)) return { operation_id: operationId, state: "complete" as const };
@@ -145,7 +145,7 @@ export async function recordExternalRetirement(dataRoot: string, request: Extern
       throw new Error("External retirement checkout or repository identity changed during authorization.");
     }
     if (disposition && digest(disposition.evidence) !== digest(authenticated.approval.evidence)) throw new Error("Completed cleanup archive differs from the signed external obligation.");
-    await putAuthorizedOnceExact(dataRoot, bucket(target.commonGitDir), operationId, authenticated);
+    await putAuthorizedOnceExact(dataRoot, externalRetirementBucket(target.commonGitDir), operationId, authenticated);
     if (disposition) {
       await publishCompletion(dataRoot, authenticated, disposition.cleanup);
       return { operation_id: operationId, state: "complete" as const };
@@ -203,9 +203,10 @@ async function withClaim<T>(dataRoot: string, record: Obligation, work: (assertC
 
 async function replay(dataRoot: string, record: Obligation, assertClaim: () => Promise<void>) {
   const { registration, source, operation_id: operationId } = record;
+  const managed = new MergeWorkflowStore(dataRoot);
   const assertAuthority = async () => {
     await assertClaim();
-    const current = await readAuthorizedReadOnly<Obligation>(dataRoot, bucket(record.common_git_dir), operationId);
+    const current = await readAuthorizedReadOnly<Obligation>(dataRoot, externalRetirementBucket(record.common_git_dir), operationId);
     if (digest(current) !== digest(record) || digest(await identity(record.common_git_dir)) !== digest(record.repository)) {
       throw new Error("The external authorization or canonical repository identity changed.");
     }
@@ -217,6 +218,7 @@ async function replay(dataRoot: string, record: Obligation, assertClaim: () => P
     if (await present(source.topLevel)) {
       const live = await assertWorktreeBinding(source.topLevel, source.branch, record.common_git_dir, source.head, false, source.gitDir);
       if (digest(await captureCheckout(live)) !== digest(source)) throw new Error("External retirement source identity changed.");
+      await managed.assertExternalSourceAvailable(live, record.approval.evidence);
     } else if ("checkout" in source) {
       const head = await git(["--no-lazy-fetch", "rev-parse", "--verify", `refs/heads/${source.branch}^{commit}`], target.topLevel)
         .catch(() => undefined);
@@ -249,7 +251,7 @@ async function replay(dataRoot: string, record: Obligation, assertClaim: () => P
 /** Start from an existing retained checkout. Importing an obligation is a separate operator action. */
 export async function resumeExternalRetirements(dataRoot: string, invocation: string, commonGitDir: string, selectedTask?: string): Promise<Recovery[]> {
   return withReadOnlyGit(async () => {
-    const namespace = bucket(commonGitDir);
+    const namespace = externalRetirementBucket(commonGitDir);
     let names: string[];
     try { names = await readdir(path.join(dataRoot, namespace)); }
     catch (error) { if (missing(error)) return []; throw error; }
@@ -286,8 +288,11 @@ export async function resumeExternalRetirements(dataRoot: string, invocation: st
           }
         }
       } catch (error) {
-        results.push({ operation_id: id, state: "blocked", reason: (error as Error).message,
-          next_action: "Resolve the recorded blocker before retrying from the retained checkout." });
+        const reason = (error as Error).message;
+        results.push({ operation_id: id, state: "blocked", reason,
+          next_action: reason === dirtyRetirementSourceReason
+            ? "Preserve or reconcile the source changes, then retry retirement from the retained checkout."
+            : "Resolve the recorded blocker before retrying from the retained checkout." });
       }
     }
     return results;

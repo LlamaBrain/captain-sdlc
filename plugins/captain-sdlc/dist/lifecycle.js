@@ -1,6 +1,7 @@
 import { runReleaseIntentChecker } from "./release-intent.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import path from "node:path";
 import { runAuthorizedNativeReleaseIntentChecker, acquireAuthorizedLease, assertIntentNotRepossessed, ensureAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration, writeAuthorized } from "./authority.js";
 import { createBeginDiagnosticAdapter } from "./begin-diagnostic-adapter.js";
@@ -11,6 +12,8 @@ import { recordUserAuthorizations, userAuthorizationStatus } from "./user-author
 import { recordUserRequest, userRequestStatus } from "./user-request.js";
 import { readUserRequestSource } from "./user-request-source.js";
 import { prepareScopeOutputs } from "./output-retention.js";
+import { captureProducerOutputs, retainedStorageOptions } from "./lifecycle-storage.js";
+import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { assertDocumentationScope, captureDocumentationScope } from "./documentation-scope.js";
 import { assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
 class ProofSourceDivergenceError extends Error {
@@ -110,6 +113,176 @@ export class LifecycleStore {
         this.runner = runner;
         this.probe = probe;
         this.hooks = hooks;
+    }
+    async resumeRepositoryCompactions(commonGitDir) {
+        const storage = this.hooks?.retainedStorage;
+        if (!storage)
+            return [];
+        const reports = [];
+        for (const pending of await storage.pendingOwners(commonGitDir)) {
+            try {
+                const run = await this.run(pending.ownerId);
+                if (!samePath(run.commonGitDir, commonGitDir) || !samePath(run.worktreePath, pending.worktreePath) || !run.policy.retainedStorage) {
+                    throw new Error("Pending compaction has no exact enrolled owner in this repository.");
+                }
+                const report = await this.compactRetainedStorage(run, "startup");
+                if (report)
+                    reports.push({ intentId: run.intentId, report });
+            }
+            catch (error) {
+                reports.push({ intentId: pending.ownerId, report: this.storageBlocker(error) });
+            }
+        }
+        return reports;
+    }
+    storageBlocker(error) {
+        return { blocker: error.message,
+            next_action: "Resolve the retained-storage blocker before retrying at a lifecycle checkpoint." };
+    }
+    async compactRetainedStorage(run, checkpoint) {
+        const storage = this.hooks?.retainedStorage;
+        if (!storage || !run.policy.retainedStorage)
+            return;
+        try {
+            const assertStartupOwnerStopped = async () => {
+                if (checkpoint !== "startup" || run.status === "paused" || run.phase === "complete")
+                    return;
+                const ownership = await this.sessionInterruptionStatus(run.intentId, run.sessionId);
+                if (!ownership.canRecover || ownership.selectors?.expectedRunRevision !== run.revision) {
+                    throw new Error(`The retained task has an active owner or unverified stopped ownership (${ownership.owner.state}).`);
+                }
+            };
+            await assertStartupOwnerStopped();
+            return await this.withRetainedStorageLease(run, "retained-compaction", async (registration, assertOwner) => {
+                for (const owner of (await this.doctor(run.commonGitDir)).activeRuns) {
+                    if (owner.intentId === run.intentId)
+                        continue;
+                    if (samePath(owner.worktreePath, run.worktreePath))
+                        throw new Error("Another active task owns the retained worktree.");
+                    const dependency = await readWorktreeRegistration(this.dataRoot, run.commonGitDir, owner.worktreePath);
+                    if (dependency?.parent_worktree?.registration_id === storageRegistrationId(run.commonGitDir, run.worktreePath)) {
+                        throw new Error("A retained active task depends on this worktree's enrolled parent.");
+                    }
+                }
+                const assertCompactionOwner = async () => { await assertOwner(); await assertStartupOwnerStopped(); };
+                return storage.compact({ run, registration, checkpoint, options: retainedStorageOptions(run), assertOwner: assertCompactionOwner });
+            });
+        }
+        catch (error) {
+            return this.storageBlocker(error);
+        }
+    }
+    async retainedStorageResult(result, run, checkpoint) {
+        const report = await this.compactRetainedStorage(run, checkpoint);
+        return report ? { ...result, storage_compaction: report } : result;
+    }
+    async withRetainedStorageLease(run, operation, action) {
+        if (!this.probe || run.mutationOperation || run.commitOperation || run.preparedCommit)
+            throw new Error("The worktree has an unfinished mutation or unavailable binding.");
+        const registration = await readWorktreeRegistration(this.dataRoot, run.commonGitDir, run.worktreePath);
+        if (!registration || registration.intent_id !== run.intentId || registration.branch !== run.branch || !samePath(registration.git_dir, run.gitDir)) {
+            throw new Error("Retained storage requires an exact signed worktree registration and owner.");
+        }
+        const assertRun = async () => {
+            const current = await this.run(run.intentId);
+            if (current.runId !== run.runId || current.revision !== run.revision)
+                throw new Error("The retained worktree owner changed during storage activity.");
+            const branch = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, digest(`${path.resolve(run.commonGitDir)}\0refs/heads/${run.branch}`.toLowerCase()));
+            if (branch?.state === "held" && branch.payload.intentId !== run.intentId) {
+                throw new Error("The retained worktree branch has another active integration or task owner.");
+            }
+            if (run.status === "running" || run.status === "red")
+                await this.assertSessionLease(run);
+            else if (run.sessionLeaseId) {
+                const session = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, run.sessionLeaseId);
+                if (session?.state === "held" && session.payload.intentId === run.intentId)
+                    throw new Error("Retained worktree session transition is still active.");
+            }
+        };
+        const { assertWorktreeBinding } = await import("./workspace.js");
+        const assertGit = () => assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, this.expectedHead(run), false, run.gitDir);
+        await assertRun();
+        await assertGit();
+        const leaseId = digest(`worktree-mutation\0${run.runId}`);
+        const existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
+        if (existing?.state === "held") {
+            const prior = existing.payload;
+            if (prior.operation !== "retained-compaction" || prior.intentId !== run.intentId || prior.runId !== run.runId ||
+                prior.ownerHost !== hostname() || typeof prior.ownerPid !== "number" || !Number.isSafeInteger(prior.ownerPid) || prior.ownerPid <= 0 ||
+                existing.legacy || existing.revision === null)
+                throw new Error("The retained worktree is leased by an active or unverified mutation or producer.");
+            let stopped = false;
+            try {
+                process.kill(prior.ownerPid, 0);
+            }
+            catch (error) {
+                stopped = error.code === "ESRCH";
+            }
+            if (!stopped)
+                throw new Error("A retained compaction owner is active or cannot be verified stopped.");
+            await releaseAuthorizedLeaseAtGeneration(this.dataRoot, leaseId, run.intentId, prior.leaseToken, existing.revision, digest(JSON.stringify({ leaseId, revision: existing.revision, state: "held", payload: prior })));
+        }
+        const leaseToken = randomUUID();
+        const payload = { intentId: run.intentId, leaseToken, runId: run.runId, operation, ownerPid: process.pid, ownerHost: hostname() };
+        await acquireAuthorizedLease(this.dataRoot, leaseId, payload);
+        try {
+            const assertOwner = async () => {
+                await assertRun();
+                const claimed = await readAuthorizedLease(this.dataRoot, leaseId);
+                if (digest(JSON.stringify(claimed)) !== digest(JSON.stringify(payload)))
+                    throw new Error("Retained workspace storage lease changed.");
+            };
+            await assertOwner();
+            const result = await action(registration, assertOwner);
+            if (operation === "retained-compaction") {
+                await assertOwner();
+                await assertGit();
+            }
+            return result;
+        }
+        finally {
+            await releaseAuthorizedLease(this.dataRoot, leaseId, run.intentId, leaseToken);
+        }
+    }
+    async runOutputScope(run, scope, command, execute, authority) {
+        const manifest = run.policy.retainedStorage?.producerManifests[scope];
+        if (!manifest) {
+            await prepareScopeOutputs(run.worktreePath, run.policy, scope);
+            return { result: await execute() };
+        }
+        let capture;
+        let storageIssue;
+        const storage = this.hooks?.retainedStorage;
+        try {
+            if (!authority || !storage?.recordProduced)
+                throw new Error("Retained producer registration is unavailable.");
+            await authority.assertOwner();
+            capture = await captureProducerOutputs(run.worktreePath, manifest, run.policy.outputRetention?.roots[scope] ?? []);
+        }
+        catch (error) {
+            storageIssue = this.storageBlocker(error);
+        }
+        const result = await execute();
+        if (capture && authority && storage?.recordProduced && result.exitCode === 0) {
+            try {
+                const output = await capture();
+                await authority.assertOwner();
+                if (output.files.length || output.clones?.length) {
+                    await storage.recordProduced({ run, registration: authority.registration, assertOwner: authority.assertOwner,
+                        generation: { generationId: `${run.runId}-${run.revision}-${scope}`, revision: run.revision, scope, ...output, producerSha256: digest(command) } });
+                    await authority.assertOwner();
+                }
+            }
+            catch (error) {
+                storageIssue = this.storageBlocker(error);
+            }
+        }
+        return { result, storageIssue };
+    }
+    async withOutputProducer(run, action) {
+        if (!run.policy.retainedStorage || !this.hooks?.retainedStorage)
+            return action();
+        return this.withRetainedStorageLease(run, "retained-output-producer", (registration, assertOwner) => action({ registration, assertOwner }));
     }
     async withSerializedBeginAttempt(intentId, action) {
         const resolvedRoot = path.resolve(this.dataRoot);
@@ -712,8 +885,9 @@ export class LifecycleStore {
                 throw new Error("resume activation checkpoint is invalid");
             const run = await this.run(operation.intentId);
             await this.assertSessionLease(run);
+            const resumed = await this.retainedStorageResult(run, run, "resume");
             await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run));
-            return run;
+            return resumed;
         }
         catch (error) {
             if (error.code !== "ENOENT")
@@ -760,8 +934,9 @@ export class LifecycleStore {
             await this.projectPlanState(run, handoff.planPath, { status: "in-progress", phase: handoff.phaseLabel ?? run.phase, handoff: "none", blocker: "none", next: handoff.nextSteps });
         await putAuthorizedOnceExact(this.dataRoot, "resume-runs", operation.operationToken, { schemaVersion: 1, operationToken: operation.operationToken, intentId: run.intentId, runId: run.runId, revision: run.revision, turnId: run.turnId });
         await putAuthorizedOnceExact(this.dataRoot, "resume-activated", operation.operationToken, { schemaVersion: 1, operationToken: operation.operationToken, intentId: run.intentId, runId: run.runId, turnId: run.turnId });
+        const resumed = await this.retainedStorageResult(run, run, "resume");
         await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run));
-        return run;
+        return resumed;
     }
     async pause(intentId, input) {
         return this.pauseWithSessionFence(intentId, input);
@@ -812,7 +987,7 @@ export class LifecycleStore {
         }
         else
             await releaseAuthorizedLease(this.dataRoot, run.sessionLeaseId, run.intentId, run.sessionLeaseToken);
-        return saved;
+        return this.retainedStorageResult(saved, paused, "pause");
     }
     async handoffs() { let names = []; try {
         names = await readdir(path.join(this.dataRoot, "pause-handoffs"));
@@ -910,13 +1085,14 @@ export class LifecycleStore {
         if (!configured || (command && command !== configured))
             throw new Error("red test must use the trusted ticket command");
         const selected = taskTicketCommand(run, "ticket", ticketFilter);
-        await prepareScopeOutputs(run.worktreePath, run.policy, "ticket");
-        const result = await this.runner(selected.command, run.worktreePath), red = run.policy.redGate;
+        const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, "ticket", selected.command, () => this.runner(selected.command, run.worktreePath), authority));
+        const red = run.policy.redGate;
         if (this.probe)
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
         if (!red || !red.expectedExitCodes.includes(result.exitCode) || !compileSafeRegex(red.outputPattern, "i", "trusted red gate pattern").test(`${result.stdout}\n${result.stderr}`.slice(0, 1024 * 1024)))
             throw new Error("TDD red gate must be an expected failing test result, not an infrastructure failure");
-        return this.update({ ...run, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...run.evidence, { kind: "tdd_red", commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(`${result.stdout}\n${result.stderr}`) }] });
+        const checked = await this.update({ ...run, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...run.evidence, { kind: "tdd_red", commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(`${result.stdout}\n${result.stderr}`) }] });
+        return storageIssue ? { ...checked, storage_compaction: storageIssue } : checked;
     }
     async recordPreparedMerge(intentId, prepared) {
         if ((await this.run(intentId)).documentationScope)
@@ -1437,12 +1613,13 @@ export class LifecycleStore {
         const selected = taskTicketCommand(run, scope, ticketFilter);
         if (this.probe)
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
-        await prepareScopeOutputs(run.worktreePath, run.policy, scope);
-        const result = await this.runner(selected.command, run.worktreePath);
+        const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command, () => this.runner(selected.command, run.worktreePath), authority));
         if (this.probe)
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
         await assertDocumentationScope(run);
-        return this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+        const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+        const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
+        return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
     }
     async prove(intentId) {
         await this.assertFrozenScope(intentId);
@@ -1459,7 +1636,11 @@ export class LifecycleStore {
             throw new Error("proof requires an active running or red run");
         const repairFence = current.phase === "prove" ? await this.proofSourceRepairFence(current) : undefined;
         try {
-            return await this.proveAttempt(intentId, repairFence);
+            const attempted = await this.withOutputProducer(current, authority => this.proveAttempt(intentId, repairFence, authority));
+            const storageIssue = attempted.storage_compaction;
+            const final = attempted.phase === "complete" ? await this.finalizeCompletion(intentId)
+                : await this.retainedStorageResult(attempted, attempted, "checkpoint");
+            return storageIssue ? { ...final, storage_compaction: { ...final.storage_compaction, ...storageIssue } } : final;
         }
         catch (error) {
             if (error instanceof ProofSourceDivergenceError) {
@@ -1482,7 +1663,7 @@ export class LifecycleStore {
             throw error;
         }
     }
-    async proveAttempt(intentId, repairFence) {
+    async proveAttempt(intentId, repairFence, producerAuthority) {
         const run = await this.run(intentId);
         this.phase(run, "prove");
         if (!this.probe || !run.committedState)
@@ -1502,13 +1683,15 @@ export class LifecycleStore {
             }
         const proof = [];
         const artifacts = {};
+        let storageIssue;
         for (const scope of scopes) {
             const command = run.policy.commands[scope];
-            await prepareScopeOutputs(run.worktreePath, run.policy, scope);
             const checker = run.policy.releaseIntentChecker;
-            const result = scope === "release-intent"
-                ? checker?.kind === "native" ? await this.nativeReleaseIntent(run) : await runReleaseIntentChecker(checker, run.worktreePath, [run.worktreePath, run.projectRoot])
-                : await this.runner(command, run.worktreePath);
+            const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent"
+                ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker, run.worktreePath, [run.worktreePath, run.projectRoot])
+                : this.runner(command, run.worktreePath), producerAuthority);
+            const { result } = gate;
+            storageIssue ??= gate.storageIssue;
             proof.push({ scope, commandSha256: digest(command), exitCode: result.exitCode,
                 ...(scope === "release-intent" ? { checkerSha256: checker.sha256, outputSha256: digest(result.stdout + "\n" + result.stderr),
                     ...("summary" in result && result.summary ? { releaseIntent: result.summary } : {}) } : {}) });
@@ -1532,10 +1715,9 @@ export class LifecycleStore {
         }
         const awaitsReview = Boolean(run.policy.hitlChecks?.length);
         const completed = await this.update({ ...run, phase: awaitsReview ? "hitl" : "complete", status: awaitsReview ? "running" : "green", evidence: [...run.evidence, ...proof, { kind: "artifacts", artifacts }, { kind: "proof_passed", head: run.committedState.head, tree: run.committedState.tree }] });
-        if (awaitsReview)
-            return completed;
-        await this.hooks?.afterRunCompleted?.(completed);
-        return this.finalizeCompletion(intentId);
+        if (!awaitsReview)
+            await this.hooks?.afterRunCompleted?.(completed);
+        return storageIssue ? { ...completed, storage_compaction: storageIssue } : completed;
     }
     async nativeReleaseIntent(run, decision) {
         const checker = run.policy.releaseIntentChecker;
@@ -1740,7 +1922,7 @@ export class LifecycleStore {
     } const watermarks = watermarkNames.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match) => Boolean(match)).map(match => Number(match[1])); if (watermarks.some(revision => revision > latest.revision))
         throw new Error("signed run revision tail regressed behind its monotonic watermark"); return latest; }
     async update(run) { const current = await this.run(run.intentId); if (current.revision !== run.revision || current.runId !== run.runId)
-        throw new Error("Captain run changed concurrently; retry from authoritative status"); const { user_request: _context, ...persistedRun } = run; const next = { ...persistedRun, revision: current.revision + 1, previousRevisionSha256: digest(JSON.stringify(current)) }; const stored = await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${run.intentId}-${next.revision}`, next); await this.writeRunWatermark(stored); await this.hooks?.afterRunRevision?.(stored); await this.reconcileRunProjections(await this.run(run.intentId)); return stored; }
+        throw new Error("Captain run changed concurrently; retry from authoritative status"); const { user_request: _context, storage_compaction: _storage, ...persistedRun } = run; const next = { ...persistedRun, revision: current.revision + 1, previousRevisionSha256: digest(JSON.stringify(current)) }; const stored = await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${run.intentId}-${next.revision}`, next); await this.writeRunWatermark(stored); await this.hooks?.afterRunRevision?.(stored); await this.reconcileRunProjections(await this.run(run.intentId)); return stored; }
     async writeRunWatermark(run) { await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", `${run.intentId}-${run.revision}`, { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 }); }
     async reconcileRunProjections(run) { const latest = await this.run(run.intentId); await this.project("runs", latest.intentId, latest); if (latest.status !== "green" && latest.status !== "paused" && latest.sessionLeaseId && latest.sessionLeaseToken)
         try {
@@ -1979,7 +2161,7 @@ export class LifecycleStore {
                 await this.project("active", run.sessionId, { intentId: "none", complete: true, operationToken: run.operationToken });
         }
         catch { }
-        return run;
+        return this.retainedStorageResult(run, run, "terminal");
     }
     async releaseCompletedLease(leaseId, intentId, leaseToken) { try {
         await releaseAuthorizedLease(this.dataRoot, leaseId, intentId, leaseToken);

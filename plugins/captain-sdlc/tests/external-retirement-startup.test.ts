@@ -93,7 +93,7 @@ async function fixture(t: TestContext, lfs = false, enrolled = false) {
   return { source, target, startup, base, sourceHead, lfsObject, dataRoot, registration, request };
 }
 
-type Recovery = { operation_id: string; state: "complete" | "blocked"; reason?: string; evidence_root?: string };
+type Recovery = { operation_id: string; state: "complete" | "blocked"; reason?: string; next_action?: string; evidence_root?: string };
 
 function scope(f: { source: string; target: string; sourceHead: string }) {
   return { source_worktree: f.source, source_head: f.sourceHead, target_worktree: f.target, target_branch: "main", integrated_head: f.sourceHead,
@@ -202,7 +202,11 @@ test("external startup preserves live ownership, a dirty source, and a rewound d
   assert.equal(await readFile(path.join(f.source, proof), "utf8"), "replacement evidence\n");
   await writeFile(path.join(f.source, proof), "exact retained evidence\n");
   await writeFile(path.join(f.source, "author.txt"), "dirty authored state\n");
-  assert.match((await run("source-dirty"))[0].reason ?? "", /clean|dirty/i);
+  assert.equal(await git(f.target, "status", "--porcelain"), "");
+  const [dirty] = await run("source-dirty");
+  assert.equal(dirty.state, "blocked");
+  assert.equal(dirty.reason, "Source worktree has local changes and must be clean before retirement.");
+  assert.equal(dirty.next_action, "Preserve or reconcile the source changes, then retry retirement from the retained checkout.");
   assert.equal(await readFile(path.join(f.source, "author.txt"), "utf8"), "dirty authored state\n");
   await git(f.source, "restore", "--source=HEAD", "--", "author.txt");
 

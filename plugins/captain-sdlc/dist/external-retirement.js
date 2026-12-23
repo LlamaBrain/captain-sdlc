@@ -2,16 +2,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { MergeWorkflowStore } from "./merge-workflow.js";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { userAuthorizationStatus } from "./user-authorization.js";
-import { captureWorktreeCleanupEvidence, cleanupRegisteredWorktrees, readExternalCleanupDisposition, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery } from "./worktree-cleanup.js";
+import { captureWorktreeCleanupEvidence, cleanupRegisteredWorktrees, dirtyRetirementSourceReason, externalRetirementBucket, readExternalCleanupDisposition, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery } from "./worktree-cleanup.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { assertWorktreeBinding, git, primaryRepositoryRoot, withReadOnlyGit } from "./workspace.js";
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const key = (value) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
 const fullOid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const signedId = /^[a-f0-9]{64}$/;
-const bucket = (commonGitDir) => `external-retirements-${digest(key(commonGitDir))}`;
 const completionBucket = "external-retirement-completions";
 const claimId = (record) => `external-retirement-${record.operation_id}`;
 const generation = (leaseId, revision, payload) => digest({ leaseId, revision, state: "held", payload });
@@ -121,7 +121,7 @@ export async function recordExternalRetirement(dataRoot, request) {
         const operationId = digest({ common: key(target.commonGitDir), registration: storageRegistrationId(target.commonGitDir, sourcePath),
             sourceHead: request.source_head, approval: request.authorization_id ?? null });
         const targetPin = { ...target, head: request.integrated_head };
-        const existing = await optionalRecord(dataRoot, bucket(target.commonGitDir), operationId);
+        const existing = await optionalRecord(dataRoot, externalRetirementBucket(target.commonGitDir), operationId);
         if (existing && (digest(existing.authorization) !== digest(authorization) || digest(existing.evidence_paths) !== digest(evidencePaths) ||
             digest(existing.approval.target) !== digest(targetPin)))
             throw new Error("External retirement already has different signed authorization, destination or evidence.");
@@ -146,7 +146,7 @@ export async function recordExternalRetirement(dataRoot, request) {
         }
         if (disposition && digest(disposition.evidence) !== digest(authenticated.approval.evidence))
             throw new Error("Completed cleanup archive differs from the signed external obligation.");
-        await putAuthorizedOnceExact(dataRoot, bucket(target.commonGitDir), operationId, authenticated);
+        await putAuthorizedOnceExact(dataRoot, externalRetirementBucket(target.commonGitDir), operationId, authenticated);
         if (disposition) {
             await publishCompletion(dataRoot, authenticated, disposition.cleanup);
             return { operation_id: operationId, state: "complete" };
@@ -214,9 +214,10 @@ async function withClaim(dataRoot, record, work) {
 }
 async function replay(dataRoot, record, assertClaim) {
     const { registration, source, operation_id: operationId } = record;
+    const managed = new MergeWorkflowStore(dataRoot);
     const assertAuthority = async () => {
         await assertClaim();
-        const current = await readAuthorizedReadOnly(dataRoot, bucket(record.common_git_dir), operationId);
+        const current = await readAuthorizedReadOnly(dataRoot, externalRetirementBucket(record.common_git_dir), operationId);
         if (digest(current) !== digest(record) || digest(await identity(record.common_git_dir)) !== digest(record.repository)) {
             throw new Error("The external authorization or canonical repository identity changed.");
         }
@@ -229,6 +230,7 @@ async function replay(dataRoot, record, assertClaim) {
             const live = await assertWorktreeBinding(source.topLevel, source.branch, record.common_git_dir, source.head, false, source.gitDir);
             if (digest(await captureCheckout(live)) !== digest(source))
                 throw new Error("External retirement source identity changed.");
+            await managed.assertExternalSourceAvailable(live, record.approval.evidence);
         }
         else if ("checkout" in source) {
             const head = await git(["--no-lazy-fetch", "rev-parse", "--verify", `refs/heads/${source.branch}^{commit}`], target.topLevel)
@@ -265,7 +267,7 @@ async function replay(dataRoot, record, assertClaim) {
 /** Start from an existing retained checkout. Importing an obligation is a separate operator action. */
 export async function resumeExternalRetirements(dataRoot, invocation, commonGitDir, selectedTask) {
     return withReadOnlyGit(async () => {
-        const namespace = bucket(commonGitDir);
+        const namespace = externalRetirementBucket(commonGitDir);
         let names;
         try {
             names = await readdir(path.join(dataRoot, namespace));
@@ -317,8 +319,11 @@ export async function resumeExternalRetirements(dataRoot, invocation, commonGitD
                 }
             }
             catch (error) {
-                results.push({ operation_id: id, state: "blocked", reason: error.message,
-                    next_action: "Resolve the recorded blocker before retrying from the retained checkout." });
+                const reason = error.message;
+                results.push({ operation_id: id, state: "blocked", reason,
+                    next_action: reason === dirtyRetirementSourceReason
+                        ? "Preserve or reconcile the source changes, then retry retirement from the retained checkout."
+                        : "Resolve the recorded blocker before retrying from the retained checkout." });
             }
         }
         return results;

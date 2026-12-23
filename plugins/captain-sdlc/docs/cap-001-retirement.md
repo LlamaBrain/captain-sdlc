@@ -47,6 +47,48 @@ The existing compact signed operational proof remains available in the Captain a
 
 In the same destination merge policy, a selection such as `"retirement_reference": { "files": [".captain-proof/summary.json"], "required": true }` binds the archive obligation to that approved integration. The machine environment selects the external archive root. The source repository records lasting development decisions and acceptance evidence in Git.
 
+## Storage in retained worktrees
+
+An enrolled repository can add an optional `retainedStorage` section to its committed `.captain-sdlc/codex-policy.json`. Capture it when starting a run with an exact Captain worktree registration. The producing command writes its output inside the declared slot.
+
+```json
+{
+  "outputRetention": { "schema_version": 1, "roots": { "build": ["build/active"] } },
+  "retainedStorage": {
+    "schema_version": 1,
+    "budgetBytes": 2147483648,
+    "inventoryRoots": ["Temp", "Diagnostics", "TestResults"],
+    "producerManifests": { "build": "build/active/manifest.json" },
+    "protectedPaths": ["build/active/required-fixture.json"]
+  }
+}
+```
+
+The successful producer writes a version-1 manifest such as `{"schema_version":1,"files":["build/active/job-42/payload.zip"]}`. Captain signs exact bytes of fresh files in that scope. Inventory roots, existing untracked files and nested repositories stay outside automatic deletion authority. Captain can count a managed temporary clone as retained when its signed registration and physical identity match. Unknown or unsafe clones remain unmeasured and retained. Captain protects active dependencies, approved plans and current proof. A retained checkout keeps its Git and task identity, including authored staged, unstaged and untracked changes.
+
+For clone inventory, the same manifest can include `clones`, an array of up to four `{ "path": "build/active/<32-lowercase-hex-directory>", "head": "<exact-local-commit-oid>" }` entries. Use a fresh direct child of the declared output slot with its own Git directory and independently owned files, for example a local `git clone --no-local`. Captain checks pre-command absence, local HEAD, Git binding and filesystem identity under the producer’s existing fence. Enrollment supplies retained inventory authority only. Existing, tracked, linked or unverifiable clones remain available for inspection.
+
+Iteration, Pause, Resume and terminal proof report retained and reclaimable logical bytes, recovered logical bytes, and budget pressure separately. Physical allocation can remain unknown. An omitted budget enables inventory and pending cleanup recovery. The next unrelated Begin recovers existing signed plans for the same repository. The existing `retirement_reference` file selection and `CAPTAIN_REFERENCE_ARCHIVE_ROOT` apply to matching historical generated files selected for archival.
+
+Ordinary projects can opt in by committing `.captain-sdlc/ordinary-storage.json` at the worktree's registered creation base.
+
+```json
+{
+  "schema_version": 1,
+  "outputRoot": "artifacts/active",
+  "command": "node scripts/build-with-manifest.mjs",
+  "manifest": "artifacts/active/manifest.json",
+  "budgetBytes": 104857600,
+  "protectedPaths": ["artifacts/active/current-proof.json"]
+}
+```
+
+`worktree-storage checkpoint --worktree <checkout> --produce` runs the committed command and records the new files in its successful producer manifest. An opted-in `prepare-output` reserves the exact fixed slot and preserves its existing contents. The producer should write new generation paths. Captain keeps the newest verified generation, existing unproven files and registered dependencies. The budget uses logical bytes. Optional `inventoryRoots` add bounded observation. Declared temporary clones can join the retained inventory through the same producer manifest and signed clone verification. Optional `retirement_reference.files` use the existing `CAPTAIN_REFERENCE_ARCHIVE_ROOT` for selected historical artifacts.
+
+`checkpoint`, `pause`, `resume`, and ordinary terminal cleanup evaluate retained storage. A pause retains the task's branch reservation and writes a signed pause checkpoint. Unrelated `create` evaluates exact pending plans before allocating a worktree. It reports active, unknown and unverifiable ownership while continuing the unrelated task. A producer whose process stopped unexpectedly requires separate ownership verification because its child could outlive it. Shared retirement preserves pending compaction custody.
+
+Registered ordinary tasks without a producer policy can read `retained_storage` from `resume` for an existing signed output slot. This assessment reports zero reclaimable and recovered bytes. Unknown nested repositories are unmeasured.
+
 ## Legacy worktrees
 
 Run the operator audit from the retained checkout with the full destination ref. Verify the live registration, Git directory, branch tip, and original ownership for each proposed disposition.
@@ -60,6 +102,8 @@ Use the approved lineage record to account for unique commits, staged and unstag
 If the runtime cannot authorize worktree removal, the operator can authorize safe ordinary Git removal of the exact reconciled legacy checkout. Preserve any required reference manifests and verify their hashes and recovery locations before removal. Use ordinary `git worktree remove` from the retained checkout, verify its registration and path afterward, and use compare-and-swap deletion for an independently eligible local topic. A hosted topic also needs a fresh dependency check and the exact approved hosted head. Record verification in the same disposition.
 
 Startup recovery follows signed retirement obligations bound to their merge or ordinary completion. A historical approval carries its operator disposition. Missing signed creation or cleanup records require the exact next action recorded in the reconciliation index.
+
+An enrolled direct Git LFS fast-forward can publish verified files and an index lock before moving its target ref. Until the ref lands, an unrelated Begin reports the original integration as pending and preserves its stopped reservation. Explicit Merge Back recovery verifies journaled changes, exact index ownership and current inputs. After verified landing, unrelated startup can continue the original retirement.
 
 ### Externally reconciled retirement
 

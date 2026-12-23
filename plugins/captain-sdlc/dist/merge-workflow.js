@@ -6,8 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedLeaseStateReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { LifecycleStore } from "./lifecycle.js";
-import { applyPreparedCommit, assertWorktreeBinding, bookkeepingHistoryValid, commitAtomic, gateRunner, git, gitForGitHub, gitRaw, loadPolicy, prepareGitTransaction, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState, withReadOnlyGit } from "./workspace.js";
-import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery, retainedWorktreeHead } from "./worktree-cleanup.js";
+import { applyPreparedCommit, assertSafeGitAttributesAtCommit, assertSafeGitAttributesInWorktree, assertWorktreeBinding, bookkeepingHistoryValid, captureJournalInputManifest, commitAtomic, gateRunner, git, gitForGitHub, gitRaw, loadPolicy, prepareGitTransaction, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState, sourceManifestExcludingJournal, withReadOnlyGit } from "./workspace.js";
+import { captureWorktreeCleanupEvidence, cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery, retainedWorktreeHead } from "./worktree-cleanup.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { prepareScopeOutputs } from "./output-retention.js";
 import { primaryRepositoryRoot } from "./workspace.js";
@@ -17,6 +17,10 @@ import { createGitHubHostTransport, GitHubHostError } from "./github-host-transp
 import { verifyHostedSquash } from "./hosted-squash.js";
 import { retireLocalTopicRef, retireRemoteTopicRef } from "./topic-ref-retirement.js";
 import { captureReferenceArtifacts, publishReferenceArchive } from "./reference-archive.js";
+import { applyLfsFastForward, assertVisibleFastForwardIndex, prepareLfsFastForward, validateLfsFastForwardRecovery } from "./git-lfs-fastforward.js";
+import { applyLfsMerge, assertJournalTrackedStatus, prepareLfsMerge } from "./git-lfs-merge.js";
+import { listIndexedLfs } from "./git-safe-status.js";
+import { verifyLfsObject } from "./lfs.js";
 import { validateSupersessionArgs, verifySupersedingIntegration } from "./merge-prep-supersession.js";
 import { userAuthorizationStatus } from "./user-authorization.js";
 /** Context is attached only after Prep has established its caller-owned signed record. */
@@ -36,6 +40,7 @@ const safeId = (id) => { if (!/^[a-zA-Z0-9_-]+$/.test(id))
 const relativePath = (value) => { if (!value || value.includes("\0") || path.isAbsolute(value) || /(^|[\\/])\.\.([\\/]|$)/.test(value))
     throw new Error("dependency input must use a safe repository-relative path"); return value.replaceAll("\\", "/"); };
 const resourceId = (common, branch) => hash(`${path.resolve(common)}\0refs/heads/${branch}`.toLowerCase());
+const pendingLfsBack = "The signed Git LFS transition has not landed. Recover its stopped lease and continue the original Merge Back before retirement.";
 const retryableRetirementRead = (error) => ["EBUSY", "EAGAIN", "ETIMEDOUT"].includes(error?.code ?? "");
 function exactOpenHostedPull(pull, { repository, number, sourceRef, targetRef, approvedHead }) {
     return pull.number === number && pull.state === "open" && !pull.draft && !pull.merged &&
@@ -83,6 +88,35 @@ export class MergeWorkflowStore {
         this.dataRoot = dataRoot;
         this.runner = runner;
         this.host = host;
+    }
+    async fastForwardCheckpoint(_phase) { }
+    async lfsMergeCheckpoint(_phase) { }
+    async assertExternalSourceAvailable(source, approvedEvidence) {
+        const revisions = await directoryNames(path.join(this.dataRoot, "merge-revisions"));
+        const watermarks = await directoryNames(path.join(this.dataRoot, "merge-watermarks"));
+        for (const name of revisions) {
+            const id = /^([A-Za-z0-9_-]+)-0\.json$/.exec(name)?.[1];
+            if (!id)
+                continue;
+            const original = await readAuthorizedReadOnly(this.dataRoot, "merge-revisions", `${id}-0`);
+            if (!samePath(original.source_worktree, source.topLevel) || original.source_binding.branch !== source.branch ||
+                !samePath(original.source_binding.commonGitDir, source.commonGitDir) || !samePath(original.source_binding.gitDir, source.gitDir))
+                continue;
+            const current = await this.readForDiagnosis(id, revisions, watermarks);
+            if (!current.lfs_fast_forward || this.deliveryInputs(current)?.source.head !== source.head)
+                continue;
+            if (current.state === "integrating")
+                throw new Error(`Signed Git LFS Merge Back ${id} still needs this checkout to verify integration.`);
+            if (current.state !== "merged" || current.cleanup?.removed_worktrees.some(root => samePath(root, source.topLevel)))
+                continue;
+            if (current.reference_policy?.required && !current.reference_archive?.result) {
+                throw new Error(`Signed Git LFS Merge Back ${id} still requires publication of its approved reference archive.`);
+            }
+            const evidence = await captureWorktreeCleanupEvidence(source.topLevel, await this.compactEvidence(current));
+            const uncovered = evidence.find(file => !approvedEvidence.some(approved => digest(approved) === digest(file)));
+            if (uncovered)
+                throw new Error(`Signed Git LFS Merge Back ${id} still requires proof ${uncovered.relative} outside the external retirement approval.`);
+        }
     }
     async diagnose(args) {
         this.session(args.session_id);
@@ -184,6 +218,9 @@ export class MergeWorkflowStore {
                     }
                     await this.bindings(record, false);
                     await assertNoOperation(record.target_worktree);
+                    await this.assertTargetLfsCompatibility(record);
+                    if (record.lfs_merge)
+                        return this.output(await this.resumeLfsMerge(record, assertAuthority));
                     let recoveredCommit = false;
                     if (record.prepared_commit) {
                         if (args.commit && digest(args.commit) !== digest(record.prepared_commit_request))
@@ -233,12 +270,35 @@ export class MergeWorkflowStore {
                     await this.reconcileOwnedImplementation(record, assertAuthority);
                     if (!await ancestor(record.target_binding.head, await git(["rev-parse", "HEAD"], record.source_worktree), record.source_worktree)) {
                         const currentHead = await git(["rev-parse", "HEAD"], record.source_worktree);
+                        const sourceLfs = await assertSafeGitAttributesAtCommit(record.source_worktree, currentHead);
+                        const targetLfs = await assertSafeGitAttributesAtCommit(record.target_worktree, record.target_binding.head);
+                        if (sourceLfs || targetLfs) {
+                            await assertSafeGitAttributesInWorktree(record.source_worktree, [".gitattributes"]);
+                            await assertSafeGitAttributesInWorktree(record.target_worktree, [".gitattributes"]);
+                            const before = await sourceManifestExcludingJournal(record.source_worktree, record.captured_policy, []);
+                            const plan = await prepareLfsMerge(record.source_worktree, record.source_binding.branch, currentHead, record.target_binding.head, git, candidate => assertSafeGitAttributesAtCommit(record.source_worktree, candidate));
+                            await assertSafeGitAttributesInWorktree(record.source_worktree, [".gitattributes"]);
+                            await assertSafeGitAttributesInWorktree(record.target_worktree, [".gitattributes"]);
+                            plan.input_manifest = await sourceManifestExcludingJournal(record.source_worktree, record.captured_policy, plan.transition.changes.map(change => change.path));
+                            if (before !== await sourceManifestExcludingJournal(record.source_worktree, record.captured_policy, []))
+                                throw new Error("source inputs changed during LFS merge planning");
+                            await assertAuthority();
+                            await this.bindings(record, false);
+                            await assertNoOperation(record.source_worktree);
+                            await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, currentHead, true, record.source_binding.gitDir);
+                            const id = `lfs-merge-${randomUUID()}`;
+                            await putAuthorizedOnceExact(this.dataRoot, "lfs-merge-plans", id, plan);
+                            const prepared = { preMergeHead: currentHead, targetOid: record.target_binding.head, strategy: "ort", operationToken: mergeId };
+                            record = await this.update({ ...record, state: "preparing", prepared_merge: prepared, lfs_merge: { id, sha256: digest(plan) }, ...(record.ready_inputs ? {} : { ready_inputs: undefined, integration_inputs: undefined, gates: [] }) }, assertAuthority);
+                            await this.lfsMergeCheckpoint("prepared");
+                            return this.output(await this.resumeLfsMerge(record, assertAuthority));
+                        }
                         const result = await prepareMerge(record.source_worktree, record.target_binding.head, "ort", async (prepared) => { record = await update({ ...record, state: "preparing", prepared_merge: prepared, ...(record.ready_inputs ? {} : { ready_inputs: undefined, integration_inputs: undefined, gates: [] }) }); }, async () => { record = await update({ ...record, prepared_merge: undefined, state: "failed", failure: "target merge preparation was rejected" }); }, record.source_binding.branch, record.source_binding.commonGitDir, currentHead, record.source_binding.gitDir, undefined, mergeId, async (prepared) => { await this.bindings(record, false); const latest = await this.read(mergeId); if (digest(latest.prepared_merge) !== digest(prepared))
                             throw new Error("signed target merge authority changed"); await assertAuthority(); });
                         record = await update({ ...record, state: result.status === "conflicts" ? "needs_resolution" : "needs_commit", conflicts: result.conflicts });
                         return this.output(record);
                     }
-                    const inputs = await captureInputs(record.source_worktree, record.captured_policy);
+                    const inputs = await captureInputs(record.source_worktree, record.captured_policy, record.target_binding.head);
                     if (record.ready_inputs) {
                         const retained = await this.associateBookkeepingInputs(record, inputs);
                         if (retained) {
@@ -394,7 +454,7 @@ export class MergeWorkflowStore {
             try {
                 const lease = await this.operationLeaseStatus(record);
                 if (lease.recovery?.eligible) {
-                    await this.recoverStaleLease(lease.recovery.args);
+                    await this.recoverStaleLease(lease.recovery.args, true);
                 }
                 else if (lease.state === "held" || lease.recovery) {
                     result.push({ merge_id: id, state: "blocked", reason: lease.recovery?.reason ?? "Merge operation is still reserved.",
@@ -443,6 +503,8 @@ export class MergeWorkflowStore {
                 const authorization = this.assertRetirementAuthorization(record);
                 if (record.state !== "merged") {
                     // Recovery may acknowledge a landed update but must never initiate it.
+                    if (record.lfs_fast_forward)
+                        await this.inspectLfsBack(record, true);
                     const landed = { ...record, state: "merged", integrated_head: authorization.source_head };
                     await this.assertHistoricalMerge(landed);
                     record = await this.update(landed, assertOperation);
@@ -467,7 +529,7 @@ export class MergeWorkflowStore {
                 const assertAuthority = async () => { await assertOperation(); await assertResources(); };
                 await assertAuthority();
                 if (record.state !== "merged") {
-                    const inputs = await captureInputs(record.source_worktree, record.captured_policy);
+                    const inputs = await captureInputs(record.source_worktree, record.captured_policy, record.target_binding.head);
                     const retained = await this.associateBookkeepingInputs(record, inputs);
                     if (!retained)
                         throw new Error("merge prep product or dependency inputs changed; readiness is stale; continue the same Merge Prep");
@@ -475,7 +537,6 @@ export class MergeWorkflowStore {
                         record = await this.update(retained, assertAuthority);
                 }
                 const targetHead = await git(["rev-parse", "HEAD"], record.target_worktree), sourceHead = this.deliveryInputs(record).source.head;
-                await this.assertReady(record, targetHead === sourceHead);
                 const retirement_authorization = record.retirement_authorization ? this.assertRetirementAuthorization(record) : {
                     schema_version: 1,
                     kind: "merge-back",
@@ -483,7 +544,60 @@ export class MergeWorkflowStore {
                     source_head: sourceHead,
                     target_head: record.target_binding.head
                 };
+                if (record.lfs_fast_forward) {
+                    const { plan, observation } = await this.inspectLfsBack(record);
+                    // An explicit Back may authorize a previously journaled G05 operation.
+                    if (!record.retirement_authorization)
+                        record = await this.update({ ...record, retirement_authorization }, assertAuthority);
+                    if (observation.state === "pending") {
+                        const planReference = digest(record.lfs_fast_forward);
+                        const authorize = async () => {
+                            await assertAuthority();
+                            const current = await this.read(record.merge_id);
+                            if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference ||
+                                digest(this.assertRetirementAuthorization(current)) !== digest(retirement_authorization)) {
+                                throw new Error("signed Git LFS fast-forward authority changed");
+                            }
+                        };
+                        await applyLfsFastForward(plan, git, authorize, phase => this.fastForwardCheckpoint(phase), () => this.validateLfsFastForwardInputs(record, plan));
+                        await this.assertReady(record, true);
+                    }
+                    const landed = { ...record, state: "merged", integrated_head: sourceHead };
+                    await this.assertHistoricalMerge(landed);
+                    record = await this.update(landed, assertAuthority);
+                    return this.restoreParkedStrays(record, assertAuthority);
+                }
+                await this.assertReady(record, targetHead === sourceHead);
                 if (targetHead !== sourceHead) {
+                    const hasLfs = await assertSafeGitAttributesAtCommit(record.target_worktree, record.target_binding.head) || await assertSafeGitAttributesAtCommit(record.source_worktree, sourceHead);
+                    if (hasLfs) {
+                        await assertAuthority();
+                        await this.assertReady(record);
+                        const targetSnapshot = await this.lfsTargetManifestPolicy(record);
+                        const targetBefore = await sourceManifestExcludingJournal(record.target_worktree, targetSnapshot.policy, []);
+                        const plan = await prepareLfsFastForward(record.target_worktree, record.target_branch, record.target_binding.head, sourceHead, git);
+                        await this.fastForwardCheckpoint("planned");
+                        const currentTarget = await this.lfsTargetManifestPolicy(record, targetSnapshot.worktrees);
+                        plan.excluded_registered_worktrees = currentTarget.worktrees;
+                        plan.input_manifest = await sourceManifestExcludingJournal(record.target_worktree, currentTarget.policy, plan.changes.map(change => change.path));
+                        if (targetBefore !== await sourceManifestExcludingJournal(record.target_worktree, currentTarget.policy, []))
+                            throw new Error("target inputs changed during Git LFS fast-forward planning");
+                        await assertAuthority();
+                        await this.assertReady(record);
+                        await assertVisibleFastForwardIndex(record.target_worktree, git);
+                        const id = `lfs-ff-${randomUUID()}`;
+                        await putAuthorizedOnceExact(this.dataRoot, "lfs-fastforward-plans", id, plan);
+                        record = await this.update({ ...record, state: "integrating", retirement_authorization, lfs_fast_forward: { id, sha256: digest(plan) } }, assertAuthority);
+                        await this.fastForwardCheckpoint("prepared");
+                        const planReference = digest(record.lfs_fast_forward);
+                        const authorize = async () => { await assertAuthority(); const current = await this.read(record.merge_id); if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference)
+                            throw new Error("signed Git LFS fast-forward authority changed"); };
+                        const validateInputs = async () => this.validateLfsFastForwardInputs(record, plan);
+                        await applyLfsFastForward(plan, git, authorize, phase => this.fastForwardCheckpoint(phase), validateInputs);
+                        await this.assertReady(record, true);
+                        record = await this.update({ ...record, state: "merged", integrated_head: sourceHead }, assertAuthority);
+                        return this.restoreParkedStrays(record, assertAuthority);
+                    }
                     record = await this.update({ ...record, state: "integrating", retirement_authorization }, assertAuthority);
                     await this.assertReady(record);
                     await assertAuthority();
@@ -1267,7 +1381,7 @@ export class MergeWorkflowStore {
             },
         };
     }
-    async recoverStaleLease(args) {
+    async recoverStaleLease(args, retirementOnly = false) {
         this.session(args.session_id);
         safeId(args.merge_id);
         const leaseId = hash(`merge-operation\0${args.merge_id}`);
@@ -1351,6 +1465,9 @@ export class MergeWorkflowStore {
             if (!cleanupRecovery?.sourceMissing) {
                 await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, retirement.source_head, false, record.source_binding.gitDir);
             }
+        }
+        else if (record.state === "integrating" && record.lfs_fast_forward) {
+            await this.inspectLfsBack(record, retirementOnly);
         }
         else if (pending?.hosted?.external_handoff && exactOpenHostedPull(await this.host.readPullRequest(pending.hosted.repository, pending.hosted.number), pending.hosted)) {
             const target = await assertWorktreeBinding(record.target_worktree, record.target_branch, record.target_binding.commonGitDir, undefined, true, record.target_binding.gitDir);
@@ -1487,7 +1604,117 @@ export class MergeWorkflowStore {
         await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, undefined, false, record.source_binding.gitDir);
         await assertWorktreeBinding(record.target_worktree, record.target_branch, record.target_binding.commonGitDir, targetIntegrated ? this.deliveryInputs(record)?.source.head : record.target_binding.head, true, record.target_binding.gitDir);
     }
-    async assertInputs(record, expected) { if (digest(await captureInputs(record.source_worktree, record.captured_policy)) !== digest(expected))
+    async inspectLfsBack(record, retirementOnly = false) {
+        if (record.state !== "integrating" || !record.lfs_fast_forward || !record.ready_inputs)
+            throw new Error("signed Git LFS fast-forward has an invalid merge state");
+        if (record.gates.length !== record.scopes.length || record.gates.some((gate, index) => gate.exitCode !== 0 ||
+            gate.scope !== record.scopes[index] || gate.commandSha256 !== hash(record.captured_policy.commands[gate.scope]))) {
+            throw new Error("signed Merge Prep has no complete ready gate receipt");
+        }
+        const sourceHead = this.deliveryInputs(record).source.head;
+        const plan = await readAuthorizedReadOnly(this.dataRoot, "lfs-fastforward-plans", record.lfs_fast_forward.id);
+        if (digest(plan) !== record.lfs_fast_forward.sha256 || !samePath(plan.root, record.target_worktree) ||
+            !samePath(plan.git_dir, record.target_binding.gitDir) || !samePath(plan.common_git_dir, record.target_binding.commonGitDir) ||
+            plan.branch !== record.target_branch || plan.old_head !== record.target_binding.head || plan.new_head !== sourceHead) {
+            throw new Error("signed Git LFS fast-forward plan binding diverged");
+        }
+        const target = await assertWorktreeBinding(plan.root, plan.branch, plan.common_git_dir, undefined, false, plan.git_dir);
+        if (retirementOnly && target.head === plan.old_head)
+            throw new Error(pendingLfsBack);
+        await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, sourceHead, false, record.source_binding.gitDir);
+        await assertNoOperation(record.source_worktree);
+        await assertNoOperation(plan.root);
+        const observation = await validateLfsFastForwardRecovery(plan, git, () => this.validateLfsFastForwardInputs(record, plan));
+        if (retirementOnly && observation.state === "pending")
+            throw new Error(pendingLfsBack);
+        await assertWorktreeBinding(plan.root, plan.branch, plan.common_git_dir, observation.head, observation.state !== "pending", plan.git_dir);
+        return { plan, observation };
+    }
+    async validateLfsFastForwardInputs(record, plan) {
+        const snapshot = plan.excluded_registered_worktrees && await this.lfsTargetManifestPolicy(record, plan.excluded_registered_worktrees);
+        const targetPolicy = snapshot?.policy ?? record.captured_policy;
+        const changes = plan.changes.map(change => change.path);
+        await assertJournalTrackedStatus(record.target_worktree, git, changes, targetPolicy);
+        const target = await captureJournalInputManifest(record.target_worktree, targetPolicy, changes);
+        if (target.manifest !== plan.input_manifest)
+            throw new Error("target inputs changed during Git LFS fast-forward");
+        const source = await captureJournalInputManifest(record.source_worktree, record.captured_policy, []);
+        await this.assertInputs(record, this.deliveryInputs(record));
+        await source.revalidate();
+        await target.revalidate();
+        if (snapshot)
+            await this.lfsTargetManifestPolicy(record, snapshot.worktrees);
+    }
+    async lfsTargetManifestPolicy(record, expected = []) {
+        const target = record.target_worktree, common = record.target_binding.commonGitDir;
+        const canonical = path.join(target, ".captain-sdlc", "worktrees");
+        const excludes = new Set(record.captured_policy.sourceManifestExcludes ?? []);
+        const worktrees = [];
+        const directoryId = async (file) => {
+            const info = await lstat(file, { bigint: true });
+            if (!info.isDirectory() || info.isSymbolicLink() || !info.ino)
+                throw new Error("LFS nested registered worktree has no stable physical identity");
+            return { dev: info.dev.toString(), ino: info.ino.toString() };
+        };
+        for (const field of (await gitRaw(["worktree", "list", "--porcelain", "-z"], target)).split("\0")) {
+            if (!field.startsWith("worktree "))
+                continue;
+            const root = field.slice("worktree ".length);
+            if (!samePath(path.dirname(root), canonical))
+                continue;
+            const registration = await readWorktreeRegistration(this.dataRoot, common, root);
+            if (!registration || !samePath(registration.worktree_path, root) || !samePath(registration.project_root, target))
+                continue;
+            await assertWorktreeBinding(root, registration.branch, common, undefined, false, registration.git_dir);
+            const relative = path.relative(target, root).replaceAll("\\", "/");
+            const current = { relative, worktree_id: await directoryId(root), git_dir_id: await directoryId(registration.git_dir) };
+            const prior = expected.find(item => samePath(path.join(target, item.relative), root));
+            if (prior && digest(prior) !== digest(current))
+                throw new Error(`LFS nested registered worktree was replaced: ${relative}`);
+            worktrees.push(current);
+            // A different, signed checkout owns files beneath this exact root.
+            excludes.add(relative);
+        }
+        return { policy: { ...record.captured_policy, sourceManifestExcludes: [...excludes] }, worktrees };
+    }
+    async resumeLfsMerge(record, assertAuthority) {
+        if (!record.lfs_merge || !record.prepared_merge)
+            throw new Error("signed LFS merge has no prepared operation");
+        const plan = await readAuthorized(this.dataRoot, "lfs-merge-plans", record.lfs_merge.id), transition = plan.transition;
+        if (digest(plan) !== record.lfs_merge.sha256 || !samePath(transition.root, record.source_worktree) || !samePath(transition.git_dir, record.source_binding.gitDir) || !samePath(transition.common_git_dir, record.source_binding.commonGitDir) || transition.branch !== record.source_binding.branch || transition.old_head !== record.prepared_merge.preMergeHead || plan.target_head !== record.target_binding.head || plan.target_head !== record.prepared_merge.targetOid || record.prepared_merge.operationToken !== record.merge_id)
+            throw new Error("signed LFS merge plan binding diverged");
+        const reference = digest(record.lfs_merge), prepared = digest(record.prepared_merge);
+        const authorize = async () => {
+            await assertAuthority();
+            await this.bindings(record, false);
+            await assertNoOperation(record.target_worktree);
+            await assertNoOperation(record.source_worktree, true);
+            const latest = await this.read(record.merge_id);
+            if (latest.state !== "preparing" || digest(latest.lfs_merge) !== reference || digest(latest.prepared_merge) !== prepared)
+                throw new Error("signed LFS merge authority changed");
+        };
+        const validateInputs = async () => { await assertJournalTrackedStatus(record.source_worktree, git, [...transition.changes.map(change => change.path), ...plan.conflicts], record.captured_policy); const input = await captureJournalInputManifest(record.source_worktree, record.captured_policy, transition.changes.map(change => change.path)); if (input.manifest !== plan.input_manifest)
+            throw new Error("source inputs changed during LFS merge recovery"); await input.revalidate(); };
+        await applyLfsMerge(plan, git, authorize, phase => this.lfsMergeCheckpoint(phase), validateInputs);
+        await authorize();
+        return this.update({ ...record, lfs_merge: undefined, state: plan.conflicts.length ? "needs_resolution" : "needs_commit", conflicts: plan.conflicts }, assertAuthority);
+    }
+    async assertTargetLfsCompatibility(record) {
+        const sourceHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], record.source_worktree);
+        const hasLfs = await assertSafeGitAttributesAtCommit(record.source_worktree, sourceHead) || await assertSafeGitAttributesAtCommit(record.target_worktree, record.target_binding.head);
+        if (!hasLfs)
+            return;
+        try {
+            await git(["config", "--get-all", "lfs.storage"], record.target_worktree);
+        }
+        catch (error) {
+            if (error.code === 1)
+                return;
+            throw error;
+        }
+        throw new Error("explicit target lfs.storage is not supported by signed LFS readiness");
+    }
+    async assertInputs(record, expected) { await this.assertTargetLfsCompatibility(record); if (digest(await captureInputs(record.source_worktree, record.captured_policy, record.target_binding.head)) !== digest(expected))
         throw new Error("merge prep source or dependency inputs changed; readiness is stale"); }
     async assertReady(record, targetIntegrated = false) {
         if (!record.ready_inputs || record.gates.length !== record.scopes.length || record.gates.some((gate, index) => gate.exitCode !== 0 || gate.scope !== record.scopes[index] || gate.commandSha256 !== hash(record.captured_policy.commands[gate.scope])))
@@ -1578,7 +1805,7 @@ export class MergeWorkflowStore {
         const policy = record.captured_policy.commit;
         if (!policy?.bookkeeping || !tested.source.productManifest || !inputs.source.productManifest ||
             tested.source.productManifest !== inputs.source.productManifest || tested.metadata !== inputs.metadata ||
-            digest(tested.dependencies) !== digest(inputs.dependencies) || inputs.source.status ||
+            digest(tested.dependencies) !== digest(inputs.dependencies) || JSON.stringify(tested.lfs_objects) !== JSON.stringify(inputs.lfs_objects) || inputs.source.status ||
             digest([tested.source.branch, tested.source.commonGitDir, tested.source.gitDir, tested.source.topLevel]) !==
                 digest([inputs.source.branch, inputs.source.commonGitDir, inputs.source.gitDir, inputs.source.topLevel]) ||
             !await bookkeepingHistoryValid(record.source_worktree, tested.source.head, inputs.source.head, policy))
@@ -1661,6 +1888,9 @@ export class MergeWorkflowStore {
         return this.update({ ...record, finalization_requests: Object.keys(requests).length ? requests : undefined }, assertOperation);
     }
     assertRecordContinuity(current, previous) {
+        if (previous.lfs_fast_forward && digest(current.lfs_fast_forward ?? null) !== digest(previous.lfs_fast_forward)) {
+            throw new Error("Signed Git LFS fast-forward plan changed between merge revisions.");
+        }
         if (previous.state === "superseded")
             throw new Error("Signed superseded Merge Prep was advanced after its terminal receipt.");
         if (current.state === "superseded") {
@@ -1975,7 +2205,7 @@ function excluded(relative, policy) {
     return (policy.sourceManifestExcludes ?? []).some(item => lower === item.toLowerCase() || lower.startsWith(`${item.toLowerCase()}/`)) || (!relative.includes("/") && (policy.sourceManifestRootFileExcludes ?? []).some(item => item.startsWith("*.") ? lower.endsWith(item.slice(1).toLowerCase()) : lower === item.toLowerCase()));
 }
 async function metadataInputs(cwd, policy, volatilePaths) {
-    const files = (await git(["ls-files", "--others", "-z"], cwd)).split("\0").filter(relative => relative.toLowerCase().endsWith(".meta") && !excluded(relative, policy) && !volatilePaths.has(relative.toLowerCase())).sort(), values = [];
+    const files = (await git(["ls-files", "--others", "-z", "--", ":(icase,glob)**/*.meta"], cwd)).split("\0").filter(relative => relative.toLowerCase().endsWith(".meta") && !excluded(relative, policy) && !volatilePaths.has(relative.toLowerCase())).sort(), values = [];
     for (const relative of files) {
         const info = await lstat(path.join(cwd, relative));
         if (info.isSymbolicLink() || !info.isFile())
@@ -2008,7 +2238,7 @@ async function contentDigest(root, volatile = [], sharedPackage = false) {
     await walk(root, "");
     return { sha256: digest(values), file_count: values.length };
 }
-async function captureInputs(cwd, policy) {
+async function captureInputs(cwd, policy, targetHead) {
     const source = await sourceState(cwd, policy);
     if (source.status)
         throw new Error("merge prep source must be clean before verifying inputs");
@@ -2065,7 +2295,32 @@ async function captureInputs(cwd, policy) {
             dependencies.push({ kind: info.isDirectory() ? "local-package" : "local-archive", name, path: full, ...(gitState ? { git: gitState } : {}), ...await contentDigest(full, [], info.isDirectory()) });
         }
     }
-    const result = { source, metadata: await metadataInputs(cwd, policy, volatilePaths), dependencies };
+    let lfsObjects = [];
+    if (targetHead && await assertSafeGitAttributesAtCommit(cwd, source.head)) {
+        try {
+            await git(["config", "--get-all", "lfs.storage"], cwd);
+            throw new Error("explicit lfs.storage is not supported by signed LFS evidence");
+        }
+        catch (error) {
+            if (error.code !== 1)
+                throw error;
+        }
+        const changed = new Set((await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", targetHead, source.head, "--"], cwd)).split("\0").filter(Boolean));
+        const attrsChanged = [...changed].some(name => path.posix.basename(name).toLowerCase() === ".gitattributes");
+        const selected = (await listIndexedLfs(cwd, git)).filter(item => item.size > 0 && (attrsChanged || changed.has(item.path)));
+        const unique = new Map();
+        for (const item of selected) {
+            const existing = unique.get(item.oid);
+            if (existing && existing.size !== item.size)
+                throw new Error("Git LFS object has inconsistent signed sizes");
+            unique.set(item.oid, { oid: item.oid, size: item.size });
+        }
+        lfsObjects = [...unique.values()].sort((a, b) => a.oid.localeCompare(b.oid));
+        const root = path.join(source.commonGitDir, "lfs", "objects");
+        for (let i = 0; i < lfsObjects.length; i += 4)
+            await Promise.all(lfsObjects.slice(i, i + 4).map(item => verifyLfsObject(root, item)));
+    }
+    const result = { source, metadata: await metadataInputs(cwd, policy, volatilePaths), dependencies, ...(lfsObjects.length ? { lfs_objects: lfsObjects } : {}) };
     const after = await sourceState(cwd, policy);
     if (digest(after) !== digest(source))
         throw new Error("source changed during merge input capture");
