@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly, writeAuthorized } from "./authority.js";
+import { recordExternalRetirement, resumeExternalRetirements } from "./external-retirement.js";
 import type { ProjectPolicy } from "./lifecycle.js";
 import { captureOutputRetention, prepareScopeOutputs, validateScopeOutputs } from "./output-retention.js";
 import { captureOrdinaryActivity, finishExactOrdinaryActivity, markOrdinaryActive, readOrdinaryActivity, releaseStoppedOrdinaryTopicRetirement, withOrdinaryTopicRetirement, type OrdinaryActivityGeneration } from "./storage-activity.js";
@@ -10,7 +11,7 @@ import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktree
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { assertWorktreeBinding, ensureWorktree, git, gitRaw, prepareGitTransaction, primaryRepositoryRoot, repositoryIdentity, withReadOnlyGit } from "./workspace.js";
 
-type Arguments = { command: "create" | "resume" | "prepare-output" | "cleanup"; values: Record<string, string>; evidence: string[]; pruneLocalTopic: boolean };
+type Arguments = { command: "create" | "resume" | "prepare-output" | "cleanup" | "record-external-retirement"; values: Record<string, string>; evidence: string[]; pruneLocalTopic: boolean };
 type OrdinaryCompletion = {
   schema_version: 1; registration_id: string; worktree_path: string; branch: string; git_dir: string;
   head: string; evidence_paths: string[];
@@ -20,12 +21,13 @@ type OrdinaryCompletion = {
   local_ref_receipt?: TopicRefRetirementResult;
 };
 const samePath = (a: string, b: string) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
-const usage = "worktree-storage create --project <checkout> --task <id> [--base <commit>] | resume --worktree <registered-checkout> | prepare-output --worktree <checkout> [--root artifacts/active] [--detached-head <full-oid>] | cleanup --source <completed-worktree> --target <retained-checkout> [--evidence <relative-report>] [--prune-local-topic]";
+const externalOptions = ["source", "source-head", "target", "target-branch", "integrated-head", "authorization"];
+const usage = "worktree-storage create --project <checkout> --task <id> [--base <commit>] | resume --worktree <registered-checkout> | prepare-output --worktree <checkout> [--root artifacts/active] [--detached-head <full-oid>] | cleanup --source <completed-worktree> --target <retained-checkout> [--evidence <relative-report>] [--prune-local-topic] | record-external-retirement --source <registered-checkout> --source-head <full-oid> --target <retained-checkout> --target-branch <branch> --integrated-head <full-oid> --authorization <original-direction> [--evidence <relative-report>]";
 
 function parse(argv: string[]): Arguments {
   const command = argv[0];
-  if (command !== "create" && command !== "resume" && command !== "prepare-output" && command !== "cleanup") throw new Error(usage);
-  const allowed = command === "create" ? new Set(["project", "task", "base"]) : command === "resume" ? new Set(["worktree"]) : command === "prepare-output" ? new Set(["worktree", "root", "detached-head"]) : new Set(["source", "target", "evidence"]);
+  if (command !== "create" && command !== "resume" && command !== "prepare-output" && command !== "cleanup" && command !== "record-external-retirement") throw new Error(usage);
+  const allowed = command === "create" ? new Set(["project", "task", "base"]) : command === "resume" ? new Set(["worktree"]) : command === "prepare-output" ? new Set(["worktree", "root", "detached-head"]) : new Set([...(command === "record-external-retirement" ? externalOptions : ["source", "target"]), "evidence"]);
   const values: Record<string, string> = {}, evidence: string[] = [];
   let pruneLocalTopic = false;
   for (let index = 1; index < argv.length; index++) {
@@ -39,7 +41,7 @@ function parse(argv: string[]): Arguments {
     if (key === "evidence") { if (evidence.length >= 32) throw new Error("Too many evidence paths"); evidence.push(value); }
     else { if (values[key] !== undefined) throw new Error(`Duplicate storage option --${key}`); values[key] = value; }
   }
-  const required = command === "create" ? ["project", "task"] : command === "prepare-output" || command === "resume" ? ["worktree"] : ["source", "target"];
+  const required = command === "create" ? ["project", "task"] : command === "prepare-output" || command === "resume" ? ["worktree"] : command === "record-external-retirement" ? externalOptions : ["source", "target"];
   for (const key of required) if (!values[key]) throw new Error(`Missing storage option --${key}; ${usage}`);
   return { command, values, evidence, pruneLocalTopic };
 }
@@ -319,9 +321,28 @@ async function resumeOrdinaryRetirements(current: Awaited<ReturnType<typeof cont
 export async function runStorageCommand(argv: string[]): Promise<Record<string, unknown>> {
   if (argv.length === 1 && argv[0] === "--help") return { schema_version: 1, usage };
   const args = parse(argv), values = args.values;
+  if (args.command === "record-external-retirement") {
+    const target = await context(values.target);
+    const sourceExists = await lstat(values.source).then(() => true).catch(error => {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    });
+    if (sourceExists && !samePath(target.dataRoot, (await context(values.source)).dataRoot)) {
+      throw new Error("External retirement source and destination must share ordinary authority.");
+    }
+    const obligation = await recordExternalRetirement(target.dataRoot, {
+      source_worktree: values.source, source_head: values["source-head"], target_worktree: values.target,
+      target_branch: values["target-branch"], integrated_head: values["integrated-head"],
+      user_authorization: values.authorization, evidence_paths: args.evidence,
+    });
+    return { schema_version: 1, command: args.command, ...obligation };
+  }
   if (args.command === "create") {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(values.task)) throw new Error("Task id must contain 1-100 letters, digits, underscores or hyphens");
-    const current = await context(values.project), identity = await repositoryIdentity(current.binding.topLevel);
+    const current = await context(values.project);
+    const external_retirement_recovery = await resumeExternalRetirements(current.dataRoot, current.binding.topLevel, current.binding.commonGitDir, values.task)
+      .catch(error => [{ state: "blocked", reason: (error as Error).message }]);
+    const identity = await repositoryIdentity(current.binding.topLevel);
     const retirement_recovery = await resumeOrdinaryRetirements(current, values.task)
       .catch(error => [{ reason: (error as Error).message }]);
     await ignored(current.primary, `.captain-sdlc/worktrees/${values.task}/`);
@@ -331,6 +352,7 @@ export async function runStorageCommand(argv: string[]): Promise<Record<string, 
     if (!registration) throw new Error("Existing worktree has no forward storage registration; resume it through its original workflow");
     await reserveOrdinaryUse(current.dataRoot, registration);
     return { schema_version: 1, command: "create", project_root: current.primary, worktree_path: created.worktreePath, branch: created.branch, base_head: created.baseHead, storage_authority: current.dataRoot,
+      ...(external_retirement_recovery.length ? { external_retirement_recovery } : {}),
       ...(retirement_recovery.length ? { retirement_recovery } : {}) };
   }
   if (args.command === "resume") {

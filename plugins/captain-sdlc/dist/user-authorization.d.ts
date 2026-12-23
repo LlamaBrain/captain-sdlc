@@ -1,8 +1,34 @@
+export type ExternalRetirementSelection = {
+    source_worktree: string;
+    source_head: string;
+    target_worktree: string;
+    target_branch: string;
+    integrated_head: string;
+    evidence_paths?: string[];
+};
+export type MergeSupersessionSelection = {
+    mergeId: string;
+    revision: number;
+    integratedHead: string;
+    pullRequest?: {
+        number: number;
+        repository: string;
+    };
+    archivedReplacement?: {
+        archivedRef: string;
+        archivedHead: string;
+        replacementHead: string;
+        historicalCommonGitDir: string;
+        repositoryId: number;
+    };
+};
 export type UserAuthorization = {
-    operation: "commit" | "merge";
+    operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement";
     decision: "approve" | "revoke";
     targetBranch?: string;
     quote: string;
+    supersession?: MergeSupersessionSelection;
+    externalRetirement?: ExternalRetirementSelection;
 };
 export type AuthorizationReceipt = UserAuthorization & {
     schemaVersion: 1;
@@ -34,6 +60,7 @@ export type AuthorizationQuery = {
     operation?: UserAuthorization["operation"];
     targetBranch?: string;
     sourceBranch?: string;
+    externalRetirement?: ExternalRetirementSelection;
 };
 export declare function parseUserAuthorizations(prompt: string): UserAuthorization[];
 export declare function recordUserAuthorizations(data: string, input: RecordInput): Promise<AuthorizationReceipt[]>;

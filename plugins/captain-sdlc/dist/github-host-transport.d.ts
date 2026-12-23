@@ -23,6 +23,7 @@ export interface GitHubSquashRequest {
 export interface GitHubHostTransport extends HostedProvider {
     readPullRequest(repository: HostedRepository, number: number): Promise<GitHubPullRequest>;
     readBranchHead(repository: HostedRepository, ref: string): Promise<string>;
+    readCommitTree?(repository: HostedRepository, oid: string): Promise<string>;
     readTopicHead(repository: HostedRepository, ref: string): Promise<string | null>;
     listOpenPullRequests(repository: HostedRepository): Promise<GitHubPullRequest[]>;
     assertRequiredChecks(repository: HostedRepository, head: string, checks: readonly GitHubRequiredCheck[]): Promise<VerifiedGitHubCheck[]>;

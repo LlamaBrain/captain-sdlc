@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly, writeAuthorized } from "./authority.js";
+import { recordExternalRetirement, resumeExternalRetirements } from "./external-retirement.js";
 import { captureOutputRetention, prepareScopeOutputs, validateScopeOutputs } from "./output-retention.js";
 import { captureOrdinaryActivity, finishExactOrdinaryActivity, markOrdinaryActive, readOrdinaryActivity, releaseStoppedOrdinaryTopicRetirement, withOrdinaryTopicRetirement } from "./storage-activity.js";
 import { retireLocalTopicRef } from "./topic-ref-retirement.js";
@@ -9,12 +10,13 @@ import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktree
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { assertWorktreeBinding, ensureWorktree, git, gitRaw, prepareGitTransaction, primaryRepositoryRoot, repositoryIdentity, withReadOnlyGit } from "./workspace.js";
 const samePath = (a, b) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
-const usage = "worktree-storage create --project <checkout> --task <id> [--base <commit>] | resume --worktree <registered-checkout> | prepare-output --worktree <checkout> [--root artifacts/active] [--detached-head <full-oid>] | cleanup --source <completed-worktree> --target <retained-checkout> [--evidence <relative-report>] [--prune-local-topic]";
+const externalOptions = ["source", "source-head", "target", "target-branch", "integrated-head", "authorization"];
+const usage = "worktree-storage create --project <checkout> --task <id> [--base <commit>] | resume --worktree <registered-checkout> | prepare-output --worktree <checkout> [--root artifacts/active] [--detached-head <full-oid>] | cleanup --source <completed-worktree> --target <retained-checkout> [--evidence <relative-report>] [--prune-local-topic] | record-external-retirement --source <registered-checkout> --source-head <full-oid> --target <retained-checkout> --target-branch <branch> --integrated-head <full-oid> --authorization <original-direction> [--evidence <relative-report>]";
 function parse(argv) {
     const command = argv[0];
-    if (command !== "create" && command !== "resume" && command !== "prepare-output" && command !== "cleanup")
+    if (command !== "create" && command !== "resume" && command !== "prepare-output" && command !== "cleanup" && command !== "record-external-retirement")
         throw new Error(usage);
-    const allowed = command === "create" ? new Set(["project", "task", "base"]) : command === "resume" ? new Set(["worktree"]) : command === "prepare-output" ? new Set(["worktree", "root", "detached-head"]) : new Set(["source", "target", "evidence"]);
+    const allowed = command === "create" ? new Set(["project", "task", "base"]) : command === "resume" ? new Set(["worktree"]) : command === "prepare-output" ? new Set(["worktree", "root", "detached-head"]) : new Set([...(command === "record-external-retirement" ? externalOptions : ["source", "target"]), "evidence"]);
     const values = {}, evidence = [];
     let pruneLocalTopic = false;
     for (let index = 1; index < argv.length; index++) {
@@ -37,7 +39,7 @@ function parse(argv) {
             values[key] = value;
         }
     }
-    const required = command === "create" ? ["project", "task"] : command === "prepare-output" || command === "resume" ? ["worktree"] : ["source", "target"];
+    const required = command === "create" ? ["project", "task"] : command === "prepare-output" || command === "resume" ? ["worktree"] : command === "record-external-retirement" ? externalOptions : ["source", "target"];
     for (const key of required)
         if (!values[key])
             throw new Error(`Missing storage option --${key}; ${usage}`);
@@ -374,10 +376,30 @@ export async function runStorageCommand(argv) {
     if (argv.length === 1 && argv[0] === "--help")
         return { schema_version: 1, usage };
     const args = parse(argv), values = args.values;
+    if (args.command === "record-external-retirement") {
+        const target = await context(values.target);
+        const sourceExists = await lstat(values.source).then(() => true).catch(error => {
+            if (error.code === "ENOENT")
+                return false;
+            throw error;
+        });
+        if (sourceExists && !samePath(target.dataRoot, (await context(values.source)).dataRoot)) {
+            throw new Error("External retirement source and destination must share ordinary authority.");
+        }
+        const obligation = await recordExternalRetirement(target.dataRoot, {
+            source_worktree: values.source, source_head: values["source-head"], target_worktree: values.target,
+            target_branch: values["target-branch"], integrated_head: values["integrated-head"],
+            user_authorization: values.authorization, evidence_paths: args.evidence,
+        });
+        return { schema_version: 1, command: args.command, ...obligation };
+    }
     if (args.command === "create") {
         if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(values.task))
             throw new Error("Task id must contain 1-100 letters, digits, underscores or hyphens");
-        const current = await context(values.project), identity = await repositoryIdentity(current.binding.topLevel);
+        const current = await context(values.project);
+        const external_retirement_recovery = await resumeExternalRetirements(current.dataRoot, current.binding.topLevel, current.binding.commonGitDir, values.task)
+            .catch(error => [{ state: "blocked", reason: error.message }]);
+        const identity = await repositoryIdentity(current.binding.topLevel);
         const retirement_recovery = await resumeOrdinaryRetirements(current, values.task)
             .catch(error => [{ reason: error.message }]);
         await ignored(current.primary, `.captain-sdlc/worktrees/${values.task}/`);
@@ -388,6 +410,7 @@ export async function runStorageCommand(argv) {
             throw new Error("Existing worktree has no forward storage registration; resume it through its original workflow");
         await reserveOrdinaryUse(current.dataRoot, registration);
         return { schema_version: 1, command: "create", project_root: current.primary, worktree_path: created.worktreePath, branch: created.branch, base_head: created.baseHead, storage_authority: current.dataRoot,
+            ...(external_retirement_recovery.length ? { external_retirement_recovery } : {}),
             ...(retirement_recovery.length ? { retirement_recovery } : {}) };
     }
     if (args.command === "resume") {

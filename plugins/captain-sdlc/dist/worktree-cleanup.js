@@ -57,7 +57,7 @@ async function readOptional(root, bucket, id) {
     }
 }
 /** A removal receipt is useful only while its retained report bytes still authenticate. */
-export async function readWorktreeCleanupCompletion(dataRoot, registration, head) {
+export async function readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval) {
     const id = cleanupId(registration, head), completion = await readOptional(dataRoot, "worktree-cleanup-completions", id);
     if (!completion)
         return undefined;
@@ -65,8 +65,38 @@ export async function readWorktreeCleanupCompletion(dataRoot, registration, head
     if (completion.schema_version !== 1 || completion.cleanup_id !== id || completion.worktree !== registration.worktree_path || completion.head !== head ||
         completion.plan_sha256 !== digest(plan) || plan.cleanup_id !== id || digest(plan.registration) !== digest(registration) || plan.head !== head)
         throw new Error("signed worktree cleanup receipt binding is invalid");
+    if (externalApproval)
+        await assertApprovedPlan(plan, externalApproval);
     await validateArchive(dataRoot, plan);
     return completion;
+}
+async function assertApprovedPlan(plan, approval) {
+    const { target, evidence } = approval;
+    if (!same(plan.target_worktree, target.topLevel) || !same(plan.target_common_git_dir, target.commonGitDir) ||
+        plan.target_branch !== target.branch || digest(plan.evidence) !== digest(evidence) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(plan.target_head)) {
+        throw new Error("Cleanup journal differs from the approved external destination or evidence.");
+    }
+    await git(["--no-lazy-fetch", "merge-base", "--is-ancestor", target.head, plan.target_head], target.topLevel);
+}
+export async function readExternalCleanupDisposition(dataRoot, registration, head, target, evidencePaths) {
+    const cleanup = await readWorktreeCleanupCompletion(dataRoot, registration, head);
+    if (!cleanup)
+        return;
+    const plan = await readAuthorized(dataRoot, "worktree-cleanup-plans", cleanup.cleanup_id);
+    if (digest(plan) !== cleanup.plan_sha256)
+        throw new Error("Verified cleanup archive plan changed during external reconciliation.");
+    await assertApprovedPlan(plan, { target, evidence: plan.evidence });
+    for (const requested of evidencePaths) {
+        const name = relativeFile(requested.replace(/\/$/, ""));
+        if (!plan.evidence.some(file => file.relative === name || file.relative.startsWith(name + "/"))) {
+            throw new Error(`Existing cleanup archive does not contain the approved evidence: ${name}`);
+        }
+    }
+    if (await exists(registration.worktree_path) || await exists(registration.git_dir) ||
+        (await registeredTrees(target.topLevel)).some(tree => same(tree.path, registration.worktree_path))) {
+        throw new Error("The exact externally completed checkout or its administration directory still exists.");
+    }
+    return { cleanup, evidence: plan.evidence };
 }
 async function validateArchive(dataRoot, plan) {
     for (const item of plan.evidence) {
@@ -164,8 +194,14 @@ async function collectEvidence(root, requested) {
 function evidenceManifest(files) {
     return files.map(([relative, content]) => ({ relative, sha256: digest(content), bytes: content.length }));
 }
-async function archiveEvidence(dataRoot, id, root, requested) {
+export async function captureWorktreeCleanupEvidence(root, requested) {
+    return evidenceManifest(await collectEvidence(root, requested));
+}
+async function archiveEvidence(dataRoot, id, root, requested, approved) {
     const files = await collectEvidence(root, requested);
+    const manifest = evidenceManifest(files);
+    if (approved && digest(manifest) !== digest(approved))
+        throw new Error("Source evidence changed after external retirement was authorized.");
     for (const [relative, content] of files) {
         const full = path.join(evidenceDirectory(dataRoot, id), relative);
         await safeAncestors(full);
@@ -177,7 +213,7 @@ async function archiveEvidence(dataRoot, id, root, requested) {
         else
             await writeFile(full, content, { flag: "wx", mode: 0o600 });
     }
-    return evidenceManifest(files);
+    return manifest;
 }
 async function registeredTrees(root) {
     return (await git(["worktree", "list", "--porcelain"], root)).split(/\r?\n\r?\n/).map(block => ({
@@ -308,7 +344,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
     const result = { removed_worktrees: [], retained_worktrees: [] };
     const target = await assertWorktreeBinding(targetWorktree);
     for (const candidate of candidates) {
-        const registration = candidate.registration, root = registration.worktree_path, head = candidate.head, id = cleanupId(registration, head);
+        const { registration, head, externalApproval } = candidate, root = registration.worktree_path, id = cleanupId(registration, head);
         const held = [];
         try {
             if (candidate.retentionReason)
@@ -370,7 +406,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 }
                 await assertAuthority();
             };
-            const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head);
+            const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
             if (prior) {
                 if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root)))
                     throw new Error("a checkout reappeared after cleanup; preserve its replacement identity");
@@ -380,6 +416,8 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 continue;
             }
             const plan = await readOptional(dataRoot, "worktree-cleanup-plans", id);
+            if (plan && externalApproval)
+                await assertApprovedPlan(plan, externalApproval);
             if (!await exists(root)) {
                 if (!plan || digest(plan.registration) !== digest(registration) || plan.head !== head || !same(plan.target_worktree, targetWorktree) ||
                     (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root)))
@@ -388,7 +426,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 const completion = { schema_version: 1, cleanup_id: id, plan_sha256: digest(plan), worktree: root, head };
                 await assertFences();
                 await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id, completion);
-                await readWorktreeCleanupCompletion(dataRoot, registration, head);
+                await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
                 result.removed_worktrees.push(root);
                 (result.removed_heads ??= {})[root] = head;
                 result.evidence_root = path.join(dataRoot, "worktree-evidence");
@@ -423,7 +461,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
             }
             else {
                 await assertFences();
-                const evidence = await archiveEvidence(dataRoot, id, root, evidencePaths);
+                const evidence = await archiveEvidence(dataRoot, id, root, evidencePaths, externalApproval?.evidence);
                 await assertFences();
                 removal = await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-plans", id, { schema_version: 1, cleanup_id: id, registration, head,
                     target_worktree: path.resolve(targetWorktree), target_branch: target.branch, target_common_git_dir: target.commonGitDir, target_head: target.head, evidence });
@@ -442,7 +480,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 throw new Error("Git did not complete the exact worktree removal");
             await assertFences();
             await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id, { schema_version: 1, cleanup_id: id, plan_sha256: digest(removal), worktree: root, head });
-            await readWorktreeCleanupCompletion(dataRoot, registration, head);
+            await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
             result.removed_worktrees.push(root);
             (result.removed_heads ??= {})[root] = head;
             result.evidence_root = path.join(dataRoot, "worktree-evidence");

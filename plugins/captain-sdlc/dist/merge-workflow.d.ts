@@ -7,6 +7,7 @@ import { type GitHubHostTransport, type GitHubRequiredCheck, type VerifiedGitHub
 import { type HostedMergeAttempt, type HostedMergeReceipt, type HostedRepository, type HostedSquashProof, type HostedSquashRequest } from "./hosted-squash.js";
 import { type TopicRefRetirementResult } from "./topic-ref-retirement.js";
 import { type ReferenceArchiveRequest, type ReferenceArchiveResult } from "./reference-archive.js";
+import { type PrepSupersessionArgs, type SupersedingIntegration } from "./merge-prep-supersession.js";
 export type MergeCommitInput = {
     paths: string[];
     subject: string;
@@ -53,7 +54,7 @@ export type MergeLeaseRecoveryArgs = MergeBackArgs & {
     expected_lease_token: string;
     confirm_owner_stopped?: boolean;
 };
-export type MergeState = "preparing" | "needs_resolution" | "needs_commit" | "verifying" | "failed" | "ready" | "integrating" | "merged";
+export type MergeState = "preparing" | "needs_resolution" | "needs_commit" | "verifying" | "failed" | "ready" | "integrating" | "merged" | "superseded";
 type Binding = Awaited<ReturnType<typeof assertWorktreeBinding>>;
 type Inputs = {
     source: Awaited<ReturnType<typeof sourceState>>;
@@ -66,6 +67,22 @@ type GateEvidence = {
     exitCode: number;
     stdoutSha256: string;
     stderrSha256: string;
+};
+type HistoricalPrepSupersession = SupersedingIntegration & {
+    schema_version: 1;
+    merge_revision: number;
+    merge_sha256: string;
+    request_sha256: string;
+    operator_session_id: string;
+    authorization_id: string;
+    integrated_head: string;
+    integration_branch: string;
+    retained_worktree: string;
+    reason: string;
+    released_operation: {
+        revision: number;
+        generation: string;
+    };
 };
 type RetirementAuthorization = {
     schema_version: 1;
@@ -150,6 +167,7 @@ export type MergeRecord = {
     failure?: string;
     integrated_head?: string;
     cleanup?: WorktreeCleanupResult;
+    supersession?: HistoricalPrepSupersession;
 };
 export type MergeLeaseOwner = {
     pid?: number;
@@ -231,6 +249,9 @@ export declare class MergeWorkflowStore {
     private assertHostedTopicUnencumbered;
     private hostedApproval;
     status(args: MergeBackArgs): Promise<MergeStatus>;
+    supersedeHistoricalPrep(args: PrepSupersessionArgs, authority: {
+        operator: boolean;
+    }): Promise<MergeStatus>;
     private assertHistoricalMerge;
     private historicalRepository;
     private cleanedHead;

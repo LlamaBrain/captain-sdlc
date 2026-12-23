@@ -61,6 +61,20 @@ If the runtime cannot authorize worktree removal, the operator can authorize saf
 
 Startup recovery follows signed retirement obligations bound to their merge or ordinary completion. A historical approval carries its operator disposition. Missing signed creation or cleanup records require the exact next action recorded in the reconciliation index.
 
+### Externally reconciled retirement
+
+Run reconciliation from the retained repository. In an enrolled project, ask the local operator to capture an explicit `Approve external worktree retirement` instruction followed by a single JSON object. Supply absolute `source_worktree` and `target_worktree` paths, full `source_head` and `integrated_head` commit IDs, the exact `target_branch`, and any required relative `evidence_paths`. Resolve its signed approval through `captain_user_authorization_status`, then pass the same selectors and `authorization_id` to `captain_record_external_retirement` on the local operator transport. In an ordinary project the operator uses `worktree-storage record-external-retirement` with the equivalent exact flags and original authorization.
+
+The record binds the existing registered source and independently verified Git integration. The next enrolled Begin or ordinary create in the same repository inspects outstanding signed obligations before allocating a checkout. If the source was already retired, Captain can close the operation using an exact authenticated cleanup receipt and its verified archive. An absent checkout requires positive proof of disposition. Previously unregistered legacy work requires a separate authenticated disposition tied to the exact source, destination, approval, and required evidence. Include the relevant retained LFS payload evidence for an LFS source.
+
+### Superseded standalone Merge Prep
+
+Capture an exact current operator instruction of the form `Approve supersede merge prep <merge-id> revision <revision> with <full-commit> on <branch>`. When verifying a hosted result, append `for PR #<number> of <owner/repository>`. Invoke `captain_supersede_merge_prep` with the historical merge, session and expected revision, the current operator session and authorization ID, the retained checkout, branch, exact integrated commit, and reason. For a hosted result, include its canonical repository identity and PR number.
+
+Captain checks the released stopped-owner lease and exact prepared Git scope against the surviving integration. The signed terminal supersession is separate from a Merge Back result. Replaying the same request returns that receipt. The tool requires the original physical identities when the historical checkouts still exist and can also verify a retired source from the retained repository.
+
+An explicitly archived replacement uses a separate signed approval. Capture the instruction `Supersede Merge Prep <merge-id> revision <revision> with <landed> on <branch> for PR #<number> of <owner/repository> retaining <old-head> at refs/heads/archive/<name> and replacing it with <replacement> from "<historical-common-git-dir>" in repository <repository-id>` in the retained repository context. Pass the same selectors via the tool's `archived_replacement` object. Captain verifies the exact active hosted archive ref, the replacement PR and tree, and the live destination against the existing tracking ref. When the common Git directory differs, the old checkouts and their administrative paths must already be absent. Each supersession receipt authorizes the administrative status change only.
+
 ## Qualification
 
 Run the plugin checks from the checked-in implementation before publishing. Use the repository's supported candidate and installed qualification workflow after the existing approvals and checks are satisfied.
