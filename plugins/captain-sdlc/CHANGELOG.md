@@ -8,9 +8,16 @@
 
 ### Fixed
 
+- Recover a journaled Git LFS fast-forward after an unrelated Begin and preserve unowned index locks and changed inputs (v0.15.3).
 - Preserve scoped prepared-commit recovery alongside isolated LFS status and capture the fixture's index without refreshing it (v0.15.2).
 
 - Use verified LFS contents when checking read-only worktree status so timestamp-only changes leave valid hydrated assets clean and real byte edits still block Merge Prep (v0.15.1).
+
+- Enforce the pinned destination retirement policy and retain precise hosted verification blockers (v0.15.1).
+
+- Recover a stopped direct merge after its destination advances, and preserve predecessors with an outstanding required archive (v0.15.1).
+
+- Reuse authenticated snapshots for repository audit diagnostics and bound authenticated hosted Git requests (v0.15.1).
 
 - Rebuild the prepared-commit distribution from the governed checkout's own dependencies and canonical line endings (v0.14.2).
 
@@ -28,6 +35,11 @@
 
 - CAP-001 G05 adds signed Git LFS worktree checkout, staging, merge planning, and fast-forward recovery for canonical local LFS object storage. Captain validates LFS pointers and object contents while keeping repository-configured filters out of guarded operations (v0.15.0).
 - Run `npm run smoke:lfs` with Git LFS installed to verify the packaged MCP flow through readiness invalidation, recovery, and hydrated integration.
+
+- Prepare an authorized shared GitHub squash before the protected review workflow and resume signed retirement after verified integration (v0.15.2).
+- Persist approved source retirement before integration and resume verified cleanup during an unrelated Begin in the same repository (v0.15.0).
+- Verify hosted squash results against exact PR identity, checked source, and durable request evidence. Allow explicitly configured exact topic ref pruning after verified checkout removal (v0.15.0).
+- Preserve selected reference files in a configurable archive. Keep ordinary storage recovery and legacy ownership inspection within their existing authority boundaries (v0.15.0).
 
 - Support hash-pinned native release checks, authenticated compatibility decisions, and pinned detached preview output slots for release coordinators (v0.14.0).
 

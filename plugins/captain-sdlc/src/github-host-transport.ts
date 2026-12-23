@@ -1,0 +1,350 @@
+import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import type { HostedMergeReceipt, HostedProvider, HostedPullRequest, HostedRepository } from "./hosted-squash.js";
+
+export interface GitHubPullRequest extends HostedPullRequest {
+  state: "open" | "closed";
+  draft: boolean;
+  source: HostedPullRequest["source"] & { head: string };
+  target: HostedPullRequest["target"] & { repository: HostedRepository; head: string };
+}
+
+export interface GitHubSquashRequest {
+  repository: HostedRepository;
+  number: number;
+  sourceRef: string;
+  targetRef: string;
+  approvedHead: string;
+  nonce: string;
+  commitTitle: string;
+  commitMessage: string;
+}
+
+export interface GitHubHostTransport extends HostedProvider {
+  readPullRequest(repository: HostedRepository, number: number): Promise<GitHubPullRequest>;
+  readBranchHead(repository: HostedRepository, ref: string): Promise<string>;
+  readTopicHead(repository: HostedRepository, ref: string): Promise<string | null>;
+  listOpenPullRequests(repository: HostedRepository): Promise<GitHubPullRequest[]>;
+  assertRequiredChecks(repository: HostedRepository, head: string, checks: readonly GitHubRequiredCheck[]): Promise<VerifiedGitHubCheck[]>;
+  mergeSquash(request: GitHubSquashRequest): Promise<HostedMergeReceipt>;
+}
+export type GitHubRequiredCheck = { name: string; appId: number };
+export type VerifiedGitHubCheck = GitHubRequiredCheck & { id: number; head: string };
+
+export type GitHubInvocation = (args: string[], input?: string) =>
+  Promise<{ stdout: string; exitCode: number | null }>;
+export type GitHubHostErrorKind = "read" | "refused" | "indeterminate";
+
+type JsonObject = Record<string, unknown>;
+
+const apiVersion = "2022-11-28";
+const requestTimeout = 30_000;
+const maxResponseBytes = 8 * 1024 * 1024;
+const transientReadStatuses = new Set([408, 429, 500, 502, 503, 504]);
+const transientReadErrors = new Set(["EAGAIN", "EBUSY", "ECONNRESET", "ETIMEDOUT"]);
+const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const repositoryPattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
+const refusedStatuses = new Map([
+  [403, "GitHub refused permission or repository policy for the squash request"],
+  [404, "GitHub could not resolve the approved pull request"],
+  [405, "GitHub refused to merge under the current pull request rules"],
+  [409, "GitHub refused the squash because the approved pull request head changed"],
+  [422, "GitHub rejected the squash request"],
+]);
+
+export class GitHubHostError extends Error {
+  readonly kind: GitHubHostErrorKind;
+  readonly status: number | undefined;
+
+  constructor(kind: GitHubHostErrorKind, message: string, status?: number) {
+    super(message);
+    this.name = "GitHubHostError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+const runGhApi: GitHubInvocation = (args, input) => {
+  return new Promise((resolve, reject) => {
+    const child = spawn("gh", args, {
+      env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_PAGER: "cat" },
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(Object.assign(new Error("GitHub CLI request timed out"), { code: "ETIMEDOUT" }));
+    }, requestTimeout);
+    timer.unref();
+    const output: Buffer[] = [];
+    let size = 0;
+    child.stdout.on("data", chunk => {
+      size += chunk.length;
+      if (size <= maxResponseBytes) output.push(chunk);
+      else {
+        clearTimeout(timer);
+        child.kill();
+        reject(new Error("GitHub response exceeded the bounded output limit"));
+      }
+    });
+    child.on("error", error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+    child.on("close", exitCode => {
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(output).toString("utf8"), exitCode });
+    });
+  });
+};
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function object(value: unknown, message: string): JsonObject {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value), message);
+  return value as JsonObject;
+}
+
+function assertRepository(repository: HostedRepository) {
+  assert(Number.isSafeInteger(repository?.id) && repository.id > 0 &&
+    typeof repository.fullName === "string" && repositoryPattern.test(repository.fullName) &&
+    !/\/(?:\.|\.\.)$/.test(repository.fullName), "Invalid trusted GitHub repository identity");
+}
+
+function assertNumber(number: unknown): asserts number is number {
+  assert(typeof number === "number" && Number.isSafeInteger(number) && number > 0,
+    "Invalid exact GitHub pull request number");
+}
+
+function branchName(ref: string): string {
+  assert(typeof ref === "string" && ref.startsWith("refs/heads/") && ref.length <= 1024,
+    "Invalid exact GitHub branch ref");
+  const branch = ref.slice("refs/heads/".length);
+  assert(!branch.includes("..") && !branch.endsWith(".") && branch.split("/").every(component =>
+    /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(component) && !component.endsWith(".lock")),
+  "Invalid exact GitHub branch ref");
+  return branch;
+}
+
+function sameRepository(left: HostedRepository | null, right: HostedRepository): boolean {
+  return left?.id === right.id && left.fullName === right.fullName;
+}
+
+function repositoryFromHost(input: unknown): HostedRepository {
+  const value = object(input, "GitHub returned an invalid repository response");
+  assert(typeof value.id === "number" && typeof value.full_name === "string",
+    "GitHub repository response lacks its exact name or ID");
+  const repository = { id: value.id, fullName: value.full_name };
+  assertRepository(repository);
+  return repository;
+}
+
+function normalizeSide(input: unknown, allowNullRepository = false): GitHubPullRequest["source"] {
+  const value = object(input, "GitHub returned an invalid pull request side");
+  assert(typeof value.ref === "string" && typeof value.sha === "string" && oidPattern.test(value.sha),
+    "GitHub pull request ref or revision is invalid");
+  const ref = "refs/heads/" + value.ref;
+  branchName(ref);
+  const repository = value.repo === null && allowNullRepository ? null : repositoryFromHost(value.repo);
+  return { repository, ref, head: value.sha };
+}
+
+function normalizePullRequest(input: unknown, repository: HostedRepository): GitHubPullRequest {
+  const value = object(input, "GitHub returned an invalid pull request");
+  assertNumber(value.number);
+  assert((value.state === "open" || value.state === "closed") && typeof value.draft === "boolean",
+    "GitHub returned an invalid pull request state");
+  const source = normalizeSide(value.head, true);
+  const target = normalizeSide(value.base);
+  assert(target.repository && sameRepository(target.repository, repository),
+    "GitHub pull request target repository differs from approval");
+  const merged = typeof value.merged_at === "string" && Number.isFinite(Date.parse(value.merged_at));
+  assert((value.merged_at === null || merged) && (value.merged === undefined || value.merged === merged),
+    "GitHub returned contradictory pull request merge evidence");
+  let landed: string | null = null;
+  if (merged) {
+    assert(value.state === "closed" && typeof value.merge_commit_sha === "string" && oidPattern.test(value.merge_commit_sha),
+      "GitHub pull request lacks an exact landed revision");
+    landed = value.merge_commit_sha;
+  }
+  return { number: value.number, state: value.state, draft: value.draft, merged,
+    landed, source, target: { ...target, repository: target.repository } };
+}
+
+function validateMergeRequest(request: GitHubSquashRequest): void {
+  assertRepository(request.repository);
+  assertNumber(request.number);
+  assert(branchName(request.sourceRef) !== branchName(request.targetRef), "Invalid identical source and target refs");
+  assert(typeof request.approvedHead === "string" && oidPattern.test(request.approvedHead), "Invalid approved source OID");
+  assert(typeof request.commitTitle === "string" && request.commitTitle.trim() && request.commitTitle.length <= 256 &&
+    !/[\r\n\0]/.test(request.commitTitle) && !/^\s*Captain-Retirement\s*:/i.test(request.commitTitle),
+  "Invalid exact commit title");
+  assert(typeof request.nonce === "string" && /^[a-f0-9]{64}$/.test(request.nonce) &&
+    typeof request.commitMessage === "string" && Buffer.byteLength(request.commitMessage) <= 64 * 1024 &&
+    !request.commitMessage.includes("\0"), "Invalid exact journal commit message");
+  const lines = request.commitMessage.replace(/(?:\r?\n)+$/, "").split(/\r?\n/);
+  const expected = "Captain-Retirement: " + request.nonce;
+  const trailers = lines.filter(line => /^\s*Captain-Retirement\s*:/i.test(line));
+  assert(trailers.length === 1 && trailers[0] === expected && lines.at(-1) === expected,
+    "Invalid exact journal correlation trailer");
+}
+
+function readHttp(response: string): { status: number | undefined; body: unknown } {
+  const head = /^(?:HTTP\/\d+(?:\.\d+)?)[ \t]+(\d{3})[^\r\n]*\r?\n/.exec(response);
+  const separator = /\r?\n\r?\n/.exec(response);
+  if (!head || !separator) return { status: undefined, body: undefined };
+  const status = Number(head[1]);
+  const body = response.slice(separator.index + separator[0].length);
+  try {
+    return { status, body: JSON.parse(body) };
+  } catch {
+    return { status, body: undefined };
+  }
+}
+
+/**
+ * The caller must bind this adapter to committed repository configuration and
+ * persist the approved squash attempt before requesting a mutation.
+ */
+export function createGitHubHostTransport(invoke: GitHubInvocation = runGhApi): GitHubHostTransport {
+  function indeterminate(status?: number): GitHubHostError {
+    return new GitHubHostError("indeterminate",
+      "GitHub squash outcome is unproven. Reconcile the durable attempt with a fresh read before any further action.",
+      status);
+  }
+
+  async function api(method: "GET" | "PUT", endpoint: string, body?: JsonObject): Promise<unknown> {
+    const args = ["api", "--hostname", "github.com", "--method", method, "--include",
+      "--header", "Accept: application/vnd.github+json", "--header", "X-GitHub-Api-Version: " + apiVersion, endpoint];
+    if (body !== undefined) args.push("--input", "-");
+    for (let attempt = 0;; attempt++) {
+      const mayRetry = method === "GET" && attempt < 2;
+      let response: Awaited<ReturnType<GitHubInvocation>>;
+      try {
+        response = await invoke(args, body === undefined ? undefined : JSON.stringify(body));
+      } catch (error) {
+        if (mayRetry && transientReadErrors.has((error as NodeJS.ErrnoException | undefined)?.code ?? "")) {
+          await delay(50 * 2 ** attempt);
+          continue;
+        }
+        throw method === "PUT" ? indeterminate() : new GitHubHostError("read", "GitHub authenticated read failed");
+      }
+      const { status, body: result } = readHttp(response.stdout);
+      if (status === 200 && response.exitCode === 0 && result !== undefined) return result;
+      if (method === "PUT") {
+        const refusal = status === undefined ? undefined : refusedStatuses.get(status);
+        if (refusal) throw new GitHubHostError("refused", refusal, status);
+        throw indeterminate(status);
+      }
+      if (!mayRetry || !status || !transientReadStatuses.has(status)) {
+        throw new GitHubHostError("read", "GitHub authenticated read did not return a valid result", status);
+      }
+      await delay(50 * 2 ** attempt);
+    }
+  }
+
+  async function verifyRepository(repository: HostedRepository): Promise<string> {
+    assertRepository(repository);
+    const identity = object(await api("GET", "/user"), "GitHub authentication did not identify a user");
+    assert(typeof identity.id === "number" && Number.isSafeInteger(identity.id) && identity.id > 0,
+      "GitHub authentication did not identify a user");
+    const endpoint = "/repos/" + repository.fullName;
+    const hostRepository = repositoryFromHost(await api("GET", endpoint));
+    assert(sameRepository(hostRepository, repository), "GitHub repository differs from its trusted repository identity");
+    return endpoint;
+  }
+
+  async function readPullRequest(repository: HostedRepository, number: number): Promise<GitHubPullRequest> {
+    assertNumber(number);
+    const endpoint = await verifyRepository(repository);
+    const value = normalizePullRequest(await api("GET", endpoint + "/pulls/" + number), repository);
+    assert(value.number === number, "GitHub returned a pull request different from the exact requested number");
+    return value;
+  }
+
+  async function readTopicHead(repository: HostedRepository, ref: string): Promise<string | null> {
+    const branch = branchName(ref);
+    const endpoint = await verifyRepository(repository);
+    let response;
+    try {
+      response = await api("GET", endpoint + "/git/ref/heads/" + encodeURIComponent(branch));
+    } catch (error) {
+      if (error instanceof GitHubHostError && error.status === 404) return null;
+      throw error;
+    }
+    const result = object(response, "GitHub returned an invalid branch response");
+    const commit = object(result.object, "GitHub branch response lacks a commit object");
+    assert(result.ref === ref && commit.type === "commit" &&
+      typeof commit.sha === "string" && oidPattern.test(commit.sha),
+    "GitHub branch response lacks the exact ref or commit");
+    return commit.sha;
+  }
+
+  return {
+    readPullRequest,
+    readTopicHead,
+    async assertRequiredChecks(repository, head, checks) {
+      const endpoint = await verifyRepository(repository);
+      assert(oidPattern.test(head) && checks.length > 0, "Hosted verification requires exact configured checks at the approved HEAD");
+      const verified: VerifiedGitHubCheck[] = [];
+      for (const check of checks) {
+        const query = new URLSearchParams({ check_name: check.name, app_id: String(check.appId), filter: "latest", per_page: "2" });
+        const result = object(await api("GET", `${endpoint}/commits/${head}/check-runs?${query}`), "Invalid hosted check response");
+        assert(result.total_count === 1 && Array.isArray(result.check_runs) && result.check_runs.length === 1,
+          `Hosted check ${check.name} is missing or ambiguous`);
+        const current = object(result.check_runs[0], "Invalid hosted check run");
+        const app = object(current.app, "Hosted verification does not identify its check app");
+        assert(typeof current.id === "number" && Number.isSafeInteger(current.id) && app.id === check.appId && current.name === check.name && current.head_sha === head &&
+          current.status === "completed" && current.conclusion === "success", `Hosted check ${check.name} has no success at the approved HEAD`);
+        verified.push({ ...check, id: current.id, head });
+      }
+      return verified;
+    },
+    async readBranchHead(repository, ref) {
+      const head = await readTopicHead(repository, ref);
+      if (!head) throw new GitHubHostError("read", "The requested GitHub destination ref is absent.", 404);
+      return head;
+    },
+    async listOpenPullRequests(repository) {
+      const endpoint = await verifyRepository(repository);
+      const opened = new Map<number, GitHubPullRequest>();
+      for (let page = 1; page <= 100; page++) {
+        const values = await api("GET", endpoint + "/pulls?state=open&sort=created&direction=asc&per_page=100&page=" + page);
+        assert(Array.isArray(values) && values.length <= 100, "GitHub returned an invalid open pull request page");
+        for (const raw of values) {
+          const value = normalizePullRequest(raw, repository);
+          assert(value.state === "open" && !value.merged && !opened.has(value.number),
+            "GitHub open pull request pagination changed; refresh dependency evidence");
+          opened.set(value.number, value);
+        }
+        if (values.length < 100) return [...opened.values()];
+      }
+      throw new Error("GitHub open pull request list exceeded its bounded page count");
+    },
+    async mergeSquash(request) {
+      const { repository, number, sourceRef, targetRef, approvedHead, commitTitle, commitMessage } = request;
+      try {
+        validateMergeRequest(request);
+        const value = await readPullRequest(repository, number);
+        assert(value.state === "open" && !value.draft && !value.merged &&
+          sameRepository(value.source.repository, repository) && value.source.ref === sourceRef &&
+          value.source.head === approvedHead && value.target.ref === targetRef,
+        "GitHub pull request binding no longer matches the approved squash");
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "the host verification failed";
+        throw new GitHubHostError("refused", `Hosted squash preflight refused the request before submission: ${reason}`,
+          error instanceof GitHubHostError ? error.status : undefined);
+      }
+      const result = await api("PUT", "/repos/" + repository.fullName + "/pulls/" + number + "/merge", {
+        sha: approvedHead, merge_method: "squash", commit_title: commitTitle, commit_message: commitMessage,
+      });
+      if (result === null || typeof result !== "object" || !("merged" in result) || result.merged !== true ||
+          !("sha" in result) || typeof result.sha !== "string" || !oidPattern.test(result.sha)) throw indeterminate(200);
+      return { method: "squash", repository, pullRequest: number, sourceHead: approvedHead, landed: result.sha };
+    },
+  };
+}

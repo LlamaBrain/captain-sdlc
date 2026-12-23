@@ -10,6 +10,11 @@ type DirectoryIdentity = {
     dev: string;
     ino: string;
 };
+export type LfsNestedWorktree = {
+    relative: string;
+    worktree_id: DirectoryIdentity;
+    git_dir_id: DirectoryIdentity;
+};
 type WindowsAcl = {
     parent: string;
     before?: string;
@@ -66,6 +71,7 @@ export type LfsFastForwardPlan = {
     metadata: GitMetadata;
     changes: Change[];
     input_manifest?: string;
+    excluded_registered_worktrees?: LfsNestedWorktree[];
     windows_directories?: WindowsDirectoryRoot[];
     posix_directories?: PosixDirectory[];
 };
@@ -79,6 +85,11 @@ export declare function writeDurable(file: string, bytes: Buffer): Promise<void>
 export declare function assertVisibleFastForwardIndex(root: string, git: GitReader): Promise<void>;
 /** Prepare verified files and index without changing the target checkout or refs. */
 export declare function prepareLfsFastForward(root: string, branch: string, oldHead: string, newHead: string, git: GitReader): Promise<LfsFastForwardPlan>;
+/** Inspect the exact transaction and index without moving files, consuming locks, or updating any ref. */
+export declare function validateLfsFastForwardRecovery(plan: LfsFastForwardPlan, git: GitReader, validateInputs: () => Promise<void>): Promise<{
+    state: "pending" | "landed" | "advanced";
+    head: string;
+}>;
 export declare function applyLfsFastForward(plan: LfsFastForwardPlan, git: GitReader, authorize: () => Promise<void>, checkpoint: (phase: string) => Promise<void>, validateInputs?: () => Promise<void>): Promise<void>;
 export declare function applyLfsMergeTransition(plan: LfsFastForwardPlan, git: GitReader, authorize: () => Promise<void>, checkpoint: (phase: string) => Promise<void>): Promise<void>;
 export {};

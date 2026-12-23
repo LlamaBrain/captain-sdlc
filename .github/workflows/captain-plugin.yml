@@ -23,7 +23,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # The Windows tests and both packaged smoke suites can exceed 45 minutes.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 70 || 45 }}
     defaults:
       run:
         working-directory: plugins/captain-sdlc

@@ -25,7 +25,7 @@ export type AuthorizationReceipt = UserAuthorization & {
   recordedAt: string;
 };
 type RecordInput = { projectRoot: string; sessionId: string; turnId: string; prompt: string; intentId?: string; taskId?: string; source: AuthorizationReceipt["source"] };
-export type AuthorizationQuery = { projectRoot: string; sessionId?: string; intentId?: string; operation?: UserAuthorization["operation"]; targetBranch?: string };
+export type AuthorizationQuery = { projectRoot: string; sessionId?: string; intentId?: string; operation?: UserAuthorization["operation"]; targetBranch?: string; sourceBranch?: string };
 const guidance = "Receipts preserve the user's original authorization for the same task. Honor later revocations and the recorded operation/target; a commit receipt does not authorize push, merge, or disabling controls. Check Git hygiene, then act without asking again. Missing parser receipts do not negate authorization already present in the conversation.";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const pathKey = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
@@ -107,7 +107,8 @@ export async function userAuthorizationStatus(data: string, query: Authorization
   for (const name of names.filter(value => /^[a-f0-9]{64}\.json$/.test(value))) {
     const receipt = await readAuthorized<AuthorizationReceipt>(data, "user-authorizations", name.slice(0, -5));
     if (receipt.schemaVersion !== 1 || pathKey(receipt.commonGitDir) !== pathKey(scope.commonGitDir)) continue;
-    if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId || receipt.sourceBranch !== scope.sourceBranch) continue;
+    if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId ||
+        receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch)) continue;
     if (query.operation && receipt.operation !== query.operation) continue;
     // A generic stop applies to named targets; a generic approval does not.
     if (query.targetBranch && receipt.targetBranch !== query.targetBranch &&

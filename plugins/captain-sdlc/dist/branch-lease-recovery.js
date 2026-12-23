@@ -6,7 +6,7 @@ import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnap
 import { git } from "./workspace.js";
 import { intentBranchDisambiguator } from "./intent-display.js";
 import { LifecycleStore } from "./lifecycle.js";
-import { assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
+import { assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
 import { BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { createBeginDiagnosticAdapter } from "./begin-diagnostic-adapter.js";
 import { verifiedFailedBeginCancellationMarker } from "./failed-begin-cancellation.js";
@@ -770,7 +770,7 @@ async function leaseInventory(root) {
     const snapshots = await Promise.all([...ids].map(async (id) => ({ id: safeId(id), snapshot: await readAuthorizedLeaseSnapshotReadOnly(root, safeId(id)) })));
     return snapshots.filter((entry) => Boolean(entry.snapshot));
 }
-async function inventory(root, buckets = signedBuckets) {
+async function inventory(root, buckets = signedBuckets, validateRunRevision = assertRunRevisionTransition) {
     const entries = [], byBucket = new Map();
     for (const bucket of buckets) {
         const map = new Map();
@@ -801,7 +801,7 @@ async function inventory(root, buckets = signedBuckets) {
                 if (!mark || current[idField] !== id || current.revision !== revision || current[previousField] !== (previous ? digest(previous) : undefined) || mark[idField] !== id || mark.revision !== revision || mark[hashField] !== digest(current))
                     throw new Error("signed ownership revision chain or watermark is invalid");
                 if (kind === "run")
-                    assertRunRevisionTransition(previous, current);
+                    validateRunRevision(previous, current);
                 if (revision < numbers.length - 1)
                     obsolete.add(entry);
                 previous = current;
@@ -832,5 +832,5 @@ export const readAuthorityInventory = (root) => inventory(root, [...signedBucket
     "worktree-creations", "worktree-registrations", "worktree-cleanup-attempts", "worktree-cleanup-completions",
     "worktree-cleanup-plans", "ordinary-worktree-completions", "failed-begin-operator-results",
     "branch-lease-repossession-results",
-]);
+], assertHistoricalOwnershipRunRevisionTransition);
 export const readLeaseInventory = leaseInventory;

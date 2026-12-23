@@ -155,10 +155,10 @@ async function describeHolder(input, binding, root, store, lease, records, opera
         next_step: next,
     };
 }
-export function diagnoseMergeTarget(dataRoot, input, access) {
-    return withReadOnlyGit(() => diagnoseBoundTarget(dataRoot, input, access));
+export function diagnoseMergeTarget(dataRoot, input, access, checkedInventory) {
+    return withReadOnlyGit(() => diagnoseBoundTarget(dataRoot, input, access, checkedInventory));
 }
-async function diagnoseBoundTarget(dataRoot, input, { operator }) {
+async function diagnoseBoundTarget(dataRoot, input, { operator }, checkedInventory) {
     await verifyRef(input.target_worktree, input.target_ref);
     const binding = await assertWorktreeBinding(input.target_worktree, input.target_ref.slice("refs/heads/".length));
     const primary = await primaryRepositoryRoot(binding.topLevel, binding.commonGitDir);
@@ -181,7 +181,7 @@ async function diagnoseBoundTarget(dataRoot, input, { operator }) {
         const candidate = await snapshot();
         let inventory;
         try {
-            inventory = await readAuthorityInventory(dataRoot);
+            inventory = checkedInventory ?? await readAuthorityInventory(dataRoot);
         }
         catch (error) {
             worktree_ownership = { state: errorClass(error), next_step: escalation };
@@ -202,12 +202,16 @@ async function diagnoseBoundTarget(dataRoot, input, { operator }) {
                 next_step: escalation,
             };
             const holder = candidate?.state === "held" ? ownerRecords(inventory, candidate) : [];
+            inventory = undefined;
             if (candidate?.state === "held")
                 lease = await describeHolder(input, binding, primary, store, candidate, holder, operator);
-            const refreshed = await readAuthorityInventory(dataRoot);
-            if (JSON.stringify(owners) !== JSON.stringify(activeWorktreeOwners(refreshed, binding)) ||
-                candidate?.state === "held" && JSON.stringify(holder) !== JSON.stringify(ownerRecords(refreshed, candidate)))
-                changed = true;
+            // Repository audit verifies its shared snapshot again before returning.
+            if (!checkedInventory) {
+                const refreshed = await readAuthorityInventory(dataRoot);
+                if (JSON.stringify(owners) !== JSON.stringify(activeWorktreeOwners(refreshed, binding)) ||
+                    candidate?.state === "held" && JSON.stringify(holder) !== JSON.stringify(ownerRecords(refreshed, candidate)))
+                    changed = true;
+            }
         }
         if (candidate?.state !== "held")
             lease = { state: candidate ? "released" : "absent", ownership_evidence: "authoritative" };

@@ -8,6 +8,7 @@ import { listShadowIndexedLfs, withShadowGit, type GitReader } from "./git-safe-
 
 export type Fingerprint = { sha256: string; size: number; dev: string; ino: string; executable: boolean };
 type DirectoryIdentity = { dev: string; ino: string };
+export type LfsNestedWorktree = { relative: string; worktree_id: DirectoryIdentity; git_dir_id: DirectoryIdentity };
 type WindowsAcl = { parent: string; before?: string; after?: string };
 type Change = { path: string; before?: Fingerprint; after?: Fingerprint; staged?: string; backup?: string; windows_acl?: WindowsAcl };
 type WindowsDirectory = { path: string; id: DirectoryIdentity; acl: string };
@@ -20,6 +21,7 @@ export type LfsFastForwardPlan = {
   old_head: string; new_head: string; transaction_dir: string; transaction_id: { dev: string; ino: string };
   old_index: Fingerprint; new_index: Fingerprint; prepared_index: string; metadata: GitMetadata; changes: Change[];
   input_manifest?: string;
+  excluded_registered_worktrees?: LfsNestedWorktree[];
   windows_directories?: WindowsDirectoryRoot[];
   posix_directories?: PosixDirectory[];
 };
@@ -448,7 +450,7 @@ export async function prepareLfsFastForward(root: string, branch: string, oldHea
 }
 
 function inside(parent: string, candidate: string): boolean { const part = path.relative(path.resolve(parent), path.resolve(candidate)); return Boolean(part) && part !== ".." && !part.startsWith(`..${path.sep}`) && !path.isAbsolute(part); }
-async function verifyPlan(plan: LfsFastForwardPlan, git: GitReader) {
+async function verifyPlan(plan: LfsFastForwardPlan, git: GitReader, allowAdvanced = false): Promise<string> {
   if (plan.schema_version !== 1 || !samePath(path.dirname(plan.transaction_dir), plan.git_dir) || !path.basename(plan.transaction_dir).startsWith("captain-lfs-ff-") || !inside(plan.transaction_dir, plan.prepared_index)) throw new Error("invalid signed Git LFS fast-forward plan");
   await safeDir(plan.root); await safeDir(plan.git_dir); await safeDir(plan.common_git_dir); await safeDir(plan.transaction_dir);
   if (!plan.root_id || !plan.git_dir_id || !plan.common_git_dir_id || !sameDirectoryIdentity(plan.root_id, await directoryIdentity(plan.root)) || !sameDirectoryIdentity(plan.git_dir_id, await directoryIdentity(plan.git_dir)) || !sameDirectoryIdentity(plan.common_git_dir_id, await directoryIdentity(plan.common_git_dir))) throw new Error("signed Git LFS worktree or Git directory identity changed");
@@ -458,12 +460,17 @@ async function verifyPlan(plan: LfsFastForwardPlan, git: GitReader) {
   if (info.dev.toString() !== plan.transaction_id.dev || info.ino.toString() !== plan.transaction_id.ino || !samePath(await realpath(plan.transaction_dir), plan.transaction_dir)) throw new Error("signed Git LFS transaction directory changed");
   if (!samePath(await git(["rev-parse", "--path-format=absolute", "--git-dir"], plan.root), plan.git_dir) || !samePath(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], plan.root), plan.common_git_dir) || await git(["symbolic-ref", "--quiet", "--short", "HEAD"], plan.root) !== plan.branch) throw new Error("signed Git LFS fast-forward worktree binding diverged");
   const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], plan.root);
-  if (head !== plan.old_head && head !== plan.new_head) throw new Error("signed Git LFS fast-forward HEAD diverged");
+  if (head !== plan.old_head && head !== plan.new_head) {
+    if (!allowAdvanced) throw new Error("signed Git LFS fast-forward HEAD diverged");
+    try { await git(["merge-base", "--is-ancestor", plan.new_head, head], plan.root); }
+    catch (error) { throw new Error("Git LFS fast-forward destination no longer contains the approved result", { cause: error }); }
+  }
   for (const change of plan.changes) {
     safeRelative(change.path);
     if (process.platform === "win32" && !change.windows_acl) throw new Error("signed Git LFS plan lacks Windows ACL evidence");
     if (change.staged && !inside(plan.transaction_dir, change.staged) || change.backup && !inside(plan.transaction_dir, change.backup)) throw new Error("signed Git LFS transaction path escapes its directory");
   }
+  return head;
 }
 
 async function validateChange(plan: LfsFastForwardPlan, item: Change, posixDirectories: Map<string, DirectoryIdentity> | undefined): Promise<void> {
@@ -483,26 +490,50 @@ async function validateChange(plan: LfsFastForwardPlan, item: Change, posixDirec
   }
 }
 
-/** Apply or resume only authenticated old/new states; unexpected user edits are retained. */
-async function applyLfsTransition(plan: LfsFastForwardPlan, git: GitReader, authorize: () => Promise<void>, checkpoint: (phase: string) => Promise<void>, advanceRef: boolean, validateInputs?: () => Promise<void>): Promise<void> {
-  if (plan.input_manifest !== undefined && (!/^[a-f0-9]{64}$/.test(plan.input_manifest) || !validateInputs)) throw new Error("signed LFS transition requires input validation");
-  await verifyPlan(plan, git); await authorize();
+async function validateTransitionState(plan: LfsFastForwardPlan, head: string, validateInputs?: () => Promise<void>) {
   await verifyWindowsDirectories(plan);
   const posixDirectories = posixDirectoryLookup(plan);
   if (validateInputs) await validateInputs();
-  let head = await git(["rev-parse", "--verify", "HEAD^{commit}"], plan.root);
-  if (!advanceRef && head !== plan.old_head) throw new Error("Git LFS merge source HEAD diverged");
-  if (head !== plan.old_head && head !== plan.new_head) throw new Error("Git LFS fast-forward target HEAD diverged");
   const index = path.join(plan.git_dir, "index"), lock = `${index}.lock`;
   const currentIndex = await fingerprint(index);
-  if (!matches(currentIndex, plan.old_index) && !matches(currentIndex, plan.new_index)) throw new Error("Git LFS fast-forward index diverged from its signed state");
-  if (head === plan.new_head && !matches(currentIndex, plan.new_index)) throw new Error("Git LFS fast-forward ref advanced with an unexpected index");
+  const oldIndex = matches(currentIndex, plan.old_index), newIndex = matches(currentIndex, plan.new_index);
+  if (!oldIndex && !newIndex) throw new Error("Git LFS fast-forward index diverged from its signed state");
+  if (head === plan.new_head && !newIndex) throw new Error("Git LFS fast-forward ref advanced with an unexpected index");
   if (!matches(await fingerprint(plan.prepared_index), plan.new_index)) throw new Error("signed Git LFS prepared index changed");
-  for (const change of plan.changes) await validateChange(plan, change, posixDirectories);
-  if (head === plan.new_head) for (const change of plan.changes) {
-    const current = await fingerprint(path.join(plan.root, ...change.path.split("/")));
-    if (!matches(current, change.after)) throw new Error("Git LFS fast-forward ref advanced before all target files were published");
+  const existingLock = await fingerprint(lock);
+  if (existingLock && (head !== plan.old_head || !oldIndex || !matches(existingLock, plan.new_index))) {
+    throw new Error("Git LFS fast-forward found a foreign index lock");
   }
+  for (const change of plan.changes) {
+    await validateChange(plan, change, posixDirectories);
+    if ((newIndex || existingLock) && !matches(await fingerprint(path.join(plan.root, ...change.path.split("/"))), change.after)) {
+      throw new Error(`Git LFS fast-forward index publication preceded its target file: ${change.path}`);
+    }
+  }
+  return { index, lock, posixDirectories };
+}
+
+/** Inspect the exact transaction and index without moving files, consuming locks, or updating any ref. */
+export async function validateLfsFastForwardRecovery(plan: LfsFastForwardPlan, git: GitReader,
+  validateInputs: () => Promise<void>): Promise<{ state: "pending" | "landed" | "advanced"; head: string }> {
+  if (!/^[a-f0-9]{64}$/.test(plan.input_manifest ?? "")) throw new Error("signed LFS transition requires input validation");
+  const head = await verifyPlan(plan, git, true);
+  if (head !== plan.old_head && head !== plan.new_head) {
+    if (await fingerprint(path.join(plan.git_dir, "index.lock"))) throw new Error("Git LFS fast-forward found a foreign index lock");
+    return { state: "advanced", head };
+  }
+  await validateTransitionState(plan, head, validateInputs);
+  if (head !== await verifyPlan(plan, git)) throw new Error("Git LFS fast-forward target changed during recovery inspection");
+  return { state: head === plan.old_head ? "pending" : "landed", head };
+}
+
+/** Apply or resume only authenticated old/new states; unexpected user edits are retained. */
+async function applyLfsTransition(plan: LfsFastForwardPlan, git: GitReader, authorize: () => Promise<void>, checkpoint: (phase: string) => Promise<void>, advanceRef: boolean, validateInputs?: () => Promise<void>): Promise<void> {
+  if (plan.input_manifest !== undefined && (!/^[a-f0-9]{64}$/.test(plan.input_manifest) || !validateInputs)) throw new Error("signed LFS transition requires input validation");
+  let head = await verifyPlan(plan, git);
+  await authorize();
+  if (!advanceRef && head !== plan.old_head) throw new Error("Git LFS merge source HEAD diverged");
+  const { index, lock, posixDirectories } = await validateTransitionState(plan, head, validateInputs);
   for (const directory of plan.windows_directories ?? []) {
     await authorize(); await verifyPlan(plan, git); await verifyWindowsDirectories(plan);
     if (await optionalDirectory(directory.staged)) {
@@ -548,6 +579,7 @@ async function applyLfsTransition(plan: LfsFastForwardPlan, git: GitReader, auth
   await checkpoint("index");
   await authorize(); await verifyPlan(plan, git);
   if (validateInputs) await validateInputs();
+  if (await fingerprint(lock)) throw new Error("Git LFS fast-forward found a foreign index lock");
   // The index checkpoint is an interruption boundary: revalidate all published
   // directory identities, ACLs, and exact file postimages before advancing a ref.
   await verifyWindowsDirectories(plan);

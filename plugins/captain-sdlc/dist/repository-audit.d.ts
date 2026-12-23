@@ -311,6 +311,7 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
         source_pin: string | undefined;
         target_pin: string | undefined;
         revision: number;
+        retirement: import("./merge-workflow.js").RetirementRecovery | undefined;
     }[];
     target_diagnostics: {
         read_only: boolean;

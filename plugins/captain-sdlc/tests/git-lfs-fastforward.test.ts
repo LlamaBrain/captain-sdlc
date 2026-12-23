@@ -1,7 +1,10 @@
+import { once } from "node:events";
+import { hostname } from "node:os";
+import { acquireAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly } from "../src/authority.js";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -613,4 +616,110 @@ test("fast-forward publishes a self-contained index when the target used a split
   assert.equal(await git(f.target, "rev-parse", "--shared-index-path"), "");
   assert.equal(await git(f.target, "status", "--porcelain"), "");
   assert.deepEqual(await readFile(path.join(f.target, "assets", "changed.uasset")), newAsset);
+});
+
+async function stoppedOwnerPid(t: TestContext) {
+  if (process.platform !== "win32") {
+    const result = await exec(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { windowsHide: true });
+    return Number(result.stdout);
+  }
+  // A retained native handle prevents Windows recycling this exited PID during Git-heavy setup.
+  const script = [
+    "$ErrorActionPreference = 'Stop'", "$owner = $null", "try {",
+    "$start = New-Object System.Diagnostics.ProcessStartInfo",
+    "$start.FileName = $env:CAPTAIN_TEST_NODE",
+    "$start.Arguments = '-e \"process.exit(0)\"'",
+    "$start.UseShellExecute = $false", "$start.CreateNoWindow = $true",
+    "$owner = [System.Diagnostics.Process]::Start($start)", "$handle = $owner.Handle",
+    "$owner.WaitForExit()", "[Console]::Out.WriteLine($owner.Id)", "[Console]::Out.Flush()",
+    "[Console]::In.ReadLine() | Out-Null", "} finally { if ($null -ne $owner) { $owner.Dispose() } }",
+  ].join("; ");
+  const keeper = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, env: { ...process.env, CAPTAIN_TEST_NODE: process.execPath }, stdio: ["pipe", "pipe", "pipe"] });
+  const closed = once(keeper, "close");
+  t.after(async () => {
+    const timeout = setTimeout(() => { keeper.kill(); }, 10_000);
+    try { if (!keeper.stdin.destroyed) keeper.stdin.end("\n"); await closed; }
+    finally { clearTimeout(timeout); }
+  });
+  let output = "", errors = "";
+  keeper.stderr.on("data", value => { errors += value; });
+  return await new Promise<number>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("stopped-process handle keeper readiness timed out: " + errors)), 30_000);
+    const fail = (error: Error) => { clearTimeout(timeout); reject(error); };
+    keeper.stdout.on("data", value => {
+      output += value;
+      const match = /^([0-9]+)\r?\n/.exec(output);
+      if (match) { clearTimeout(timeout); resolve(Number(match[1])); }
+    });
+    keeper.once("error", fail);
+    keeper.once("close", () => fail(new Error("stopped-process handle keeper exited before readiness: " + errors)));
+  });
+}
+
+async function interruptedFixture(t: TestContext, phase: string) {
+  const f = await fixture(t);
+  const ready = await f.store.prep(f.args);
+  assert.equal(ready.state, 'ready');
+  const interrupted = interruptOnce(f.store, phase);
+  const args = { merge_id: ready.merge_id, session_id: f.args.session_id };
+  await assert.rejects(f.store.back(args), /simulated interruption/);
+  assert.equal(interrupted(), true);
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const operationId = hash(`merge-operation\0${ready.merge_id}`);
+  const operationToken = 'stopped-lfs-back';
+  const stopped = { ownerPid: await stoppedOwnerPid(t), ownerHost: hostname(), intentId: ready.merge_id, sessionId: f.args.session_id };
+  await acquireAuthorizedLease(f.data, operationId, { ...stopped, leaseToken: operationToken, operation: 'integration' });
+  const branchIds = [];
+  for (const binding of [ready.source_binding, ready.target_binding]) {
+    const leaseId = hash(`${path.resolve(binding.commonGitDir)}\0refs/heads/${binding.branch}`.toLowerCase());
+    await acquireAuthorizedLease(f.data, leaseId, { ...stopped, leaseToken: `stopped-lfs-${binding.branch}`, operation: 'integration-branch',
+      commonGitDir: binding.commonGitDir, targetBranch: binding.branch, targetOid: binding.head, mergeOperationToken: operationToken });
+    branchIds.push(leaseId);
+  }
+  const history = async () => Promise.all([operationId, ...branchIds].map(id => readAuthorizedLeaseSnapshotReadOnly(f.data, id)));
+  const lock = path.join(ready.target_binding.gitDir, 'index.lock');
+  const index = path.join(ready.target_binding.gitDir, 'index');
+  return { ...f, ready, args, history, lock, index };
+}
+
+test('CAP-001 LFS stopped owner can recover its signed native index lock', async t => {
+  const f = await interruptedFixture(t, 'index-lock');
+  const original = await f.history();
+  const lockedBytes = await readFile(f.lock);
+  const indexBytes = await readFile(f.index);
+  assert.equal(await git(f.target, 'rev-parse', 'HEAD'), f.oldHead);
+  assert.deepEqual(await f.history(), original);
+  assert.deepEqual(await readFile(f.lock), lockedBytes);
+  assert.deepEqual(await readFile(f.index), indexBytes);
+  assert.equal(await git(f.target, 'rev-parse', 'HEAD'), f.oldHead);
+  const stale = (await f.store.status(f.args)).operation_lease?.recovery;
+  assert.equal(stale?.eligible, true);
+  const released = await f.store.recoverStaleLease(stale!.args);
+  assert.equal(released.released, true);
+  assert.deepEqual(await readFile(f.lock), lockedBytes);
+  assert.equal(await git(f.target, 'rev-parse', 'HEAD'), f.oldHead);
+  const completed = await f.store.back(f.args);
+  assert.equal(completed.state, 'merged');
+  assert.equal(await git(f.target, 'rev-parse', 'HEAD'), f.newHead);
+  assert.deepEqual(await readFile(path.join(f.target, 'assets', 'changed.uasset')), newAsset);
+});
+
+test('CAP-001 LFS stopped owner preserves a foreign byte-identical index lock', async t => {
+  const f = await interruptedFixture(t, 'index-lock');
+  const oldIdentity = await lstat(f.lock, { bigint: true });
+  const extra = f.lock + '.independent';
+  await copyFile(f.lock, extra);
+  await unlink(f.lock);
+  await rename(extra, f.lock);
+  const differentIdentity = await lstat(f.lock, { bigint: true });
+  assert.notEqual(differentIdentity.ino, oldIdentity.ino);
+  const original = await f.history();
+  const lockBytes = await readFile(f.lock);
+  const stale = (await f.store.status(f.args)).operation_lease?.recovery;
+  assert.equal(stale?.eligible, true);
+  await assert.rejects(f.store.recoverStaleLease(stale!.args), /foreign index lock/);
+  assert.deepEqual(await f.history(), original);
+  assert.deepEqual(await readFile(f.lock), lockBytes);
+  assert.equal((await lstat(f.lock, { bigint: true })).ino, differentIdentity.ino);
+  assert.equal(await git(f.target, 'rev-parse', 'HEAD'), f.oldHead);
 });

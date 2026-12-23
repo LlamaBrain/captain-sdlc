@@ -3,6 +3,10 @@ import { type GateRunner, type ProjectPolicy, type Run } from "./lifecycle.js";
 import { assertWorktreeBinding, sourceState, type PreparedCommitCore, type PreparedMerge } from "./workspace.js";
 import { type WorktreeCleanupResult } from "./worktree-cleanup.js";
 import { type TemporaryMergeStash } from "./merge-strays.js";
+import { type GitHubHostTransport, type GitHubRequiredCheck, type VerifiedGitHubCheck } from "./github-host-transport.js";
+import { type HostedMergeAttempt, type HostedMergeReceipt, type HostedRepository, type HostedSquashProof, type HostedSquashRequest } from "./hosted-squash.js";
+import { type TopicRefRetirementResult } from "./topic-ref-retirement.js";
+import { type ReferenceArchiveRequest, type ReferenceArchiveResult } from "./reference-archive.js";
 export type MergeCommitInput = {
     paths: string[];
     subject: string;
@@ -23,6 +27,15 @@ export type MergePrepArgs = {
     commit?: MergeCommitInput;
     finalization?: MergeFinalizationInput;
 };
+type HostedSelection = {
+    mode?: "submit";
+    pull_request: number;
+    title: string;
+    message: string;
+} | {
+    mode: "prepare-external";
+    pull_request: number;
+};
 export type MergeBackArgs = {
     merge_id: string;
     session_id: string;
@@ -30,6 +43,7 @@ export type MergeBackArgs = {
     target_worktree?: string;
     target_branch?: string;
     finalization?: MergeFinalizationInput;
+    hosted?: HostedSelection;
 };
 export type MergeLeaseRecoveryArgs = MergeBackArgs & {
     source_worktree: string;
@@ -56,6 +70,25 @@ type GateEvidence = {
     exitCode: number;
     stdoutSha256: string;
     stderrSha256: string;
+};
+type RetirementAuthorization = {
+    schema_version: 1;
+    kind: "merge-back";
+    approved_revision: number;
+    source_head: string;
+    target_head: string;
+    hosted?: HostedSquashRequest & {
+        mergeAttempt: HostedMergeAttempt;
+        approvalId: string;
+        checks: VerifiedGitHubCheck[];
+        external_handoff?: true;
+    };
+};
+export type RetirementRecovery = {
+    merge_id: string;
+    state: "pending" | "blocked" | "complete";
+    reason?: string;
+    next_action?: string;
 };
 export type MergeRecord = {
     schema_version: 1;
@@ -91,6 +124,31 @@ export type MergeRecord = {
         to_head: string;
     }>;
     integration_inputs?: Inputs;
+    retirement_authorization?: RetirementAuthorization;
+    hosted_repository?: HostedRepository;
+    hosted_automation?: true;
+    hosted_external_handoff?: true;
+    hosted_checks?: GitHubRequiredCheck[];
+    hosted_pruning?: {
+        local: boolean;
+        remote: boolean;
+    };
+    ref_retirement?: {
+        local?: TopicRefRetirementResult;
+        remote?: TopicRefRetirementResult;
+    };
+    reference_policy?: {
+        files: string[];
+        required: boolean;
+    };
+    reference_archive?: {
+        request: ReferenceArchiveRequest;
+        result?: ReferenceArchiveResult;
+        failure?: string;
+    };
+    hosted_receipt?: HostedMergeReceipt;
+    hosted_integration?: HostedSquashProof;
+    hosted_refusal?: string;
     attempted_inputs?: Inputs;
     ready_inputs?: Inputs;
     failure?: string;
@@ -126,6 +184,11 @@ export type MergeStatus = MergeRecord & {
     stale_reason?: string;
     captain_green: false;
     operation_lease?: MergeOperationLeaseStatus;
+    retirement?: RetirementRecovery;
+    hosted_handoff?: {
+        pull_request: number;
+        append_to_squash_body: string;
+    };
 };
 export type MergeDiagnosticArgs = Pick<MergePrepArgs, "session_id" | "source_worktree" | "target_worktree" | "target_branch">;
 export type MergeDiagnostic = {
@@ -148,12 +211,14 @@ export declare class MergeWorkflowError extends Error {
     readonly merge_id: string;
     constructor(merge_id: string, cause: unknown);
 }
+export declare function recordedRetirement(record: MergeRecord): RetirementRecovery | undefined;
 /** Independent integration ledger. Signed candidates may append intermediate phase evidence; prior proof is retained. */
 export declare class MergeWorkflowStore {
     private readonly dataRoot;
     private readonly runner;
+    private readonly host;
     private readonly activeOperations;
-    constructor(dataRoot: string, runner?: GateRunner);
+    constructor(dataRoot: string, runner?: GateRunner, host?: GitHubHostTransport);
     private fastForwardCheckpoint;
     private lfsMergeCheckpoint;
     diagnose(args: MergeDiagnosticArgs): Promise<MergeDiagnostic>;
@@ -170,6 +235,15 @@ export declare class MergeWorkflowStore {
     }>;
     private reconcileOwnedImplementation;
     back(args: MergeBackArgs): Promise<MergeStatus>;
+    resumeRepositoryRetirements(commonGitDir: string, invocationWorktree?: string): Promise<RetirementRecovery[]>;
+    private performBack;
+    private assertRetirementAuthorization;
+    private hostedBack;
+    private verifyHosted;
+    private assertOpenExternalHandoff;
+    private readHostedTargetCommit;
+    private assertHostedTopicUnencumbered;
+    private hostedApproval;
     status(args: MergeBackArgs): Promise<MergeStatus>;
     private assertHistoricalMerge;
     private historicalRepository;
@@ -177,9 +251,11 @@ export declare class MergeWorkflowStore {
     private compactEvidence;
     private cleanupCandidates;
     private cleanupMergedChain;
+    private preserveReferenceForMerge;
+    private pruneHostedRefs;
     private closeCompletedActivity;
     private operationLeaseStatus;
-    recoverStaleLease(args: MergeLeaseRecoveryArgs): Promise<{
+    recoverStaleLease(args: MergeLeaseRecoveryArgs, retirementOnly?: boolean): Promise<{
         merge_id: string;
         released: boolean;
         released_resource_leases: number;
@@ -203,7 +279,9 @@ export declare class MergeWorkflowStore {
     private match;
     private output;
     private bindings;
+    private inspectLfsBack;
     private validateLfsFastForwardInputs;
+    private lfsTargetManifestPolicy;
     private resumeLfsMerge;
     private assertTargetLfsCompatibility;
     private assertInputs;

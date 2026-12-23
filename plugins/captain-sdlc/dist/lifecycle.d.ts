@@ -651,7 +651,7 @@ export declare class LifecycleStore {
     private pauseWithSessionFence;
     handoffs(): Promise<PauseHandoff[]>;
     linkBlocker(blockedIntentId: string, blockerIntentId: string): Promise<BlockerLink>;
-    doctor(): Promise<{
+    doctor(commonGitDir?: string): Promise<{
         pausedHandoffs: PauseHandoff[];
         activeRuns: Array<Pick<Run, "intentId" | "sessionId" | "turnId" | "status" | "phase" | "worktreePath" | "branch" | "projectRoot" | "taskId">>;
     }>;

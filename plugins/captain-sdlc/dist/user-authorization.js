@@ -107,7 +107,8 @@ export async function userAuthorizationStatus(data, query) {
         const receipt = await readAuthorized(data, "user-authorizations", name.slice(0, -5));
         if (receipt.schemaVersion !== 1 || pathKey(receipt.commonGitDir) !== pathKey(scope.commonGitDir))
             continue;
-        if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId || receipt.sourceBranch !== scope.sourceBranch)
+        if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId ||
+            receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch))
             continue;
         if (query.operation && receipt.operation !== query.operation)
             continue;

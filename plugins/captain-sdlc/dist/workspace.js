@@ -1,6 +1,6 @@
 import { assertReleaseIntentChecker, releaseIntentCommand } from "./release-intent.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { copyFile, cp, lstat, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
@@ -44,10 +44,12 @@ const readOnlyGit = new AsyncLocalStorage();
 export function withReadOnlyGit(read) {
     return readOnlyGit.run(true, read);
 }
-async function gitInvocation(args, cwd, temporaryIndex) {
+async function gitInvocation(args, cwd, temporaryIndex, timeout) {
     const controls = await gitControls(), env = scrubbedEnvironment();
     if (temporaryIndex)
         env.GIT_INDEX_FILE = temporaryIndex;
+    if (timeout)
+        env.GH_PROMPT_DISABLED = "1";
     if (readOnlyGit.getStore()) {
         env.GIT_NO_LAZY_FETCH = "1";
         env.GIT_OPTIONAL_LOCKS = "0";
@@ -57,7 +59,32 @@ async function gitInvocation(args, cwd, temporaryIndex) {
         "-c", "filter.lfs.required=false", "-c", "filter.lfs.process=", "-c", "filter.lfs.clean=",
         "-c", "filter.lfs.smudge=", "-c", "merge.lfs.driver=false",
     ];
-    return exec("git", ["-c", `core.hooksPath=${controls}`, "-c", `core.attributesFile=${path.join(controls, "attributes")}`, "-c", "merge.default=text", "-c", "core.fsmonitor=false", "-c", "pager.diff=false", ...lfsControls, ...args], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
+    return exec("git", [...gitControlArgs(controls), ...lfsControls, ...args], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer, timeout });
+}
+function gitControlArgs(controls) {
+    return ["-c", `core.hooksPath=${controls}`, "-c", `core.attributesFile=${path.join(controls, "attributes")}`,
+        "-c", "merge.default=text", "-c", "core.fsmonitor=false", "-c", "pager.diff=false"];
+}
+export async function gitForGitHub(args, cwd) {
+    try {
+        await gitInvocation(["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+            "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=10", ...args], cwd, undefined, 30_000);
+    }
+    catch (error) {
+        if (error?.killed) {
+            throw Object.assign(new Error(`GitHub Git ${args[0]} timed out; verify the remote result on recovery.`), { code: "ETIMEDOUT" });
+        }
+        throw error;
+    }
+}
+export async function prepareGitTransaction(cwd) {
+    const controls = gitControlArgs(await gitControls());
+    return {
+        run: (args) => git(args, cwd),
+        start: (args) => spawn("git", [...controls, ...args], {
+            cwd, env: scrubbedEnvironment(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true
+        })
+    };
 }
 export const gateRunner = async (command, cwd) => { try {
     const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env: scrubbedEnvironment(), maxBuffer: maxGitBuffer });

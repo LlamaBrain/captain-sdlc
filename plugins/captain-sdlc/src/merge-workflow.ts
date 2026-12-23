@@ -1,18 +1,23 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import os from "node:os";
-import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedLeaseStateReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { BookkeepingFinalizationStore, type FinalizationArgs, type FinalizationReceipt } from "./bookkeeping-finalization.js";
 import { LifecycleStore, type GateRunner, type ProjectPolicy, type Run } from "./lifecycle.js";
-import { applyPreparedCommit, assertSafeGitAttributesAtCommit, assertSafeGitAttributesInWorktree, assertWorktreeBinding, bookkeepingHistoryValid, captureJournalInputManifest, commitAtomic, gateRunner, git, loadPolicy, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState, sourceManifestExcludingJournal, type PreparedCommitCore, type PreparedMerge } from "./workspace.js";
-import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, retainedWorktreeHead, type CleanupCandidate, type WorktreeCleanupResult } from "./worktree-cleanup.js";
+import { applyPreparedCommit, assertSafeGitAttributesAtCommit, assertSafeGitAttributesInWorktree, assertWorktreeBinding, bookkeepingHistoryValid, captureJournalInputManifest, commitAtomic, gateRunner, git, gitForGitHub, gitRaw, loadPolicy, prepareGitTransaction, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState, sourceManifestExcludingJournal, type PreparedCommitCore, type PreparedMerge } from "./workspace.js";
+import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery, retainedWorktreeHead, type CleanupCandidate, type WorktreeCleanupResult } from "./worktree-cleanup.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { prepareScopeOutputs } from "./output-retention.js";
 import { primaryRepositoryRoot } from "./workspace.js";
 import { containsIgnoredStrays, parkMergeStrays, remainingStrayPath, restoreMergeStrays, snapshotMergeStrays, type TemporaryMergeStash } from "./merge-strays.js";
 import { captureMergeLeaseGeneration, closedGenerationState, readMergeLeaseClosure, recordMergeLeaseClosure, type MergeActivity, type MergeLeaseClosure, type MergeLeaseGeneration, type MergeLeaseSnapshot } from "./merge-lease-closure.js";
-import { applyLfsFastForward, assertVisibleFastForwardIndex, prepareLfsFastForward, type LfsFastForwardPlan } from "./git-lfs-fastforward.js";
+import { createGitHubHostTransport, GitHubHostError, type GitHubHostTransport, type GitHubPullRequest, type GitHubRequiredCheck, type VerifiedGitHubCheck } from "./github-host-transport.js";
+import { verifyHostedSquash, type HostedMergeAttempt, type HostedMergeReceipt, type HostedRepository, type HostedSquashProof, type HostedSquashRequest } from "./hosted-squash.js";
+import { retireLocalTopicRef, retireRemoteTopicRef, type TopicRefRetirementResult } from "./topic-ref-retirement.js";
+import { captureReferenceArtifacts, publishReferenceArchive, type ReferenceArchiveRequest, type ReferenceArchiveResult } from "./reference-archive.js";
+import { applyLfsFastForward, assertVisibleFastForwardIndex, prepareLfsFastForward, validateLfsFastForwardRecovery, type LfsFastForwardPlan, type LfsNestedWorktree } from "./git-lfs-fastforward.js";
 import { applyLfsMerge, assertJournalTrackedStatus, prepareLfsMerge, type LfsMergePlan } from "./git-lfs-merge.js";
 import { listIndexedLfs } from "./git-safe-status.js";
 import { verifyLfsObject } from "./lfs.js";
@@ -21,12 +26,28 @@ export type MergeCommitInput = { paths: string[]; subject: string; task_outcome?
 export type MergeFinalizationSelection = Omit<FinalizationArgs, "worktree" | "session_id">;
 export type MergeFinalizationInput = { source?: MergeFinalizationSelection; target?: MergeFinalizationSelection };
 export type MergePrepArgs = { source_worktree: string; target_worktree: string; target_branch: string; session_id: string; merge_id?: string; commit?: MergeCommitInput; finalization?: MergeFinalizationInput };
-export type MergeBackArgs = { merge_id: string; session_id: string; source_worktree?: string; target_worktree?: string; target_branch?: string; finalization?: MergeFinalizationInput };
+type HostedSelection = { mode?: "submit"; pull_request: number; title: string; message: string } |
+  { mode: "prepare-external"; pull_request: number };
+export type MergeBackArgs = { merge_id: string; session_id: string; source_worktree?: string; target_worktree?: string; target_branch?: string; finalization?: MergeFinalizationInput; hosted?: HostedSelection };
 export type MergeLeaseRecoveryArgs = MergeBackArgs & { source_worktree: string; target_worktree: string; target_branch: string; expected_revision: number; expected_lease_token: string; confirm_owner_stopped?: boolean };
 export type MergeState = "preparing" | "needs_resolution" | "needs_commit" | "verifying" | "failed" | "ready" | "integrating" | "merged";
 type Binding = Awaited<ReturnType<typeof assertWorktreeBinding>>;
 type Inputs = { source: Awaited<ReturnType<typeof sourceState>>; metadata: string; dependencies: Array<Record<string, unknown>>; lfs_objects?: Array<{ oid: string; size: number }> };
 type GateEvidence = { scope: string; commandSha256: string; exitCode: number; stdoutSha256: string; stderrSha256: string };
+type RetirementAuthorization = {
+  schema_version: 1;
+  kind: "merge-back";
+  approved_revision: number;
+  source_head: string;
+  target_head: string;
+  hosted?: HostedSquashRequest & { mergeAttempt: HostedMergeAttempt; approvalId: string; checks: VerifiedGitHubCheck[]; external_handoff?: true };
+};
+export type RetirementRecovery = {
+  merge_id: string;
+  state: "pending" | "blocked" | "complete";
+  reason?: string;
+  next_action?: string;
+};
 export type MergeRecord = {
   schema_version: 1; merge_id: string; revision: number; previous_sha256?: string; session_id: string; state: MergeState;
   recorded_at?: string;
@@ -38,6 +59,18 @@ export type MergeRecord = {
   finalization_requests?: Partial<Record<"source" | "target", { selection: MergeFinalizationSelection; expected_head: string }>>;
   bookkeeping_extensions?: Array<{ kind: "source" | "target"; from_head: string; to_head: string }>;
   integration_inputs?: Inputs;
+  retirement_authorization?: RetirementAuthorization;
+  hosted_repository?: HostedRepository;
+  hosted_automation?: true;
+  hosted_external_handoff?: true;
+  hosted_checks?: GitHubRequiredCheck[];
+  hosted_pruning?: { local: boolean; remote: boolean };
+  ref_retirement?: { local?: TopicRefRetirementResult; remote?: TopicRefRetirementResult };
+  reference_policy?: { files: string[]; required: boolean };
+  reference_archive?: { request: ReferenceArchiveRequest; result?: ReferenceArchiveResult; failure?: string };
+  hosted_receipt?: HostedMergeReceipt;
+  hosted_integration?: HostedSquashProof;
+  hosted_refusal?: string;
   attempted_inputs?: Inputs; ready_inputs?: Inputs; failure?: string; integrated_head?: string;
   lfs_fast_forward?: { id: string; sha256: string };
   lfs_merge?: { id: string; sha256: string };
@@ -49,7 +82,8 @@ export type MergeOperationLeaseStatus = {
   owner?: MergeLeaseOwner;
   recovery?: { next_tool: "captain_recover_merge_lease"; args: MergeLeaseRecoveryArgs; eligible: boolean; requires_owner_stop_verification: boolean; reason: string };
 };
-export type MergeStatus = MergeRecord & { receipt_valid?: boolean; stale_reason?: string; captain_green: false; operation_lease?: MergeOperationLeaseStatus };
+export type MergeStatus = MergeRecord & { receipt_valid?: boolean; stale_reason?: string; captain_green: false; operation_lease?: MergeOperationLeaseStatus;
+  retirement?: RetirementRecovery; hosted_handoff?: { pull_request: number; append_to_squash_body: string } };
 export type MergeDiagnosticArgs = Pick<MergePrepArgs, "session_id" | "source_worktree" | "target_worktree" | "target_branch">;
 export type MergeDiagnostic = {
   read_only: true; captain_green: false;
@@ -71,11 +105,50 @@ const samePath = (left: string, right: string) => process.platform === "win32" ?
 const safeId = (id: string) => { if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("unsafe merge id"); return id; };
 const relativePath = (value: string) => { if (!value || value.includes("\0") || path.isAbsolute(value) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) throw new Error("dependency input must use a safe repository-relative path"); return value.replaceAll("\\", "/"); };
 const resourceId = (common: string, branch: string) => hash(`${path.resolve(common)}\0refs/heads/${branch}`.toLowerCase());
+const pendingLfsBack = "The signed Git LFS transition has not landed. Recover its stopped lease and continue the original Merge Back before retirement.";
+const retryableRetirementRead = (error: unknown) =>
+  ["EBUSY", "EAGAIN", "ETIMEDOUT"].includes((error as NodeJS.ErrnoException | undefined)?.code ?? "");
+
+function exactOpenHostedPull(pull: GitHubPullRequest,
+  { repository, number, sourceRef, targetRef, approvedHead }: Pick<HostedSquashRequest, "repository" | "number" | "sourceRef" | "targetRef" | "approvedHead">) {
+  return pull.number === number && pull.state === "open" && !pull.draft && !pull.merged &&
+    pull.source.repository?.id === repository.id && pull.source.repository.fullName === repository.fullName &&
+    pull.target.repository?.id === repository.id && pull.target.repository.fullName === repository.fullName &&
+    pull.source.ref === sourceRef && pull.source.head === approvedHead && pull.target.ref === targetRef;
+}
+
+export function recordedRetirement(record: MergeRecord): RetirementRecovery | undefined {
+  const merge_id = record.merge_id;
+  if (record.state !== "merged" && !record.retirement_authorization) return;
+  if (record.hosted_refusal) return { merge_id, state: "blocked", reason: record.hosted_refusal,
+    next_action: "Resolve the host refusal and request fresh authorized Merge Prep in the same source checkout." };
+  if (record.state === "integrating" && record.retirement_authorization?.hosted?.external_handoff) {
+    return { merge_id, state: "pending",
+      next_action: "Awaiting external squash of the approved pull request through the existing GitHub review and merge workflow." };
+  }
+  const refBlocker = Object.values(record.ref_retirement ?? {}).find(result => result.state === "blocked");
+  if (refBlocker?.state === "blocked") return { merge_id, state: "blocked",
+    reason: refBlocker.detail ?? `${refBlocker.location} ref: ${refBlocker.reason}`,
+    next_action: "Resolve the topic ref retirement blocker and recheck the signed operation." };
+  const reason = record.cleanup?.retained_worktrees.map(retained => retained.reason).join("; ");
+  if (reason) return { merge_id, state: "blocked", reason,
+    next_action: "Resolve the reported worktree blocker and retry retirement." };
+  if (record.state === "merged" && record.cleanup?.removed_worktrees.length &&
+      !record.temporary_stashes?.some(stash => stash.state !== "restored")) {
+    if ((record.hosted_pruning?.local && !record.ref_retirement?.local) ||
+        (record.hosted_pruning?.remote && !record.ref_retirement?.remote)) {
+      return { merge_id, state: "pending", next_action: "Verify and retire the remaining approved topic refs." };
+    }
+    return { merge_id, state: "complete" };
+  }
+  return { merge_id, state: "pending", next_action: "Confirm integration and finish retirement from the retained repository." };
+}
 
 /** Independent integration ledger. Signed candidates may append intermediate phase evidence; prior proof is retained. */
 export class MergeWorkflowStore {
   private readonly activeOperations = new Set<string>();
-  constructor(private readonly dataRoot: string, private readonly runner: GateRunner = gateRunner) {}
+  constructor(private readonly dataRoot: string, private readonly runner: GateRunner = gateRunner,
+    private readonly host: GitHubHostTransport = createGitHubHostTransport()) {}
   private async fastForwardCheckpoint(_phase: string): Promise<void> { /* Fault-injection seam; durable state precedes each checkpoint. */ }
   private async lfsMergeCheckpoint(_phase: string): Promise<void> { /* Fault-injection seam; durable state precedes publication. */ }
 
@@ -118,13 +191,39 @@ export class MergeWorkflowStore {
         await assertNoOperation(sourceRoot); await assertNoOperation(targetRoot); await repositoryIdentity(sourceRoot); await repositoryIdentity(targetRoot);
         const policy = await loadPolicy(sourceRoot, source.head), mergePolicyText = await committedFile(sourceRoot, source.head, ".captain-sdlc/merge-policy.json"), mergePolicy = JSON.parse(mergePolicyText ?? '{"schema_version":1,"strictness":"low"}');
         if (mergePolicy.schema_version !== 1 || !["low", "standard", "strict"].includes(mergePolicy.strictness)) throw new Error("trusted merge policy must configure schema_version 1 and low, standard, or strict");
+        const targetPolicyText = await committedFile(targetRoot, target.head, ".captain-sdlc/merge-policy.json");
+        const targetPolicy = targetPolicyText ? JSON.parse(targetPolicyText) : {};
+        const hostedPolicy = targetPolicy.hosted_squash;
+        const reference = targetPolicy.retirement_reference;
+        if (reference !== undefined && (!Array.isArray(reference?.files) || reference.files.length === 0 ||
+            reference.files.length > 2048 || reference.files.some((file: unknown) => typeof file !== "string" || !file))) {
+          throw new Error("Trusted reference archive policy needs explicit relative file paths.");
+        }
+        const hosted_repository = hostedPolicy ? { id: hostedPolicy.id, fullName: hostedPolicy.fullName } : undefined;
+        const hosted_checks: GitHubRequiredCheck[] | undefined = hostedPolicy?.required_checks;
+        if (hosted_checks !== undefined && (!Array.isArray(hosted_checks) || hosted_checks.length < 1 ||
+            hosted_checks.length > 32 || hosted_checks.some(check => !check || typeof check.name !== "string" || !check.name.trim() ||
+              !Number.isSafeInteger(check.appId) || check.appId < 1))) {
+          throw new Error("Trusted hosted checks require exact check names and GitHub App IDs.");
+        }
+        if (hosted_repository !== undefined && (!Number.isSafeInteger(hosted_repository?.id) ||
+            hosted_repository.id < 1 || typeof hosted_repository.fullName !== "string" ||
+            !/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(hosted_repository.fullName))) {
+          throw new Error("Trusted hosted squash policy needs the exact GitHub repository ID and name.");
+        }
         const scopes = mergePolicy.strictness === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...(mergePolicy.strictness === "strict" ? ["super-smoke"] : [])];
         for (const scope of scopes) if (!policy.commands[scope]) throw new Error(`trusted merge policy is missing ${scope} command`);
         await assertOperation();
-        record = await this.initial({ schema_version: 1, merge_id: mergeId, revision: 0, session_id: args.session_id, state: "preparing", source_worktree: sourceRoot, target_worktree: targetRoot, target_branch: args.target_branch, source_binding: source, target_binding: target, captured_policy: policy, policy_sha256: digest({ policy, mergePolicyText }), strictness: mergePolicy.strictness, scopes, conflicts: [], gates: [] });
+        record = await this.initial({ schema_version: 1, merge_id: mergeId, revision: 0, session_id: args.session_id, state: "preparing", source_worktree: sourceRoot, target_worktree: targetRoot, target_branch: args.target_branch, source_binding: source, target_binding: target, captured_policy: policy, policy_sha256: digest({ policy, mergePolicyText, targetPolicyText }), strictness: mergePolicy.strictness, scopes, conflicts: [], gates: [],
+          ...(reference ? { reference_policy: { files: reference.files, required: reference.required === true } } : {}),
+          ...(hosted_repository ? { hosted_repository, hosted_checks, ...(hostedPolicy.allow_captain_merge === true && hostedPolicy.automation_mode === "solo"
+            ? { hosted_automation: true as const, hosted_pruning: { local: hostedPolicy.prune_local_ref === true, remote: hostedPolicy.prune_remote_ref === true } }
+            : hostedPolicy.automation_mode === "shared" && hostedPolicy.allow_external_retirement === true
+              ? { hosted_external_handoff: true as const } : {}) } : {}) });
       }
       durableMergeId = record.merge_id;
       if (record.state === "merged") return this.output(record);
+      if (record.retirement_authorization) throw new Error("Merge Back has an existing signed authorization. Reconcile that attempt before changing Prep.");
       record = await this.finalizeSelected(record, args.finalization, assertOperation);
       return this.resources(record, activity, async (assertResources, sourceHasUnfinishedRun) => {
         const assertAuthority = async () => { await assertOperation(); await assertResources(); };
@@ -258,7 +357,7 @@ export class MergeWorkflowStore {
 
   private async reconcileOwnedImplementation(record: MergeRecord, assertAuthority: () => Promise<void>, intentId?: string): Promise<Run | undefined> {
     const lifecycle = new LifecycleStore(this.dataRoot, this.runner, sourceState);
-    const owners = (await lifecycle.doctor()).activeRuns.filter(owner => samePath(owner.worktreePath, record.source_worktree));
+    const owners = (await lifecycle.doctor(record.source_binding.commonGitDir)).activeRuns.filter(owner => samePath(owner.worktreePath, record.source_worktree));
     if (owners.length > 1 || owners.some(owner => owner.sessionId !== record.session_id)) throw new Error("source implementation session owner mismatch");
     const owner = owners[0];
     if (!owner || intentId && owner.intentId !== intentId) {
@@ -290,10 +389,93 @@ export class MergeWorkflowStore {
   }
 
   async back(args: MergeBackArgs): Promise<MergeStatus> {
+    try {
+      return await this.performBack(args, false);
+    } catch (error) {
+      const record = await this.read(args.merge_id).catch(() => undefined);
+      if (!record || record.state !== "merged") throw error;
+      this.match(record, args);
+      await this.assertHistoricalMerge(record);
+      return { ...this.output(record, true), retirement: { merge_id: record.merge_id, state: "blocked",
+        reason: (error as Error).message, next_action: "Recover the existing retirement journal and lease from the retained repository." } };
+    }
+  }
+
+  async resumeRepositoryRetirements(commonGitDir: string, invocationWorktree?: string): Promise<RetirementRecovery[]> {
+    const latest = new Map<string, number>();
+    for (const name of await directoryNames(path.join(this.dataRoot, "merge-revisions"))) {
+      const match = /^([A-Za-z0-9_-]+)-(\d+)\.json$/.exec(name);
+      if (!match) continue;
+      const id = match[1], revision = Number(match[2]);
+      if (revision > (latest.get(id) ?? -1)) latest.set(id, revision);
+    }
+    const result: RetirementRecovery[] = [];
+    for (const [id, revision] of latest) {
+      let record: MergeRecord;
+      try {
+        record = await readAuthorizedReadOnly<MergeRecord>(this.dataRoot, "merge-revisions", `${id}-${revision}`);
+      } catch {
+        // An unauthenticated record cannot identify a repository or authorize a retry.
+        continue;
+      }
+      if (!record.retirement_authorization || !record.target_binding || !samePath(record.target_binding.commonGitDir, commonGitDir)) continue;
+      if (record.hosted_refusal) {
+        result.push(recordedRetirement(record)!);
+        continue;
+      }
+      if (invocationWorktree && samePath(record.source_worktree, invocationWorktree)) {
+        result.push({ merge_id: id, state: "blocked", reason: "The pending source is the invoking checkout.",
+          next_action: "Start from a retained checkout so Captain can recover retirement." });
+        continue;
+      }
+      try {
+        const lease = await this.operationLeaseStatus(record);
+        if (lease.recovery?.eligible) {
+          await this.recoverStaleLease(lease.recovery.args, true);
+        } else if (lease.state === "held" || lease.recovery) {
+          result.push({ merge_id: id, state: "blocked", reason: lease.recovery?.reason ?? "Merge operation is still reserved.",
+            next_action: "Resolve the existing merge lease or retry on the next startup." });
+          continue;
+        }
+        if (recordedRetirement(record)?.state === "complete") continue;
+        const args = { merge_id: id, session_id: record.session_id };
+        let resumed: MergeStatus;
+        for (let attempt = 0;; attempt++) {
+          try {
+            resumed = await this.performBack(args, true, invocationWorktree);
+            break;
+          } catch (error) {
+            if (attempt >= 2 || !retryableRetirementRead(error)) throw error;
+            await delay(50 * 2 ** attempt);
+          }
+        }
+        if (resumed.retirement) result.push(resumed.retirement);
+      } catch (error) {
+        result.push({ merge_id: id, state: "blocked", reason: (error as Error).message,
+          next_action: "Inspect the signed merge operation and resolve the reported blocker before the next startup." });
+      }
+    }
+    return result;
+  }
+
+  private async performBack(args: MergeBackArgs, recoveryOnly: boolean, invocationWorktree?: string): Promise<MergeStatus> {
     this.session(args.session_id); safeId(args.merge_id);
     return this.lock(args.merge_id, args.session_id, async (assertOperation, activity) => {
       let record = await this.read(args.merge_id); this.match(record, args);
       if (!["ready", "integrating", "merged"].includes(record.state) || !record.ready_inputs) throw new Error("Merge Back requires a successful current ready Merge Prep");
+      if (args.hosted || record.retirement_authorization?.hosted) {
+        return this.hostedBack(record, args, activity, assertOperation, invocationWorktree, recoveryOnly);
+      }
+      if (recoveryOnly) {
+        const authorization = this.assertRetirementAuthorization(record);
+        if (record.state !== "merged") {
+          // Recovery may acknowledge a landed update but must never initiate it.
+          if (record.lfs_fast_forward) await this.inspectLfsBack(record, true);
+          const landed = { ...record, state: "merged" as const, integrated_head: authorization.source_head };
+          await this.assertHistoricalMerge(landed);
+          record = await this.update(landed, assertOperation);
+        }
+      }
       if (record.state === "merged") {
         await this.assertHistoricalMerge(record);
         if (record.temporary_stashes?.some(stash => stash.state !== "restored")) {
@@ -305,7 +487,7 @@ export class MergeWorkflowStore {
           await this.closeCompletedActivity(record, activity, assertOperation);
           return this.output(record, true);
         }
-        return this.cleanupMergedChain(record, activity, assertOperation);
+        return this.cleanupMergedChain(record, activity, assertOperation, invocationWorktree);
       }
       record = await this.finalizeSelected(record, args.finalization, assertOperation);
       record = await this.resources(record, activity, async assertResources => {
@@ -318,18 +500,33 @@ export class MergeWorkflowStore {
           if (digest(retained) !== digest(record)) record = await this.update(retained, assertAuthority);
         }
         const targetHead = await git(["rev-parse", "HEAD"], record.target_worktree), sourceHead = this.deliveryInputs(record)!.source.head;
+        const retirement_authorization: RetirementAuthorization = record.retirement_authorization ? this.assertRetirementAuthorization(record) : {
+          schema_version: 1,
+          kind: "merge-back",
+          approved_revision: record.revision,
+          source_head: sourceHead,
+          target_head: record.target_binding.head
+        };
         if (record.lfs_fast_forward) {
-          if (record.state !== "integrating") throw new Error("signed Git LFS fast-forward has an invalid merge state");
-          if (!record.ready_inputs || record.gates.length !== record.scopes.length || record.gates.some((gate, index) => gate.exitCode !== 0 || gate.scope !== record.scopes[index] || gate.commandSha256 !== hash(record.captured_policy.commands[gate.scope]))) throw new Error("signed Merge Prep has no complete ready gate receipt");
-          await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, undefined, false, record.source_binding.gitDir);
-          const plan = await readAuthorized<LfsFastForwardPlan>(this.dataRoot, "lfs-fastforward-plans", record.lfs_fast_forward.id);
-          if (digest(plan) !== record.lfs_fast_forward.sha256 || !samePath(plan.root, record.target_worktree) || !samePath(plan.git_dir, record.target_binding.gitDir) || !samePath(plan.common_git_dir, record.target_binding.commonGitDir) || plan.branch !== record.target_branch || plan.old_head !== record.target_binding.head || plan.new_head !== sourceHead) throw new Error("signed Git LFS fast-forward plan binding diverged");
-          const planReference = digest(record.lfs_fast_forward);
-          const authorize = async () => { await assertOperation(); await assertResources(); const current = await this.read(record.merge_id); if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference) throw new Error("signed Git LFS fast-forward authority changed"); };
-          const validateInputs = async () => this.validateLfsFastForwardInputs(record, plan);
-          await applyLfsFastForward(plan, git, authorize, phase => this.fastForwardCheckpoint(phase), validateInputs);
-          await this.assertReady(record, true);
-          record = await this.update({ ...record, state: "merged", integrated_head: sourceHead }, assertAuthority);
+          const { plan, observation } = await this.inspectLfsBack(record);
+          // An explicit Back may authorize a previously journaled G05 operation.
+          if (!record.retirement_authorization) record = await this.update({ ...record, retirement_authorization }, assertAuthority);
+          if (observation.state === "pending") {
+            const planReference = digest(record.lfs_fast_forward);
+            const authorize = async () => {
+              await assertAuthority();
+              const current = await this.read(record.merge_id);
+              if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference ||
+                  digest(this.assertRetirementAuthorization(current)) !== digest(retirement_authorization)) {
+                throw new Error("signed Git LFS fast-forward authority changed");
+              }
+            };
+            await applyLfsFastForward(plan, git, authorize, phase => this.fastForwardCheckpoint(phase), () => this.validateLfsFastForwardInputs(record, plan));
+            await this.assertReady(record, true);
+          }
+          const landed = { ...record, state: "merged" as const, integrated_head: sourceHead };
+          await this.assertHistoricalMerge(landed);
+          record = await this.update(landed, assertAuthority);
           return this.restoreParkedStrays(record, assertAuthority);
         }
         await this.assertReady(record, targetHead === sourceHead);
@@ -337,16 +534,19 @@ export class MergeWorkflowStore {
           const hasLfs = await assertSafeGitAttributesAtCommit(record.target_worktree, record.target_binding.head) || await assertSafeGitAttributesAtCommit(record.source_worktree, sourceHead);
           if (hasLfs) {
             await assertAuthority(); await this.assertReady(record);
-            const targetBefore = await sourceManifestExcludingJournal(record.target_worktree, record.captured_policy, []);
+            const targetSnapshot = await this.lfsTargetManifestPolicy(record);
+            const targetBefore = await sourceManifestExcludingJournal(record.target_worktree, targetSnapshot.policy, []);
             const plan = await prepareLfsFastForward(record.target_worktree, record.target_branch, record.target_binding.head, sourceHead, git);
             await this.fastForwardCheckpoint("planned");
-            plan.input_manifest = await sourceManifestExcludingJournal(record.target_worktree, record.captured_policy, plan.changes.map(change => change.path));
-            if (targetBefore !== await sourceManifestExcludingJournal(record.target_worktree, record.captured_policy, [])) throw new Error("target inputs changed during Git LFS fast-forward planning");
+            const currentTarget = await this.lfsTargetManifestPolicy(record, targetSnapshot.worktrees);
+            plan.excluded_registered_worktrees = currentTarget.worktrees;
+            plan.input_manifest = await sourceManifestExcludingJournal(record.target_worktree, currentTarget.policy, plan.changes.map(change => change.path));
+            if (targetBefore !== await sourceManifestExcludingJournal(record.target_worktree, currentTarget.policy, [])) throw new Error("target inputs changed during Git LFS fast-forward planning");
             await assertAuthority(); await this.assertReady(record);
             await assertVisibleFastForwardIndex(record.target_worktree, git);
             const id = `lfs-ff-${randomUUID()}`;
             await putAuthorizedOnceExact(this.dataRoot, "lfs-fastforward-plans", id, plan);
-            record = await this.update({ ...record, state: "integrating", lfs_fast_forward: { id, sha256: digest(plan) } }, assertAuthority);
+            record = await this.update({ ...record, state: "integrating", retirement_authorization, lfs_fast_forward: { id, sha256: digest(plan) } }, assertAuthority);
             await this.fastForwardCheckpoint("prepared");
             const planReference = digest(record.lfs_fast_forward);
             const authorize = async () => { await assertAuthority(); const current = await this.read(record.merge_id); if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference) throw new Error("signed Git LFS fast-forward authority changed"); };
@@ -356,13 +556,13 @@ export class MergeWorkflowStore {
             record = await this.update({ ...record, state: "merged", integrated_head: sourceHead }, assertAuthority);
             return this.restoreParkedStrays(record, assertAuthority);
           }
-          record = await this.update({ ...record, state: "integrating" }, assertAuthority);
+          record = await this.update({ ...record, state: "integrating", retirement_authorization }, assertAuthority);
           await this.assertReady(record); await assertAuthority();
           // git() isolates hooks, external configuration, filters and ambient Git redirection.
           await git(["merge", "--ff-only", sourceHead], record.target_worktree);
           await this.assertReady(record, true);
         }
-        record = await this.update({ ...record, state: "merged", integrated_head: sourceHead }, assertAuthority);
+        record = await this.update({ ...record, state: "merged", integrated_head: sourceHead, retirement_authorization }, assertAuthority);
         return this.restoreParkedStrays(record, assertAuthority);
       }, true);
       // Source claims are released before independent cleanup. Back retains the target
@@ -371,12 +571,225 @@ export class MergeWorkflowStore {
     });
   }
 
+  private assertRetirementAuthorization(record: MergeRecord) {
+    const authorization = record.retirement_authorization;
+    if (!authorization || authorization.schema_version !== 1 || authorization.kind !== "merge-back" ||
+        !Number.isInteger(authorization.approved_revision) || authorization.approved_revision < 0 ||
+        authorization.approved_revision >= record.revision ||
+        authorization.source_head !== this.deliveryInputs(record)?.source.head ||
+        authorization.target_head !== record.target_binding.head) {
+      throw new Error("Signed retirement authorization does not match this integration.");
+    }
+    const hosted = authorization.hosted;
+    if (hosted && (!record.hosted_repository ||
+        digest(hosted.repository) !== digest(record.hosted_repository) ||
+        hosted.sourceRef !== `refs/heads/${record.source_binding.branch}` ||
+        hosted.targetRef !== `refs/heads/${record.target_branch}` ||
+        hosted.approvedHead !== authorization.source_head || hosted.approvedBase !== authorization.target_head ||
+        hosted.mergeAttempt.pullRequest !== hosted.number || hosted.mergeAttempt.sourceHead !== hosted.approvedHead ||
+        !/^[a-f0-9]{64}$/.test(hosted.mergeAttempt.nonce))) {
+      throw new Error("Signed hosted authorization does not match the approved PR scope.");
+    }
+    if (hosted?.external_handoff !== undefined && (hosted.external_handoff !== true ||
+        record.hosted_external_handoff !== true || record.hosted_automation || record.hosted_pruning || record.hosted_receipt)) {
+      throw new Error("Signed external handoff cannot authorize hosted submission or pruning.");
+    }
+    return authorization;
+  }
+
+  private async hostedBack(record: MergeRecord, args: MergeBackArgs, activity: MergeActivity,
+    assertOperation: () => Promise<void>, invocationWorktree: string | undefined, recoveryOnly: boolean): Promise<MergeStatus> {
+    const repository = record.hosted_repository;
+    if (!repository) throw new Error("The committed destination policy has no trusted hosted squash repository.");
+    if (record.hosted_refusal) return this.output(record, false);
+    const selection = args.hosted;
+    const external = selection?.mode === "prepare-external";
+    if (external && args.finalization !== undefined) {
+      throw new Error("External squash handoff requires ready Prep with finalized inputs.");
+    }
+    if (!record.retirement_authorization) {
+      if (external ? record.hosted_external_handoff !== true : record.hosted_automation !== true) {
+        throw new Error("The committed destination policy does not authorize the selected hosted squash mode.");
+      }
+      if (record.state !== "ready" || !selection || !Number.isSafeInteger(selection.pull_request) || selection.pull_request < 1) {
+        throw new Error("Hosted Merge Back needs ready Prep and an explicit approved PR.");
+      }
+      if (!external && ((selection.mode !== undefined && selection.mode !== "submit") ||
+          !selection.title.trim() || selection.title.length > 256 ||
+          /[\r\n\0]/.test(selection.title) || /^\s*Captain-Retirement\s*:/im.test(selection.message) ||
+          selection.message.length > 12000 || selection.message.includes("\0"))) {
+        throw new Error("Hosted Merge Back needs ready Prep and an explicit approved PR, title and message.");
+      }
+      record = await this.finalizeSelected(record, args.finalization, assertOperation);
+      record = await this.resources(record, activity, async assertResources => {
+        const assertAuthority = async () => { await assertOperation(); await assertResources(); };
+        const retained = await this.associateBookkeepingInputs(record, await captureInputs(record.source_worktree, record.captured_policy));
+        if (!retained) throw new Error("Hosted merge prep inputs changed; continue the same Merge Prep.");
+        if (digest(retained) !== digest(record)) record = await this.update(retained, assertAuthority);
+        await this.assertReady(record);
+        const approvalId = await this.hostedApproval(record);
+        const approvedHead = this.deliveryInputs(record)!.source.head, approvedBase = record.target_binding.head;
+        const sourceRef = `refs/heads/${record.source_binding.branch}`, targetRef = `refs/heads/${record.target_branch}`;
+        const number = selection.pull_request, pull = await this.host.readPullRequest(repository, number);
+        if (!exactOpenHostedPull(pull, { repository, number, sourceRef, targetRef, approvedHead }) ||
+            await this.host.readBranchHead(repository, targetRef) !== approvedBase) {
+          throw new Error("Hosted PR or destination does not match the exact ready Prep.");
+        }
+        const sourceBase = await git(["merge-base", "--all", approvedBase, approvedHead], record.source_worktree);
+        if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sourceBase)) throw new Error("Hosted PR has no unique source base.");
+        const approvedPaths = (await gitRaw(["diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-only", "-z",
+          sourceBase, approvedHead], record.source_worktree)).split("\0").filter(Boolean).sort();
+        if (!approvedPaths.length) throw new Error("Hosted squash has no approved source changes.");
+        const checks = await this.host.assertRequiredChecks(repository, approvedHead, record.hosted_checks ?? []);
+        const nonce = randomBytes(32).toString("hex");
+        const mergeAttempt: HostedMergeAttempt = { method: "squash", repository, pullRequest: number, sourceHead: approvedHead, nonce };
+        const hosted = { repository, number, sourceRef, targetRef, approvedHead, approvedBase, sourceBase, approvedPaths, mergeAttempt, approvalId, checks,
+          ...(external ? { external_handoff: true as const } : {}) };
+        const retirement_authorization: RetirementAuthorization = { schema_version: 1, kind: "merge-back",
+          approved_revision: record.revision, source_head: approvedHead, target_head: approvedBase, hosted };
+        record = await this.update({ ...record, state: "integrating", retirement_authorization }, assertAuthority);
+        if (external) return record;
+        const commitMessage = `${selection.message.trimEnd()}\n\nCaptain-Retirement: ${nonce}`.trimStart();
+        let hosted_receipt: HostedMergeReceipt;
+        try {
+          if (await this.hostedApproval(record) !== approvalId) {
+            throw new GitHubHostError("refused", "Hosted merge approval changed before submission.");
+          }
+          try {
+            if (digest(await this.host.assertRequiredChecks(repository, approvedHead, record.hosted_checks ?? [])) !== digest(checks)) {
+              throw new Error("Hosted verification changed before submission.");
+            }
+          } catch {
+            throw new GitHubHostError("refused", "Hosted verification changed before sending the squash request.");
+          }
+          await assertAuthority();
+          hosted_receipt = await this.host.mergeSquash({ repository, number, sourceRef, targetRef, approvedHead,
+            nonce, commitTitle: selection.title, commitMessage });
+        } catch (error) {
+          if (error instanceof GitHubHostError && error.kind === "refused") {
+            return this.update({ ...record, hosted_refusal: error.message }, assertAuthority);
+          }
+          // A fresh call can reconcile the signed attempt using host reads only.
+          return record;
+        }
+        return this.update({ ...record, hosted_receipt }, assertAuthority);
+      }, true);
+      if (!external && !record.hosted_receipt) return this.output(record, false);
+    }
+    const attempt = this.assertRetirementAuthorization(record).hosted;
+    if (!attempt || (selection && (attempt.number !== selection.pull_request || Boolean(attempt.external_handoff) !== external))) {
+      throw new Error("Hosted merge request does not match the signed hosted PR.");
+    }
+    if (external) {
+      if (record.state !== "integrating" ||
+          !exactOpenHostedPull(await this.host.readPullRequest(repository, attempt.number), attempt)) {
+        throw new Error("The external squash handoff no longer matches the approved open PR.");
+      }
+      await this.assertOpenExternalHandoff(record, attempt);
+      await assertOperation();
+      return { ...this.output(record, false), hosted_handoff: { pull_request: attempt.number,
+        append_to_squash_body: `Captain-Retirement: ${attempt.mergeAttempt.nonce}` } };
+    }
+    if (record.state !== "merged") {
+      try {
+        if (attempt.external_handoff && exactOpenHostedPull(await this.host.readPullRequest(repository, attempt.number), attempt)) {
+          try {
+            await this.assertOpenExternalHandoff(record, attempt);
+          } catch (error) {
+            if (recoveryOnly && retryableRetirementRead(error)) throw error;
+            return { ...this.output(record, false), retirement: { merge_id: record.merge_id, state: "blocked",
+              reason: (error as Error).message,
+              next_action: "Resolve the destination or required hosted check blocker. Changed approval or base requires fresh authorized Merge Prep." } };
+          }
+          return this.output(record, false);
+        }
+        const hosted_integration = await this.verifyHosted(record);
+        record = await this.update({ ...record, state: "merged", hosted_integration, integrated_head: hosted_integration.landed }, assertOperation);
+      } catch (error) {
+        if (recoveryOnly) throw error;
+        return { ...this.output(record, false), stale_reason: (error as Error).message };
+      }
+    }
+    await this.assertHistoricalMerge(record);
+    if (record.temporary_stashes?.some(stash => stash.state !== "restored")) {
+      try {
+        record = await this.resources(record, activity, async assertResources => this.restoreParkedStrays(record, async () => {
+          await assertOperation(); await assertResources();
+        }), true);
+      } catch (error) {
+        const reason = (error as Error).message;
+        return { ...this.output(record, true), retirement: { merge_id: record.merge_id, state: "blocked",
+          reason, next_action: "Resolve the outstanding temporary stash in the original worktree before retirement." } };
+      }
+    }
+    if (recordedRetirement(record)?.state === "complete") {
+      await this.closeCompletedActivity(record, activity, assertOperation);
+      return this.output(record, true);
+    }
+    return this.cleanupMergedChain(record, activity, assertOperation, invocationWorktree);
+  }
+
+  private async verifyHosted(record: MergeRecord) {
+    const authorization = this.assertRetirementAuthorization(record).hosted;
+    if (!authorization) throw new Error("The signed merge has no hosted authorization.");
+    const { target } = await this.readHostedTargetCommit(record, authorization);
+    return verifyHostedSquash(target, { ...authorization, ...(record.hosted_receipt ? { mergeReceipt: record.hosted_receipt } : {}) }, this.host);
+  }
+
+  private async assertOpenExternalHandoff(record: MergeRecord, scope: NonNullable<RetirementAuthorization["hosted"]>) {
+    if (await this.hostedApproval(record) !== scope.approvalId) throw new Error("The external squash approval changed.");
+    const { target, targetHead } = await this.readHostedTargetCommit(record, scope);
+    if (!await ancestor(scope.approvedBase, targetHead, target)) {
+      throw new Error("The hosted destination no longer descends from the approved base.");
+    }
+    await this.host.assertRequiredChecks(scope.repository, scope.approvedHead, record.hosted_checks ?? []);
+  }
+
+  private async readHostedTargetCommit(record: MergeRecord, { repository, targetRef }: Pick<HostedSquashRequest, "repository" | "targetRef">) {
+    const targetHead = await this.host.readBranchHead(repository, targetRef);
+    if (!targetHead || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(targetHead)) throw new Error("Hosted target commit is unavailable.");
+    const target = await this.historicalRepository(record);
+    if (!await optionalGit(["cat-file", "-t", targetHead], target)) {
+      await gitForGitHub(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+        `https://github.com/${repository.fullName}.git`, targetRef], target);
+    }
+    return { target, targetHead };
+  }
+
+  private async assertHostedTopicUnencumbered(record: MergeRecord) {
+    const scope = this.assertRetirementAuthorization(record).hosted!;
+    if (await this.hostedApproval(record) !== scope.approvalId) {
+      throw new Error("Hosted retirement approval changed after integration.");
+    }
+    const head = await this.host.readTopicHead(scope.repository, scope.sourceRef);
+    if (head !== null && head !== scope.approvedHead) throw new Error("Hosted source ref advanced after the verified squash.");
+    const pending = await this.host.listOpenPullRequests(scope.repository);
+    if (pending.some(pull => [pull.source, pull.target].some(binding =>
+      binding.repository?.id === scope.repository.id && binding.ref === scope.sourceRef))) {
+      throw new Error("Hosted source ref has another open pull request.");
+    }
+  }
+
+  private async hostedApproval(record: MergeRecord) {
+    const lifecycle = new LifecycleStore(this.dataRoot, this.runner);
+    const { receipts } = await lifecycle.userAuthorizations({ projectRoot: await this.historicalRepository(record),
+      sessionId: record.session_id, sourceBranch: record.source_binding.branch, operation: "merge", targetBranch: record.target_branch });
+    const latest = receipts.at(-1);
+    if (!latest || latest.decision !== "approve") throw new Error("The exact hosted merge approval is unavailable or revoked.");
+    return latest.id;
+  }
+
   async status(args: MergeBackArgs): Promise<MergeStatus> {
     this.session(args.session_id); const record = await this.read(safeId(args.merge_id)); this.match(record, args);
     const operation_lease = await this.operationLeaseStatus(record);
     if (record.state === "merged") {
       try { await this.assertHistoricalMerge(record); return { ...this.output(record, true), operation_lease }; }
-      catch (error) { return { ...this.output(record, false), stale_reason: (error as Error).message, operation_lease }; }
+      catch (error) {
+        const reason = (error as Error).message;
+        return { ...this.output(record, false), stale_reason: reason, operation_lease,
+          retirement: { merge_id: record.merge_id, state: "blocked", reason,
+            next_action: "Resolve the invalid integration or retained proof before retrying retirement." } };
+      }
     }
     if (["ready", "integrating", "merged"].includes(record.state)) {
       try { await this.assertReady(record, await git(["rev-parse", "HEAD"], record.target_worktree) === this.deliveryInputs(record)?.source.head); return { ...this.output(record, true), operation_lease }; }
@@ -387,12 +800,22 @@ export class MergeWorkflowStore {
 
   private async assertHistoricalMerge(record: MergeRecord) {
     const source = this.deliveryInputs(record)?.source;
-    if (!source || record.integrated_head !== source.head || record.gates.length !== record.scopes.length ||
+    const hosted = record.hosted_integration;
+    if (!source || record.integrated_head !== (hosted?.landed ?? source.head) || record.gates.length !== record.scopes.length ||
         record.gates.some((gate, index) => gate.exitCode !== 0 || gate.scope !== record.scopes[index] || gate.commandSha256 !== hash(record.captured_policy.commands[gate.scope])))
       throw new Error("signed merged operation has no complete integration proof");
     const lookup = await this.historicalRepository(record);
-    const targetHead = await git(["rev-parse", "--verify", `refs/heads/${record.target_branch}^{commit}`], lookup);
-    if (!await ancestor(source.head, targetHead, lookup)) throw new Error("integrated commit is no longer retained by the target");
+    if (hosted) {
+      const authorization = this.assertRetirementAuthorization(record).hosted;
+      if (!authorization || hosted.approvedHead !== source.head || hosted.approvedBase !== record.target_binding.head ||
+          hosted.number !== authorization.number || hosted.sourceRef !== authorization.sourceRef || hosted.targetRef !== authorization.targetRef ||
+          digest(hosted.repository) !== digest(authorization.repository) || !await ancestor(hosted.landed, hosted.targetHead, lookup)) {
+        throw new Error("Signed hosted integration no longer matches the approved source and destination.");
+      }
+    } else {
+      const targetHead = await git(["rev-parse", "--verify", `refs/heads/${record.target_branch}^{commit}`], lookup);
+      if (!await ancestor(source.head, targetHead, lookup)) throw new Error("integrated commit is no longer retained by the target");
+    }
     for (const root of record.cleanup?.removed_worktrees ?? []) {
       const registration = await readWorktreeRegistration(this.dataRoot, record.target_binding.commonGitDir, root);
       if (!registration) throw new Error("removed worktree creation record is missing");
@@ -473,12 +896,20 @@ export class MergeWorkflowStore {
         if (!registration || storageRegistrationId(common, parent.worktree_path) !== parent.registration_id || registration.branch !== parent.branch || !samePath(registration.git_dir, parent.git_dir)) throw new Error("worktree predecessor registration diverged");
         await add(parent.worktree_path, parent.head);
       }
-      for (const previous of merged) if (samePath(previous.target_worktree, candidate.registration.worktree_path)) {
+      for (const previous of merged) if (!previous.hosted_integration && samePath(previous.target_worktree, candidate.registration.worktree_path)) {
         const previousHead = previous.integrated_head;
         if (previousHead && await ancestor(previousHead, candidate.head, lookup)) await add(previous.source_worktree, previousHead, await this.compactEvidence(previous), Object.values(previous.captured_policy.outputRetention?.roots ?? {}).flat());
       }
     }
+    const pendingReferenceOwners = new Map(merged.filter(previous => previous.merge_id !== record.merge_id &&
+      previous.reference_policy?.required && !previous.cleanup?.removed_worktrees.some(root => samePath(root, previous.source_worktree)))
+      .map(previous => [storageRegistrationId(common, previous.source_worktree), previous.merge_id]));
     for (const [id, candidate] of candidates) {
+      const referenceOwner = pendingReferenceOwners.get(id);
+      if (referenceOwner) {
+        candidate.retentionReason = `Worktree retirement belongs to ${referenceOwner}, which has a required reference archive.`;
+        continue;
+      }
       const stashes = stashWorktrees.get(id);
       if (!stashes) continue;
       if (stashes.some(stash => stash.state !== "restored")) {
@@ -493,17 +924,146 @@ export class MergeWorkflowStore {
     return [...candidates.values()];
   }
 
-  private async cleanupMergedChain(record: MergeRecord, activity: MergeActivity, assertOperation: () => Promise<void>): Promise<MergeStatus> {
+  private async cleanupMergedChain(record: MergeRecord, activity: MergeActivity, assertOperation: () => Promise<void>, invocationWorktree?: string): Promise<MergeStatus> {
     let cleanup: WorktreeCleanupResult;
     try {
-      const candidates = await this.cleanupCandidates(record);
-      cleanup = candidates.length ? await cleanupRegisteredWorktrees(this.dataRoot, await this.historicalRepository(record), candidates, assertOperation) :
+      const hosted = record.retirement_authorization?.hosted;
+      if (hosted?.external_handoff && await this.hostedApproval(record) !== hosted.approvalId) {
+        throw new Error("The external squash approval changed before retirement.");
+      }
+      record = await this.preserveReferenceForMerge(record, assertOperation);
+      const candidates = (await this.cleanupCandidates(record)).map(candidate =>
+        invocationWorktree && samePath(candidate.registration.worktree_path, invocationWorktree)
+          ? { ...candidate, retentionReason: "The predecessor is the invoking checkout. Retry from a retained checkout." }
+          : candidate);
+      const verify = record.hosted_integration ? async (candidate: CleanupCandidate, target: Binding) => {
+        if (samePath(candidate.registration.worktree_path, record.source_worktree) && candidate.head === record.hosted_integration?.approvedHead) {
+          const current = await this.verifyHosted(record);
+          if (current.landed !== record.integrated_head) throw new Error("Hosted destination no longer verifies the signed integration.");
+          await this.assertHostedTopicUnencumbered(record);
+        } else {
+          await git(["merge-base", "--is-ancestor", candidate.head, target.head], target.topLevel);
+        }
+      } : undefined;
+      cleanup = candidates.length ? await cleanupRegisteredWorktrees(this.dataRoot, await this.historicalRepository(record), candidates, assertOperation, verify) :
         { removed_worktrees: [], retained_worktrees: [{ worktree: record.source_worktree, reason: "legacy or unregistered worktree; automatic cleanup applies only to new creation records" }] };
     } catch (error) { cleanup = { removed_worktrees: record.cleanup?.removed_worktrees ?? [], retained_worktrees: [{ worktree: record.source_worktree, reason: (error as Error).message }] }; }
+    try {
+      await assertOperation();
+      if (digest(cleanup) !== digest(record.cleanup ?? null)) record = await this.update({ ...record, cleanup }, assertOperation);
+      record = await this.pruneHostedRefs(record, assertOperation);
+      await this.closeCompletedActivity(record, activity, assertOperation);
+      return this.output(record, true);
+    } catch (error) {
+      return { ...this.output(record, true), retirement: { merge_id: record.merge_id, state: "blocked",
+        reason: (error as Error).message, next_action: "Recover the signed cleanup checkpoint from the retained repository." } };
+    }
+  }
+
+  private async preserveReferenceForMerge(record: MergeRecord, assertOperation: () => Promise<void>): Promise<MergeRecord> {
+    const policy = record.reference_policy;
+    if (!policy) return record;
+    try {
+      let request = record.reference_archive?.request;
+      if (!request) {
+        const archiveRoot = process.env.CAPTAIN_REFERENCE_ARCHIVE_ROOT;
+        if (!archiveRoot) {
+          if (policy.required) throw new Error("Required reference preservation has no configured archive root.");
+          return record;
+        }
+        const sourceOid = this.deliveryInputs(record)!.source.head;
+        const commonGitDir = record.source_binding.commonGitDir;
+        const projectRoot = await primaryRepositoryRoot(await this.historicalRepository(record), commonGitDir);
+        const controlRoots = [this.dataRoot, commonGitDir];
+        const artifacts = await captureReferenceArtifacts(record.source_worktree, policy.files, controlRoots);
+        request = { archiveRoot, projectKey: `captain-${hash(commonGitDir).slice(0, 16)}`, projectRoot, commonGitDir,
+          sourceWorktree: record.source_worktree, controlRoots, feature: "worktree-retirement", identity: record.merge_id,
+          artifacts, provenance: { sourceOid, targetOid: record.target_binding.head, testedOid: record.ready_inputs!.source.head,
+            landedOid: record.integrated_head, pullRequest: record.hosted_integration?.number, disposition: "selected reference evidence" } };
+        record = await this.update({ ...record, reference_archive: { request } }, assertOperation);
+      }
+      await assertOperation();
+      const result = await publishReferenceArchive(request);
+      if (record.reference_archive?.result && result.manifestSha256 !== record.reference_archive.result.manifestSha256) {
+        throw new Error("Reference archive manifest differs from the original retirement receipt.");
+      }
+      if (!record.reference_archive?.result || record.reference_archive.failure) {
+        record = await this.update({ ...record, reference_archive: { request, result } }, assertOperation);
+      }
+      return record;
+    } catch (error) {
+      if (policy.required) throw error;
+      const failure = (error as Error).message;
+      if (record.reference_archive && record.reference_archive.failure !== failure) {
+        return this.update({ ...record, reference_archive: { ...record.reference_archive, failure } }, assertOperation);
+      }
+      return record;
+    }
+  }
+
+  private async pruneHostedRefs(record: MergeRecord, assertOperation: () => Promise<void>): Promise<MergeRecord> {
+    const policy = record.hosted_pruning;
+    if (!record.hosted_integration || !policy || (!policy.local && !policy.remote) ||
+        !record.cleanup?.removed_worktrees.some(root => samePath(root, record.source_worktree))) return record;
+    const scope = this.assertRetirementAuthorization(record).hosted!;
+    const selection = { ref: scope.sourceRef, expectedHead: scope.approvedHead };
+    const cwd = await this.historicalRepository(record);
+    const registration = await readWorktreeRegistration(this.dataRoot, record.source_binding.commonGitDir, record.source_worktree);
+    if (!registration || !await readWorktreeCleanupCompletion(this.dataRoot, registration, scope.approvedHead)) {
+      throw new Error("Topic ref retirement needs the exact removed-worktree receipt.");
+    }
+    const branchLease = resourceId(record.source_binding.commonGitDir, record.source_binding.branch);
+    const token = randomUUID();
     await assertOperation();
-    if (digest(cleanup) !== digest(record.cleanup ?? null)) record = await this.update({ ...record, cleanup }, assertOperation);
-    await this.closeCompletedActivity(record, activity, assertOperation);
-    return this.output(record, true);
+    await acquireAuthorizedLease(this.dataRoot, branchLease, { intentId: record.merge_id, leaseToken: token,
+      sessionId: record.session_id, operation: "integration-branch", commonGitDir: record.source_binding.commonGitDir,
+      targetBranch: record.source_binding.branch, targetOid: record.source_binding.head,
+      ownerPid: process.pid, ownerHost: os.hostname() });
+    const lease = await captureMergeLeaseGeneration(this.dataRoot, branchLease, record.merge_id, token);
+    const assertAuthority = async () => {
+      await assertOperation();
+      const current = await captureMergeLeaseGeneration(this.dataRoot, branchLease, record.merge_id, token);
+      if (current.generation !== lease.generation) throw new Error("Source ref retirement lease changed.");
+    };
+    const authorize = async () => {
+      await assertAuthority();
+      if (scope.sourceRef === scope.targetRef || !await readWorktreeCleanupCompletion(this.dataRoot, registration, scope.approvedHead)) {
+        return { integrationVerified: false, allowed: false, detail: "Exact hosted source disposal proof is unavailable." };
+      }
+      const verified = await this.verifyHosted(record);
+      await this.assertHostedTopicUnencumbered(record);
+      if ((await gitRaw(["worktree", "list", "--porcelain", "-z"], cwd)).split("\0").includes(`branch ${scope.sourceRef}`)) {
+        return { integrationVerified: true, allowed: false, detail: "Another checkout uses the topic ref." };
+      }
+      return { integrationVerified: verified.landed === record.integrated_head, allowed: true };
+    };
+    try {
+      if (policy.local && (!record.ref_retirement?.local || record.ref_retirement.local.state === "blocked")) {
+        const local = await retireLocalTopicRef(selection, authorize, await prepareGitTransaction(cwd));
+        record = await this.update({ ...record, ref_retirement: { ...record.ref_retirement, local } }, assertAuthority);
+      }
+      if (policy.remote && record.ref_retirement?.local?.state !== "blocked" &&
+          (!record.ref_retirement?.remote || record.ref_retirement.remote.state === "blocked")) {
+        const remote = await retireRemoteTopicRef(selection, authorize, {
+          readHead: ref => this.host.readTopicHead(scope.repository, ref),
+          deleteWithLease: async ({ lease: expected, refspec }) => {
+            const temp = await realpath(os.tmpdir()), isolated = await mkdtemp(path.join(temp, "captain-topic-retirement-"));
+            try {
+              await git(["init", "--bare", "--template="], isolated);
+              await gitForGitHub(["push", expected, `https://github.com/${scope.repository.fullName}.git`, refspec], isolated);
+            } finally {
+              if (path.dirname(isolated) === temp && path.basename(isolated).startsWith("captain-topic-retirement-")) {
+                await rm(isolated, { recursive: true });
+              }
+            }
+          }
+        });
+        record = await this.update({ ...record, ref_retirement: { ...record.ref_retirement, remote } }, assertAuthority);
+      }
+      return record;
+    } finally {
+      await this.releaseOwnGeneration(lease, record.merge_id, token);
+    }
   }
 
   private async closeCompletedActivity(record: MergeRecord, activity: MergeActivity, assertOperation: () => Promise<void>) {
@@ -548,7 +1108,7 @@ export class MergeWorkflowStore {
     };
   }
 
-  async recoverStaleLease(args: MergeLeaseRecoveryArgs) {
+  async recoverStaleLease(args: MergeLeaseRecoveryArgs, retirementOnly = false) {
     this.session(args.session_id); safeId(args.merge_id);
     const leaseId = hash(`merge-operation\0${args.merge_id}`);
     if (this.activeOperations.has(leaseId)) throw new Error("merge operation is active in this process and cannot be recovered");
@@ -566,8 +1126,21 @@ export class MergeWorkflowStore {
     }
     this.assertLeaseOwnerStopped(lease, args.confirm_owner_stopped);
 
+    const retirement = record.state === "merged" && record.retirement_authorization
+      ? this.assertRetirementAuthorization(record) : undefined;
+    const pending = record.state === "integrating" && record.retirement_authorization
+      ? this.assertRetirementAuthorization(record) : undefined;
+    let cleanupRecovery: Awaited<ReturnType<typeof readWorktreeCleanupRecovery>>;
+    if (retirement) {
+      await this.assertHistoricalMerge(record);
+      const target = await assertWorktreeBinding(record.target_worktree, record.target_branch,
+        record.target_binding.commonGitDir, undefined, false, record.target_binding.gitDir);
+      const registration = await readWorktreeRegistration(this.dataRoot, record.source_binding.commonGitDir, record.source_worktree);
+      if (registration) cleanupRecovery = await readWorktreeCleanupRecovery(this.dataRoot, registration, retirement.source_head, target);
+    }
+
     const resources: Array<{ id: string; payload: Record<string, any> & { intentId: string; leaseToken: string } }> = [];
-    const lifecycle = new LifecycleStore(this.dataRoot, this.runner), active = (await lifecycle.doctor()).activeRuns;
+    const lifecycle = new LifecycleStore(this.dataRoot, this.runner), active = (await lifecycle.doctor(record.source_binding.commonGitDir)).activeRuns;
     if (active.some(owner => samePath(owner.worktreePath, record.target_worktree))) throw new Error("target worktree has an unfinished Captain owner; stale merge resources cannot be recovered");
     const sourceOwners = active.filter(owner => samePath(owner.worktreePath, record.source_worktree));
     if (sourceOwners.length > 1 || sourceOwners.some(owner => owner.sessionId !== record.session_id || owner.branch !== record.source_binding.branch)) throw new Error("source Captain owner differs from the signed merge identity");
@@ -590,14 +1163,47 @@ export class MergeWorkflowStore {
         this.assertLeaseOwnerStopped(existing, args.confirm_owner_stopped);
         resources.push({ id, payload: existing });
       } else {
+        if (binding === record.source_binding && cleanupRecovery && existing.operation === "worktree-cleanup" &&
+            existing.intentId === cleanupRecovery.id) continue;
         const owner = sourceOwners.find(candidate => candidate.intentId === existing.intentId);
         if (binding !== record.source_binding || !owner) throw new Error("a branch lease is owned by another Captain operation; preserve it");
         const fullOwner = await lifecycle.status(owner.intentId);
         if (fullOwner.sessionId !== args.session_id || !samePath(fullOwner.worktreePath, record.source_worktree) || fullOwner.branch !== binding.branch || fullOwner.leaseId !== id || fullOwner.leaseToken !== existing.leaseToken) throw new Error("a branch lease is owned by another Captain operation; preserve it");
       }
     }
-    const targetIntegrated = !!record.ready_inputs && await git(["rev-parse", "HEAD"], record.target_worktree) === record.ready_inputs.source.head;
-    await this.bindings(record, targetIntegrated);
+    if (retirement) {
+      if (!cleanupRecovery?.sourceMissing) {
+        await assertWorktreeBinding(record.source_worktree, record.source_binding.branch,
+          record.source_binding.commonGitDir, retirement.source_head, false, record.source_binding.gitDir);
+      }
+    } else if (record.state === "integrating" && record.lfs_fast_forward) {
+      await this.inspectLfsBack(record, retirementOnly);
+    } else if (pending?.hosted?.external_handoff && exactOpenHostedPull(
+      await this.host.readPullRequest(pending.hosted.repository, pending.hosted.number), pending.hosted)) {
+      const target = await assertWorktreeBinding(record.target_worktree, record.target_branch, record.target_binding.commonGitDir,
+        undefined, true, record.target_binding.gitDir);
+      await assertNoOperation(target.topLevel);
+      if (!await ancestor(pending.target_head, target.head, target.topLevel)) {
+        throw new Error("The local target no longer descends from the approved base.");
+      }
+      await assertWorktreeBinding(record.source_worktree, record.source_binding.branch,
+        record.source_binding.commonGitDir, pending.source_head, true, record.source_binding.gitDir);
+      await assertNoOperation(record.source_worktree);
+      await this.assertOpenExternalHandoff(record, pending.hosted);
+    } else if (pending &&
+        await git(["rev-parse", "HEAD"], record.target_worktree) !== record.target_binding.head) {
+      if (pending.hosted) await this.verifyHosted(record);
+      else {
+        await assertWorktreeBinding(record.target_worktree, record.target_branch, record.target_binding.commonGitDir,
+          undefined, true, record.target_binding.gitDir);
+        await this.assertHistoricalMerge({ ...record, state: "merged", integrated_head: pending.source_head });
+      }
+      await assertWorktreeBinding(record.source_worktree, record.source_binding.branch,
+        record.source_binding.commonGitDir, pending.source_head, false, record.source_binding.gitDir);
+    } else {
+      const targetIntegrated = !!record.ready_inputs && await git(["rev-parse", "HEAD"], record.target_worktree) === record.ready_inputs.source.head;
+      await this.bindings(record, targetIntegrated);
+    }
     const latest = await this.read(args.merge_id); this.match(latest, args);
     if (latest.revision !== args.expected_revision) throw new Error("signed merge revision changed during recovery; refresh status");
     for (const resource of resources) await releaseAuthorizedLease(this.dataRoot, resource.id, args.merge_id, resource.payload.leaseToken);
@@ -677,18 +1283,78 @@ export class MergeWorkflowStore {
     if (record.session_id !== args.session_id) throw new Error("signed merge session ownership mismatch");
     if ((args.source_worktree && !samePath(record.source_worktree, args.source_worktree)) || (args.target_worktree && !samePath(record.target_worktree, args.target_worktree)) || (args.target_branch && record.target_branch !== args.target_branch)) throw new Error("signed merge source/target identity does not match this request");
   }
-  private output(record: MergeRecord, receipt_valid?: boolean): MergeStatus { return { ...record, ...(receipt_valid === undefined ? {} : { receipt_valid }), captain_green: false }; }
+  private output(record: MergeRecord, receipt_valid?: boolean): MergeStatus {
+    const retirement = recordedRetirement(record);
+    const { retirement_authorization, ...visible } = record;
+    return { ...visible, ...(!retirement_authorization?.hosted && retirement_authorization ? { retirement_authorization } : {}),
+      ...(receipt_valid === undefined ? {} : { receipt_valid }),
+      ...(retirement ? { retirement } : {}), captain_green: false };
+  }
   private async bindings(record: MergeRecord, targetIntegrated: boolean) {
     await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir, undefined, false, record.source_binding.gitDir);
     await assertWorktreeBinding(record.target_worktree, record.target_branch, record.target_binding.commonGitDir, targetIntegrated ? this.deliveryInputs(record)?.source.head : record.target_binding.head, true, record.target_binding.gitDir);
   }
+  private async inspectLfsBack(record: MergeRecord, retirementOnly = false) {
+    if (record.state !== "integrating" || !record.lfs_fast_forward || !record.ready_inputs) throw new Error("signed Git LFS fast-forward has an invalid merge state");
+    if (record.gates.length !== record.scopes.length || record.gates.some((gate, index) => gate.exitCode !== 0 ||
+        gate.scope !== record.scopes[index] || gate.commandSha256 !== hash(record.captured_policy.commands[gate.scope]))) {
+      throw new Error("signed Merge Prep has no complete ready gate receipt");
+    }
+    const sourceHead = this.deliveryInputs(record)!.source.head;
+    const plan = await readAuthorizedReadOnly<LfsFastForwardPlan>(this.dataRoot, "lfs-fastforward-plans", record.lfs_fast_forward.id);
+    if (digest(plan) !== record.lfs_fast_forward.sha256 || !samePath(plan.root, record.target_worktree) ||
+        !samePath(plan.git_dir, record.target_binding.gitDir) || !samePath(plan.common_git_dir, record.target_binding.commonGitDir) ||
+        plan.branch !== record.target_branch || plan.old_head !== record.target_binding.head || plan.new_head !== sourceHead) {
+      throw new Error("signed Git LFS fast-forward plan binding diverged");
+    }
+    const target = await assertWorktreeBinding(plan.root, plan.branch, plan.common_git_dir, undefined, false, plan.git_dir);
+    if (retirementOnly && target.head === plan.old_head) throw new Error(pendingLfsBack);
+    await assertWorktreeBinding(record.source_worktree, record.source_binding.branch, record.source_binding.commonGitDir,
+      sourceHead, false, record.source_binding.gitDir);
+    await assertNoOperation(record.source_worktree); await assertNoOperation(plan.root);
+    const observation = await validateLfsFastForwardRecovery(plan, git, () => this.validateLfsFastForwardInputs(record, plan));
+    if (retirementOnly && observation.state === "pending") throw new Error(pendingLfsBack);
+    await assertWorktreeBinding(plan.root, plan.branch, plan.common_git_dir, observation.head, observation.state !== "pending", plan.git_dir);
+    return { plan, observation };
+  }
   private async validateLfsFastForwardInputs(record: MergeRecord, plan: LfsFastForwardPlan): Promise<void> {
-    await assertJournalTrackedStatus(record.target_worktree, git, plan.changes.map(change => change.path), record.captured_policy);
-    const target = await captureJournalInputManifest(record.target_worktree, record.captured_policy, plan.changes.map(change => change.path));
+    const snapshot = plan.excluded_registered_worktrees && await this.lfsTargetManifestPolicy(record, plan.excluded_registered_worktrees);
+    const targetPolicy = snapshot?.policy ?? record.captured_policy;
+    const changes = plan.changes.map(change => change.path);
+    await assertJournalTrackedStatus(record.target_worktree, git, changes, targetPolicy);
+    const target = await captureJournalInputManifest(record.target_worktree, targetPolicy, changes);
     if (target.manifest !== plan.input_manifest) throw new Error("target inputs changed during Git LFS fast-forward");
     const source = await captureJournalInputManifest(record.source_worktree, record.captured_policy, []);
     await this.assertInputs(record, this.deliveryInputs(record)!);
     await source.revalidate(); await target.revalidate();
+    if (snapshot) await this.lfsTargetManifestPolicy(record, snapshot.worktrees);
+  }
+  private async lfsTargetManifestPolicy(record: MergeRecord, expected: LfsNestedWorktree[] = []) {
+    const target = record.target_worktree, common = record.target_binding.commonGitDir;
+    const canonical = path.join(target, ".captain-sdlc", "worktrees");
+    const excludes = new Set(record.captured_policy.sourceManifestExcludes ?? []);
+    const worktrees: LfsNestedWorktree[] = [];
+    const directoryId = async (file: string) => {
+      const info = await lstat(file, { bigint: true });
+      if (!info.isDirectory() || info.isSymbolicLink() || !info.ino) throw new Error("LFS nested registered worktree has no stable physical identity");
+      return { dev: info.dev.toString(), ino: info.ino.toString() };
+    };
+    for (const field of (await gitRaw(["worktree", "list", "--porcelain", "-z"], target)).split("\0")) {
+      if (!field.startsWith("worktree ")) continue;
+      const root = field.slice("worktree ".length);
+      if (!samePath(path.dirname(root), canonical)) continue;
+      const registration = await readWorktreeRegistration(this.dataRoot, common, root);
+      if (!registration || !samePath(registration.worktree_path, root) || !samePath(registration.project_root, target)) continue;
+      await assertWorktreeBinding(root, registration.branch, common, undefined, false, registration.git_dir);
+      const relative = path.relative(target, root).replaceAll("\\", "/");
+      const current = { relative, worktree_id: await directoryId(root), git_dir_id: await directoryId(registration.git_dir) };
+      const prior = expected.find(item => samePath(path.join(target, item.relative), root));
+      if (prior && digest(prior) !== digest(current)) throw new Error(`LFS nested registered worktree was replaced: ${relative}`);
+      worktrees.push(current);
+      // A different, signed checkout owns files beneath this exact root.
+      excludes.add(relative);
+    }
+    return { policy: { ...record.captured_policy, sourceManifestExcludes: [...excludes] }, worktrees };
   }
   private async resumeLfsMerge(record: MergeRecord, assertAuthority: () => Promise<void>): Promise<MergeRecord> {
     if (!record.lfs_merge || !record.prepared_merge) throw new Error("signed LFS merge has no prepared operation");
@@ -869,8 +1535,24 @@ export class MergeWorkflowStore {
   }
 
   private assertRecordContinuity(current: MergeRecord, previous: MergeRecord) {
+    if (previous.lfs_fast_forward && digest(current.lfs_fast_forward ?? null) !== digest(previous.lfs_fast_forward)) {
+      throw new Error("Signed Git LFS fast-forward plan changed between merge revisions.");
+    }
+    if (previous.retirement_authorization &&
+        digest(current.retirement_authorization ?? null) !== digest(previous.retirement_authorization)) {
+      throw new Error("Signed retirement authorization changed between merge revisions.");
+    }
+    if (current.retirement_authorization && !previous.retirement_authorization) {
+      if (!["ready", "integrating"].includes(previous.state) ||
+          !["integrating", "merged"].includes(current.state) ||
+          current.retirement_authorization.approved_revision !== previous.revision) {
+        throw new Error("Signed retirement authorization has no corresponding Merge Back transition.");
+      }
+      this.assertRetirementAuthorization(current);
+    }
     const identity = (r: MergeRecord) => [r.session_id, r.source_worktree, r.target_worktree, r.target_branch,
-      r.source_binding, { ...r.target_binding, head: undefined }, r.policy_sha256, r.captured_policy, r.strictness, r.scopes];
+      r.source_binding, { ...r.target_binding, head: undefined }, r.policy_sha256, r.captured_policy, r.strictness, r.scopes,
+      r.hosted_repository, r.hosted_automation, r.hosted_external_handoff, r.hosted_checks, r.hosted_pruning, r.reference_policy];
     if (digest(identity(current)) !== digest(identity(previous))) throw new Error("signed merge identity or policy changed between revisions");
     if (current.target_binding.head !== previous.target_binding.head) {
       const oldExtensions = previous.bookkeeping_extensions ?? [], newExtensions = current.bookkeeping_extensions ?? [];
@@ -922,7 +1604,7 @@ export class MergeWorkflowStore {
       activity.resources.push(claim.generation);
     };
     try {
-      const lifecycle = new LifecycleStore(this.dataRoot, this.runner), active = (await lifecycle.doctor()).activeRuns;
+      const lifecycle = new LifecycleStore(this.dataRoot, this.runner), active = (await lifecycle.doctor(record.source_binding.commonGitDir)).activeRuns;
       if (active.some(owner => samePath(owner.worktreePath, record.target_worktree))) throw new Error("target worktree has an unfinished Captain owner; preserve that task before integrating");
       const sourceOwners = active.filter(owner => samePath(owner.worktreePath, record.source_worktree));
       if (sourceOwners.length > 1 || sourceOwners.some(owner => owner.sessionId !== record.session_id)) throw new Error("source worktree belongs to another active Captain session owner");
