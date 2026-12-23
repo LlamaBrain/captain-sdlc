@@ -3,14 +3,18 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly, writeAuthorized } from "./authority.js";
 import type { ProjectPolicy } from "./lifecycle.js";
-import { captureOutputRetention, prepareScopeOutputs, validateScopeOutputs } from "./output-retention.js";
-import { captureOrdinaryActivity, finishExactOrdinaryActivity, markOrdinaryActive, readOrdinaryActivity, releaseStoppedOrdinaryTopicRetirement, withOrdinaryTopicRetirement, type OrdinaryActivityGeneration } from "./storage-activity.js";
+import { captureOutputRetention, outputRoot, prepareScopeOutputs, validateScopeOutputs } from "./output-retention.js";
+import { captureOrdinaryActivity, finishExactOrdinaryActivity, markOrdinaryActive, readOrdinaryActivity, releaseStoppedOrdinaryTopicRetirement, withOrdinaryStorageMutation, withOrdinaryTopicRetirement, type OrdinaryActivityGeneration } from "./storage-activity.js";
 import { retireLocalTopicRef, type TopicRefRetirementResult } from "./topic-ref-retirement.js";
 import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery } from "./worktree-cleanup.js";
+import { WorktreeCompaction } from "./worktree-compaction.js";
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { assertWorktreeBinding, ensureWorktree, git, gitRaw, prepareGitTransaction, primaryRepositoryRoot, repositoryIdentity, withReadOnlyGit } from "./workspace.js";
+import { compactOrdinaryStorage, loadOrdinaryCompactionPolicy, ordinaryStorageProducer, setOrdinaryStoragePaused,
+  verifyOrdinaryOutputSlot } from "./ordinary-storage-compaction.js";
 
-type Arguments = { command: "create" | "resume" | "prepare-output" | "cleanup"; values: Record<string, string>; evidence: string[]; pruneLocalTopic: boolean };
+type Arguments = { command: "create" | "resume" | "checkpoint" | "pause" | "prepare-output" | "cleanup";
+  values: Record<string, string>; evidence: string[]; pruneLocalTopic: boolean; produce: boolean };
 type OrdinaryCompletion = {
   schema_version: 1; registration_id: string; worktree_path: string; branch: string; git_dir: string;
   head: string; evidence_paths: string[];
@@ -20,18 +24,25 @@ type OrdinaryCompletion = {
   local_ref_receipt?: TopicRefRetirementResult;
 };
 const samePath = (a: string, b: string) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
-const usage = "worktree-storage create --project <checkout> --task <id> [--base <commit>] | resume --worktree <registered-checkout> | prepare-output --worktree <checkout> [--root artifacts/active] [--detached-head <full-oid>] | cleanup --source <completed-worktree> --target <retained-checkout> [--evidence <relative-report>] [--prune-local-topic]";
+const usage = "worktree-storage create --project <checkout> --task <id> [--base <commit>] | resume --worktree <registered-checkout> | checkpoint --worktree <registered-checkout> [--produce] | pause --worktree <registered-checkout> | prepare-output --worktree <checkout> [--root artifacts/active] [--detached-head <full-oid>] | cleanup --source <completed-worktree> --target <retained-checkout> [--evidence <relative-report>] [--prune-local-topic]";
 
 function parse(argv: string[]): Arguments {
   const command = argv[0];
-  if (command !== "create" && command !== "resume" && command !== "prepare-output" && command !== "cleanup") throw new Error(usage);
-  const allowed = command === "create" ? new Set(["project", "task", "base"]) : command === "resume" ? new Set(["worktree"]) : command === "prepare-output" ? new Set(["worktree", "root", "detached-head"]) : new Set(["source", "target", "evidence"]);
+  if (command !== "create" && command !== "resume" && command !== "checkpoint" && command !== "pause" &&
+      command !== "prepare-output" && command !== "cleanup") throw new Error(usage);
+  const allowed = command === "create" ? new Set(["project", "task", "base"]) : command === "cleanup" ?
+    new Set(["source", "target", "evidence"]) : command === "prepare-output" ?
+      new Set(["worktree", "root", "detached-head"]) : new Set(["worktree"]);
   const values: Record<string, string> = {}, evidence: string[] = [];
-  let pruneLocalTopic = false;
+  let pruneLocalTopic = false, produce = false;
   for (let index = 1; index < argv.length; index++) {
     const flag = argv[index];
     if (command === "cleanup" && flag === "--prune-local-topic" && !pruneLocalTopic) {
       pruneLocalTopic = true;
+      continue;
+    }
+    if (command === "checkpoint" && flag === "--produce" && !produce) {
+      produce = true;
       continue;
     }
     const key = flag.startsWith("--") ? flag.slice(2) : "", value = argv[++index];
@@ -39,9 +50,9 @@ function parse(argv: string[]): Arguments {
     if (key === "evidence") { if (evidence.length >= 32) throw new Error("Too many evidence paths"); evidence.push(value); }
     else { if (values[key] !== undefined) throw new Error(`Duplicate storage option --${key}`); values[key] = value; }
   }
-  const required = command === "create" ? ["project", "task"] : command === "prepare-output" || command === "resume" ? ["worktree"] : ["source", "target"];
+  const required = command === "create" ? ["project", "task"] : command === "cleanup" ? ["source", "target"] : ["worktree"];
   for (const key of required) if (!values[key]) throw new Error(`Missing storage option --${key}; ${usage}`);
-  return { command, values, evidence, pruneLocalTopic };
+  return { command, values, evidence, pruneLocalTopic, produce };
 }
 
 async function ignored(cwd: string, relative: string) {
@@ -108,7 +119,6 @@ async function prepareOutput(worktree: string, relative: string, detachedHead?: 
   const slot = { schema_version: 1, worktree_path: current.binding.topLevel, roots: { build: [relative] },
     ...(detachedHead ? { detached: true, common_git_dir: current.binding.commonGitDir, git_dir: current.binding.gitDir } : {}) };
   const policy: Pick<ProjectPolicy, "outputRetention"> = { outputRetention: { schema_version: 1, roots: { build: [relative] } } };
-  await validateScopeOutputs(current.binding.topLevel, policy, "build");
   const registration = await readWorktreeRegistration(current.dataRoot, current.binding.commonGitDir, current.binding.topLevel);
   if (detachedHead) {
     if (registration) throw new Error("Detached output preparation cannot adopt a registered task; resume its original workflow");
@@ -121,15 +131,32 @@ async function prepareOutput(worktree: string, relative: string, detachedHead?: 
     if (tracked.some(file => file === selected || file.startsWith(selected + "/") || selected.startsWith(file + "/")))
       throw new Error("Detached output root overlaps tracked source");
     await pinnedDetachedBinding(current.binding.topLevel, detachedHead, current.binding);
-  } else if (registration) {
-    await assertWorktreeBinding(current.binding.topLevel, registration.branch, registration.common_git_dir, undefined, false, registration.git_dir);
-    await reserveOrdinaryUse(current.dataRoot, registration);
   }
-  // A worktree retains one chosen slot. A later attempt cannot quietly allocate a new folder.
-  await putAuthorizedOnceExact(current.dataRoot, "ordinary-output-slots", id, slot);
-  if (detachedHead) await pinnedDetachedBinding(current.binding.topLevel, detachedHead, current.binding);
-  await prepareScopeOutputs(current.binding.topLevel, policy, "build");
-  if (detachedHead) await pinnedDetachedBinding(current.binding.topLevel, detachedHead, current.binding);
+  const prepare = async () => {
+    const config = registration && await loadOrdinaryCompactionPolicy(registration);
+    if (config && config.output !== relative) throw new Error("Use the exact output root of the committed ordinary producer policy.");
+    if (!config) await validateScopeOutputs(current.binding.topLevel, policy, "build");
+    else if (registration) await verifyOrdinaryOutputSlot(registration, config.output);
+    // A worktree retains one chosen slot. A later attempt cannot quietly allocate a new folder.
+    await putAuthorizedOnceExact(current.dataRoot, "ordinary-output-slots", id, slot);
+    if (detachedHead) await pinnedDetachedBinding(current.binding.topLevel, detachedHead, current.binding);
+    if (config && registration) {
+      await verifyOrdinaryOutputSlot(registration, config.output, true);
+    } else {
+      await prepareScopeOutputs(current.binding.topLevel, policy, "build");
+    }
+    if (detachedHead) await pinnedDetachedBinding(current.binding.topLevel, detachedHead, current.binding);
+  };
+  if (registration) {
+    await withOrdinaryStorageMutation(current.dataRoot, registration, "lifecycle", async assertLease => {
+      await assertWorktreeBinding(current.binding.topLevel, registration.branch, registration.common_git_dir, current.binding.head, false, registration.git_dir);
+      await reserveOrdinaryUse(current.dataRoot, registration);
+      await assertLease();
+      await prepare();
+    });
+  } else {
+    await prepare();
+  }
   return { schema_version: 1, command: "prepare-output", worktree_path: current.binding.topLevel,
     build_output_path: path.resolve(current.binding.topLevel, relative), ...(detachedHead ? { detached_head: current.binding.head } : {}) };
 }
@@ -157,6 +184,56 @@ async function assertIntegrated(cwd: string, sourceHead: string, targetHead: str
 async function reserveOrdinaryUse(dataRoot: string, registration: WorktreeRegistration) {
   const pending = await optionalCompletion(dataRoot, registration);
   await markOrdinaryActive(dataRoot, registration, pending?.activity_generation);
+  await setOrdinaryStoragePaused(dataRoot, registration, false);
+}
+
+async function assessOrdinaryStorage(dataRoot: string, registration: WorktreeRegistration) {
+  const id = storageRegistrationId(registration.common_git_dir, registration.worktree_path);
+  let slot: { schema_version: number; worktree_path: string; roots: { build: unknown[] }; detached?: boolean };
+  try { slot = await readAuthorizedReadOnly(dataRoot, "ordinary-output-slots", id); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  if (slot?.schema_version !== 1 || typeof slot.worktree_path !== "string" || !samePath(slot.worktree_path, registration.worktree_path) ||
+      slot.detached !== undefined || !Array.isArray(slot.roots?.build) || slot.roots.build.length !== 1) {
+    throw new Error("Ordinary retained storage requires the exact signed attached output slot.");
+  }
+  // The slot defines what can be counted. Only a trusted producer can establish reclaimability.
+  const { budgetBytes: _budgetBytes, overBudgetBytes: _overBudgetBytes, ...inventory } = await new WorktreeCompaction(dataRoot).inventory({
+    registration, ownerId: registration.intent_id, policy: { commands: {} }, inventoryRoots: [outputRoot(slot.roots.build[0])],
+  }, { budgetBytes: Number.MAX_SAFE_INTEGER });
+  return { ...inventory, recoveredBytes: 0, blocker: "The ordinary output slot has no signed per-generation producer proof." };
+}
+
+async function inspectOrdinaryCompaction(current: Awaited<ReturnType<typeof context>>) {
+  const { dataRoot, binding: { commonGitDir } } = current;
+  const pending = await new WorktreeCompaction(dataRoot).pendingOperations(commonGitDir);
+  const reports = [];
+  const evaluated = new Set<string>();
+  for (const { id, ownerId, worktreePath } of pending) {
+    if (evaluated.has(worktreePath)) continue;
+    evaluated.add(worktreePath);
+    const scope = { id, owner_id: ownerId, worktree_path: worktreePath };
+    try {
+      const registration = await readWorktreeRegistration(dataRoot, commonGitDir, worktreePath);
+      if (!registration || registration.intent_id !== ownerId) throw new Error("Compaction has no matching ordinary task registration.");
+      const config = await loadOrdinaryCompactionPolicy(registration);
+      if (!config) throw new Error("Ordinary compaction recovery requires committed producer policy.");
+      const report = await compactOrdinaryStorage(dataRoot, registration, config, "startup");
+      for (const operation of report.operations) {
+        reports.push({ ...scope, ...operation, ...(operation.state === "blocked" ? {
+          next_action: "Resolve the recorded blocker and retry from the exact retained worktree.",
+        } : {}) });
+      }
+    } catch (error) {
+      for (const operation of pending.filter(item => item.worktreePath === worktreePath)) {
+        reports.push({ ...scope, id: operation.id, state: "blocked", reason: (error as Error).message,
+          next_action: "Preserve the checkout and pending custody and resolve the exact storage blocker." });
+      }
+    }
+  }
+  return reports;
 }
 
 async function ordinaryTopicBlocker(cwd: string, dataRoot: string, ref: string, registration: WorktreeRegistration) {
@@ -292,7 +369,11 @@ async function resumeOrdinaryRetirements(current: Awaited<ReturnType<typeof cont
         if (await git(["ls-tree", source.head, "--", ".captain-sdlc/codex-policy.json"], source.topLevel)) {
           throw new Error("The retirement source now uses enrolled Captain ownership.");
         }
-        await finishExactOrdinaryActivity(current.dataRoot, registration, record.activity_generation);
+        await withOrdinaryStorageMutation(current.dataRoot, registration, "lifecycle", async assertLease => {
+          await assertWorktreeBinding(source.topLevel, registration.branch, registration.common_git_dir, record.head, false, registration.git_dir);
+          await assertLease();
+          await finishExactOrdinaryActivity(current.dataRoot, registration, record.activity_generation!);
+        });
       }
       const cleanup = await cleanupRegisteredWorktrees(current.dataRoot, target.topLevel,
         [{ registration, head: record.head, evidencePaths: record.evidence_paths }],
@@ -322,23 +403,51 @@ export async function runStorageCommand(argv: string[]): Promise<Record<string, 
   if (args.command === "create") {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(values.task)) throw new Error("Task id must contain 1-100 letters, digits, underscores or hyphens");
     const current = await context(values.project), identity = await repositoryIdentity(current.binding.topLevel);
+    const compaction_recovery = await inspectOrdinaryCompaction(current).catch(error => [{ state: "blocked", reason: (error as Error).message }]);
     const retirement_recovery = await resumeOrdinaryRetirements(current, values.task)
       .catch(error => [{ reason: (error as Error).message }]);
     await ignored(current.primary, `.captain-sdlc/worktrees/${values.task}/`);
     const base = values.base ? await git(["rev-parse", "--verify", "--end-of-options", `${values.base}^{commit}`], current.binding.topLevel) : identity.baseHead;
-    const created = await ensureWorktree(current.binding.topLevel, base, values.task, undefined, current.binding.commonGitDir, current.dataRoot, current.binding.topLevel);
-    const registration = await readWorktreeRegistration(current.dataRoot, created.commonGitDir, created.worktreePath);
-    if (!registration) throw new Error("Existing worktree has no forward storage registration; resume it through its original workflow");
-    await reserveOrdinaryUse(current.dataRoot, registration);
+    const allocate = async () => {
+      const created = await ensureWorktree(current.binding.topLevel, base, values.task, undefined, current.binding.commonGitDir, current.dataRoot, current.binding.topLevel);
+      const registration = await readWorktreeRegistration(current.dataRoot, created.commonGitDir, created.worktreePath);
+      if (!registration) throw new Error("Existing worktree has no forward storage registration; resume it through its original workflow");
+      await withOrdinaryStorageMutation(current.dataRoot, registration, "lifecycle", async () => reserveOrdinaryUse(current.dataRoot, registration));
+      return created;
+    };
+    const parent = await readWorktreeRegistration(current.dataRoot, current.binding.commonGitDir, current.binding.topLevel);
+    const created = parent && parent.intent_id !== values.task
+      ? await withOrdinaryStorageMutation(current.dataRoot, parent, "lifecycle", async assertLease => {
+        await assertWorktreeBinding(parent.worktree_path, parent.branch, parent.common_git_dir, current.binding.head, false, parent.git_dir);
+        await assertLease();
+        return allocate();
+      })
+      : await allocate();
     return { schema_version: 1, command: "create", project_root: current.primary, worktree_path: created.worktreePath, branch: created.branch, base_head: created.baseHead, storage_authority: current.dataRoot,
+      ...(compaction_recovery.length ? { compaction_recovery } : {}),
       ...(retirement_recovery.length ? { retirement_recovery } : {}) };
   }
-  if (args.command === "resume") {
+  if (args.command === "resume" || args.command === "checkpoint" || args.command === "pause") {
     const current = await context(values.worktree), registration = await readWorktreeRegistration(current.dataRoot, current.binding.commonGitDir, current.binding.topLevel);
     if (!registration) throw new Error("Resume requires a new-worktree storage registration; legacy checkouts retain their original workflow");
-    await assertWorktreeBinding(current.binding.topLevel, registration.branch, registration.common_git_dir, undefined, false, registration.git_dir);
-    await reserveOrdinaryUse(current.dataRoot, registration);
-    return { schema_version: 1, command: "resume", worktree_path: current.binding.topLevel, activity: "active" };
+    const config = await loadOrdinaryCompactionPolicy(registration);
+    if (args.produce && !config) throw new Error("The ordinary producer requires a committed storage policy at its registered base.");
+    await withOrdinaryStorageMutation(current.dataRoot, registration, args.produce ? "producer" : "lifecycle",
+      async (assertLease, revision) => {
+        await assertWorktreeBinding(current.binding.topLevel, registration.branch, registration.common_git_dir, current.binding.head, false, registration.git_dir);
+        await assertLease();
+        await reserveOrdinaryUse(current.dataRoot, registration);
+        if (args.command === "pause") await setOrdinaryStoragePaused(current.dataRoot, registration, true);
+        if (args.produce && config) await ordinaryStorageProducer(current.dataRoot, registration, config, assertLease, revision);
+      });
+    const assessment = config ? compactOrdinaryStorage(current.dataRoot, registration, config) :
+      assessOrdinaryStorage(current.dataRoot, registration);
+    const retained_storage = await assessment.catch(error => ({
+      complete: false, recoveredBytes: 0, blocker: (error as Error).message,
+    }));
+    return { schema_version: 1, command: args.command, worktree_path: current.binding.topLevel,
+      activity: args.command === "pause" ? "paused" : "active",
+      ...(retained_storage ? { retained_storage } : {}) };
   }
   if (args.command === "prepare-output") {
     const detachedHead = values["detached-head"], relative = values.root ?? "artifacts/active";
@@ -389,6 +498,10 @@ export async function runStorageCommand(argv: string[]): Promise<Record<string, 
   if (cleanupRecovery && (!previous || previous.head !== head || JSON.stringify(previous.evidence_paths) !== JSON.stringify(evidencePaths))) {
     throw new Error("A pending cleanup must retain its exact approved evidence selection.");
   }
+  const config = sourcePresent ? await loadOrdinaryCompactionPolicy(registration) : undefined;
+  const retained_storage = config ? await compactOrdinaryStorage(target.dataRoot, registration, config,
+    cleanupRecovery ? "terminal-retry" : "lifecycle", evidencePaths)
+    .catch(error => ({ complete: false, recoveredBytes: 0, blocker: (error as Error).message })) : undefined;
   const activity_generation = activity === "active" ? await captureOrdinaryActivity(target.dataRoot, registration) : undefined;
   const reusedApproval = previous?.head === head && (!activity_generation ||
     JSON.stringify(activity_generation) === JSON.stringify(previous.activity_generation));
@@ -399,8 +512,16 @@ export async function runStorageCommand(argv: string[]): Promise<Record<string, 
     branch: registration.branch, git_dir: registration.git_dir, head, evidence_paths: evidencePaths,
     retirement_target: target.binding, ...(activity_generation ? { activity_generation } : {}),
     ...(args.pruneLocalTopic || keepApproval ? { prune_local_topic: true as const } : {}) };
-  await writeAuthorized(target.dataRoot, "ordinary-worktree-completions", completion.registration_id, completion);
-  if (activity_generation) await finishExactOrdinaryActivity(target.dataRoot, registration, activity_generation);
+  if (!cleanupRecovery || activity_generation) {
+    await withOrdinaryStorageMutation(target.dataRoot, registration, "lifecycle", async assertLease => {
+      await assertWorktreeBinding(source, registration.branch, registration.common_git_dir, head, false, registration.git_dir);
+      const live = await captureOrdinaryActivity(target.dataRoot, registration);
+      if (JSON.stringify(live) !== JSON.stringify(activity_generation)) throw new Error("Ordinary task activity changed before terminal cleanup.");
+      await assertLease();
+      await writeAuthorized(target.dataRoot, "ordinary-worktree-completions", completion.registration_id, completion);
+      if (activity_generation) await finishExactOrdinaryActivity(target.dataRoot, registration, activity_generation);
+    });
+  }
   const candidates = [{ registration, head, evidencePaths }], retainedParents: Array<{ worktree: string; reason: string }> = [], seen = new Set([completion.registration_id]);
   let parent = registration.parent_worktree;
   while (parent) {
@@ -426,5 +547,6 @@ export async function runStorageCommand(argv: string[]): Promise<Record<string, 
   const ref_retirement = completion.prune_local_topic && cleaned.removed_worktrees.some(root => samePath(root, source))
     ? await pruneOrdinaryTopic(target.dataRoot, registration, completion) : undefined;
   return { schema_version: 1, command: "cleanup", ...cleaned, retained_worktrees: [...cleaned.retained_worktrees, ...retainedParents],
+    ...(retained_storage ? { retained_storage } : {}),
     ...(ref_retirement ? { ref_retirement } : {}) };
 }

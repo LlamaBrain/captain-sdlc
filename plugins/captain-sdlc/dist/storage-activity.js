@@ -16,6 +16,72 @@ function owns(payload, registration) {
 function exactGeneration(id, revision, payload) {
     return { revision, generation: createHash("sha256").update(JSON.stringify({ leaseId: id, revision, state: "held", payload })).digest("hex") };
 }
+export function ordinaryStorageMutationId(registration) {
+    const identity = storageRegistrationId(registration.common_git_dir, registration.worktree_path);
+    return createHash("sha256").update(`ordinary-storage-mutation\0${identity}`).digest("hex");
+}
+/** The short fence serializes filesystem changes while the task retains its branch reservation. */
+export async function withOrdinaryStorageMutation(dataRoot, registration, kind, run) {
+    const id = ordinaryStorageMutationId(registration);
+    const registrationId = storageRegistrationId(registration.common_git_dir, registration.worktree_path);
+    const owner = reservationId(registration);
+    const prior = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, id);
+    let stoppedCompaction = false;
+    if (prior) {
+        const old = prior.payload;
+        const matches = !prior.legacy && prior.revision !== null && old.intentId === owner && old.registration_id === registrationId &&
+            typeof old.worktree_path === "string" && samePath(old.worktree_path, registration.worktree_path) &&
+            typeof old.git_dir === "string" && samePath(old.git_dir, registration.git_dir) &&
+            old.ownerHost === os.hostname() && Number.isSafeInteger(old.ownerPid) && old.ownerPid > 0;
+        const replayable = matches && (old.operation === "ordinary-storage-compaction" || old.operation === "ordinary-storage-lifecycle");
+        let stopped = false;
+        if (replayable) {
+            try {
+                process.kill(old.ownerPid, 0);
+            }
+            catch (error) {
+                stopped = error.code === "ESRCH";
+            }
+        }
+        if (prior.state === "held") {
+            if (!replayable || prior.revision === null)
+                throw new Error("Ordinary worktree has an active or unverified storage mutation or producer.");
+            if (!stopped)
+                throw new Error("Ordinary worktree storage mutation owner is active or cannot be verified stopped.");
+            await releaseAuthorizedLeaseAtGeneration(dataRoot, id, owner, old.leaseToken, prior.revision, exactGeneration(id, prior.revision, old).generation);
+        }
+        // The prior release can itself have been interrupted before the recovery claim.
+        stoppedCompaction = stopped && old.operation === "ordinary-storage-compaction";
+    }
+    const payload = { intentId: owner, leaseToken: randomUUID(), operation: `ordinary-storage-${kind}`,
+        registration_id: registrationId, worktree_path: registration.worktree_path, git_dir: registration.git_dir,
+        ownerHost: os.hostname(), ownerPid: process.pid };
+    await acquireAuthorizedLease(dataRoot, id, payload);
+    let acquired;
+    try {
+        const snapshot = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, id);
+        if (!snapshot || snapshot.state !== "held" || snapshot.revision === null ||
+            JSON.stringify(snapshot.payload) !== JSON.stringify(payload))
+            throw new Error("Ordinary storage mutation lease changed.");
+        const generation = exactGeneration(id, snapshot.revision, payload);
+        acquired = generation;
+        return await run(async () => {
+            const current = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, id);
+            if (!current || current.state !== "held" || current.revision !== generation.revision ||
+                exactGeneration(id, generation.revision, current.payload).generation !== generation.generation) {
+                throw new Error("Ordinary storage mutation lease changed.");
+            }
+        }, generation.revision, stoppedCompaction);
+    }
+    finally {
+        if (acquired) {
+            await releaseAuthorizedLeaseAtGeneration(dataRoot, id, owner, payload.leaseToken, acquired.revision, acquired.generation);
+        }
+        else {
+            await releaseAuthorizedLease(dataRoot, id, owner, payload.leaseToken);
+        }
+    }
+}
 export async function captureOrdinaryActivity(dataRoot, registration) {
     const id = leaseId(registration), current = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, id);
     if (!current || current.state === "released")

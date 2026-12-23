@@ -4,9 +4,11 @@ import path from "node:path";
 import os from "node:os";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { LifecycleStore, type Run } from "./lifecycle.js";
-import { assertWorktreeBinding, gateRunner, git, gitRaw, primaryRepositoryRoot } from "./workspace.js";
+import { assertWorktreeBinding, gateRunner, git, gitRaw, primaryRepositoryRoot, removeVerifiedWorktree } from "./workspace.js";
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { outputRoot } from "./output-retention.js";
+import { WorktreeCompaction } from "./worktree-compaction.js";
+import { ordinaryStorageMutationId } from "./storage-activity.js";
 
 export type CleanupCandidate = { registration: WorktreeRegistration; head: string; evidencePaths?: string[]; outputRoots?: string[]; retentionReason?: string };
 export type WorktreeCleanupResult = { removed_worktrees: string[]; retained_worktrees: Array<{ worktree: string; reason: string }>; evidence_root?: string; removed_heads?: Record<string, string> };
@@ -231,6 +233,7 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
   }): Promise<WorktreeCleanupResult> {
   const result: WorktreeCleanupResult = { removed_worktrees: [], retained_worktrees: [] };
   const target = await assertWorktreeBinding(targetWorktree);
+  const compaction = new WorktreeCompaction(dataRoot);
   for (const candidate of candidates) {
     const registration = candidate.registration, root = registration.worktree_path, head = candidate.head, id = cleanupId(registration, head);
     const held: Array<{ id: string; token: string }> = [];
@@ -247,7 +250,8 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
       const owners = await completedOwners(dataRoot, root, registration.intent_id, registration.common_git_dir);
       const originalAttempt = await readOptional<CleanupAttempt>(dataRoot, "worktree-cleanup-attempts", id);
       const attempt = { schema_version: 1, cleanup_id: id, registration, head };
-      const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...owners.map(owner => digest(`worktree-mutation\0${owner.runId}`))].sort();
+      const mutationIds = owners.length ? owners.map(owner => digest(`worktree-mutation\0${owner.runId}`)) : [ordinaryStorageMutationId(registration)];
+      const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...mutationIds].sort();
       // A rejected recovery must never manufacture the historical journal it lacked.
       for (const leaseId of leaseIds) {
         const existing = await readAuthorizedLeaseSnapshotReadOnly<any>(dataRoot, leaseId);
@@ -273,6 +277,10 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
         for (const lease of held) { const actual = await readAuthorizedLease<any>(dataRoot, lease.id); if (actual.intentId !== id || actual.leaseToken !== lease.token) throw new Error("cleanup authority changed"); }
         await assertAuthority();
       };
+      // Git removes the linked administration directory, including any compaction custody it still holds.
+      if ((await compaction.pendingOwners(registration.common_git_dir)).some(owner => same(owner.worktreePath, root))) {
+        throw new Error("Pending retained-storage compaction must be resolved before retiring this worktree. Retry its lifecycle recovery.");
+      }
       const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head);
       if (prior) {
         if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root))) throw new Error("a checkout reappeared after cleanup; preserve its replacement identity");
@@ -317,15 +325,17 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
         removal = await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-plans", id, { schema_version: 1, cleanup_id: id, registration, head,
           target_worktree: path.resolve(targetWorktree), target_branch: target.branch, target_common_git_dir: target.commonGitDir, target_head: target.head, evidence });
       }
-      await validate(); await walkSafety(root);
-      await assertIgnoredDataSafe(registration, evidencePaths, outputRoots);
-      if (digest(evidenceManifest(await collectEvidence(root, evidencePaths))) !== digest(removal.evidence)) {
-        throw new Error("Source proof scope or contents changed after the cleanup journal.");
-      }
-      await safeAncestors(root);
       // Normal Git removal protects tracked/untracked dirt and registered locks. Never force deletion.
-      await assertFences();
-      await git(["worktree", "remove", root], registration.project_root);
+      const pinnedRemoval = removal;
+      await removeVerifiedWorktree(registration, head, async () => {
+        await validate(); await walkSafety(root);
+        await assertIgnoredDataSafe(registration, evidencePaths, outputRoots);
+        if (digest(evidenceManifest(await collectEvidence(root, evidencePaths))) !== digest(pinnedRemoval.evidence)) {
+          throw new Error("Source proof scope or contents changed after the cleanup journal.");
+        }
+        await safeAncestors(root);
+        await assertFences();
+      });
       if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root))) throw new Error("Git did not complete the exact worktree removal");
       await assertFences();
       await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id, { schema_version: 1, cleanup_id: id, plan_sha256: digest(removal), worktree: root, head });

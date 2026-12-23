@@ -1,4 +1,5 @@
 import type { CommitPolicy, GateRunner, ProjectPolicy, HitlCheck } from "./lifecycle.js";
+import { type WorktreeRegistration } from "./worktree-storage.js";
 export type PreparedMerge = {
     preMergeHead: string;
     targetOid: string;
@@ -15,6 +16,9 @@ export type PreparedCommitCore = {
 /** Keep nested Git readers offline and avoid optional index refreshes. */
 export declare function withReadOnlyGit<T>(read: () => Promise<T>): Promise<T>;
 export declare function gitForGitHub(args: ["fetch" | "push", ...string[]], cwd: string): Promise<void>;
+export declare function retirementLfsFilterCommand(executable: string, script: string): string;
+/** Retire through Git's native cleanliness, lock and worktree checks. */
+export declare function removeVerifiedWorktree(registration: WorktreeRegistration, head: string, validate: () => Promise<void>): Promise<void>;
 export declare function prepareGitTransaction(cwd: string): Promise<{
     run: (args: string[]) => Promise<string>;
     start: (args: string[]) => import("child_process").ChildProcessWithoutNullStreams;
@@ -23,8 +27,8 @@ export declare const gateRunner: GateRunner;
 export declare function git(args: string[], cwd: string): Promise<string>;
 /** Preserve exact path bytes for NUL-delimited Git output. */
 export declare function gitRaw(args: string[], cwd: string): Promise<string>;
-/** Inspect files without executing repository-local clean filters or reading into submodules. */
-export declare function readOnlyWorktreeStatus(worktree: string, includeIgnored?: boolean): Promise<{
+/** Inspect files without executing repository-local clean filters. */
+export declare function readOnlyWorktreeStatus(worktree: string, includeIgnored?: boolean, ignoreSubmodules?: "dirty" | "none"): Promise<{
     status: string;
     uninspected: string[];
 }>;
@@ -121,6 +125,7 @@ export declare function sourceState(worktree: string, policy?: ProjectPolicy): P
     gitDir: string;
     manifest: string;
     productManifest?: string;
+    revalidate?: () => Promise<void>;
     head: string;
     tree: string;
     status: string;
@@ -132,6 +137,7 @@ export declare function assertWorktreeBinding(worktree: string, expectedBranch?:
     topLevel: string;
     head: string;
 }>;
+export declare function assertSafeGitAttributesAtCommit(cwd: string, commit: string): Promise<boolean>;
 export declare function assertSafeGitAttributesInWorktree(cwd: string, selectedPaths: string[]): Promise<void>;
 export declare function bookkeepingPathAllowed(relative: string, policy: CommitPolicy): Promise<boolean>;
 /** Blob validation preserves raw bytes at whitespace/control boundaries. */
@@ -140,3 +146,10 @@ export declare function bookkeepingBlobAllowed(worktree: string, oid: string): P
 export declare function bookkeepingCommitValid(worktree: string, parent: string, hash: string, subject: string, policy: CommitPolicy): Promise<boolean>;
 /** Proof extension admits only descendant record commits; old proof stays at base. */
 export declare function bookkeepingHistoryValid(worktree: string, base: string, head: string, policy: CommitPolicy): Promise<boolean>;
+/** Bind normal inputs, then permit a final recheck after another worktree is scanned. */
+export declare function captureJournalInputManifest(root: string, policy: ProjectPolicy, exactJournalPaths: string[]): Promise<{
+    manifest: string;
+    revalidate: () => Promise<void>;
+}>;
+/** Bind every normal source input except the exact regular files owned by a signed transaction. */
+export declare function sourceManifestExcludingJournal(root: string, policy: ProjectPolicy, exactJournalPaths: string[]): Promise<string>;

@@ -4,9 +4,20 @@
 
 ### Changed
 
+- Use full local Windows qualification, focused hosted Windows checks during development, and both full hosted Windows shards for main promotion (v0.17.3).
+
 - Retain the signed merge changelog for temporary stray-file preservation (v0.12.1).
 
 ### Fixed
+
+- Verify native relative symlink targets independently of the exact staged Git link (v0.17.2).
+- Retire verified hydrated Git LFS checkouts through native Git with a bundled clean-only pointer formatter and repository filter commands disabled (v0.15.5).
+- Exercise native Windows Git LFS ACL inheritance without PowerShell module autoloading and split the Windows CI test files across two runners (v0.15.5).
+- Identify a divergent destination HEAD in the Git LFS recovery refusal while preserving its current commit (v0.15.4).
+- Recover a journaled Git LFS fast-forward after an unrelated Begin and preserve unowned index locks and changed inputs (v0.15.3).
+- Preserve scoped prepared-commit recovery alongside isolated LFS status and capture the fixture's index without refreshing it (v0.15.2).
+
+- Use verified LFS contents when checking read-only worktree status so timestamp-only changes leave valid hydrated assets clean and real byte edits still block Merge Prep (v0.15.1).
 
 - Enforce the pinned destination retirement policy and retain precise hosted verification blockers (v0.15.1).
 
@@ -27,6 +38,12 @@
 - Normalize migration sources and patch context formatting so hardened Git merge verification passes consistently across platforms (v0.11.1).
 
 ### Added
+
+- Coordinate native Git LFS worktree retirement with retained-storage compaction custody (v0.17.1).
+- Compact verified ordinary Git producer outputs in retained worktrees and recover interrupted ordinary storage checkpoints (v0.17.0).
+- Compact verified superseded generated output in retained worktrees and recover interrupted compaction during normal lifecycle operations (v0.16.0).
+- CAP-001 G05 adds signed Git LFS worktree checkout, staging, merge planning, and fast-forward recovery for canonical local LFS object storage. Captain validates LFS pointers and object contents while keeping repository-configured filters out of guarded operations (v0.15.0).
+- Run `npm run smoke:lfs` with Git LFS installed to verify the packaged MCP flow through readiness invalidation, recovery, and hydrated integration.
 
 - Prepare an authorized shared GitHub squash before the protected review workflow and resume signed retirement after verified integration (v0.15.2).
 - Persist approved source retirement before integration and resume verified cleanup during an unrelated Begin in the same repository (v0.15.0).

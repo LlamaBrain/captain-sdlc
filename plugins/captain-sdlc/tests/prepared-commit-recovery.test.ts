@@ -66,7 +66,8 @@ function interruptAfterRef(action: () => Promise<void>) {
 }
 
 async function snapshot(worktree: string) {
-  const current = (...args: string[]) => gitRaw(["--no-optional-locks", ...args], worktree);
+  // Binary diff can refresh stat data even when optional locks are disabled.
+  const current = (...args: string[]) => gitRaw(["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", ...args], worktree);
   const index = await git(["rev-parse", "--path-format=absolute", "--git-path", "index"], worktree);
   return Promise.all([
     current("rev-parse", "HEAD"),
@@ -298,9 +299,6 @@ test("a signed intermediate commit interrupted at the ref move settles when sele
   await assert.rejects(() => captainCommit(f.store, checkpoint), /hidden or unresolved selected index entries/);
   await git(["update-index", "--no-assume-unchanged", "product.txt"], f.worktree);
   await writeFile(selected, "product phase 1.0.1\n");
-  // Refresh the fixture-owned index after rewriting the restored file so
-  // the snapshot measures recovery, including raw index bytes.
-  await git(["status", "--porcelain"], f.worktree);
   const before = await snapshot(f.worktree);
   const result = await captainCommit(new LifecycleStore(f.data, runner, sourceState), checkpoint);
   assert.equal(result.phase, "implement");
