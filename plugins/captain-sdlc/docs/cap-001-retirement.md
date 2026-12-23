@@ -103,6 +103,8 @@ If the runtime cannot authorize worktree removal, the operator can authorize saf
 
 Startup recovery follows signed retirement obligations bound to their merge or ordinary completion. A historical approval carries its operator disposition. Missing signed creation or cleanup records require the exact next action recorded in the reconciliation index.
 
+An enrolled direct Git LFS fast-forward can publish verified files and an index lock before moving its target ref. Until the ref lands, an unrelated Begin reports the original integration as pending and preserves its stopped reservation. Explicit Merge Back recovery verifies journaled changes, exact index ownership and current inputs. After verified landing, unrelated startup can continue the original retirement.
+
 ## Qualification
 
 Run the plugin checks from the checked-in implementation before publishing. Use the repository's supported candidate and installed qualification workflow after the existing approvals and checks are satisfied.
