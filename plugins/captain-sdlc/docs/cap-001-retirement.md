@@ -47,6 +47,33 @@ The existing compact signed operational proof remains available in the Captain a
 
 In the same destination merge policy, a selection such as `"retirement_reference": { "files": [".captain-proof/summary.json"], "required": true }` binds the archive obligation to that approved integration. The machine environment selects the external archive root. The source repository records lasting development decisions and acceptance evidence in Git.
 
+## Storage in retained worktrees
+
+An enrolled repository can add an optional `retainedStorage` section to its committed `.captain-sdlc/codex-policy.json`. Capture it when starting a run with an exact Captain worktree registration. The producing command writes its output inside the declared slot.
+
+```json
+{
+  "outputRetention": { "schema_version": 1, "roots": { "build": ["build/active"] } },
+  "retainedStorage": {
+    "schema_version": 1,
+    "budgetBytes": 2147483648,
+    "inventoryRoots": ["Temp", "Diagnostics", "TestResults"],
+    "producerManifests": { "build": "build/active/manifest.json" },
+    "protectedPaths": ["build/active/required-fixture.json"]
+  }
+}
+```
+
+The successful producer writes a version-1 manifest such as `{"schema_version":1,"files":["build/active/job-42/payload.zip"]}`. Captain signs exact bytes of fresh files in that scope. Inventory roots, existing untracked files and nested repositories stay outside automatic deletion authority. Captain can count a managed temporary clone as retained when its signed registration and physical identity match. Unknown or unsafe clones remain unmeasured and retained. Captain protects active dependencies, approved plans and current proof. A retained checkout keeps its Git and task identity, including authored staged, unstaged and untracked changes.
+
+For clone inventory, the same manifest can include `clones`, an array of up to four `{ "path": "build/active/<32-lowercase-hex-directory>", "head": "<exact-local-commit-oid>" }` entries. Use a fresh direct child of the declared output slot with its own Git directory and independently owned files, for example a local `git clone --no-local`. Captain checks pre-command absence, local HEAD, Git binding and filesystem identity under the producer’s existing fence. Enrollment supplies retained inventory authority only. Existing, tracked, linked or unverifiable clones remain available for inspection.
+
+Iteration, Pause, Resume and terminal proof report retained and reclaimable logical bytes, recovered logical bytes, and budget pressure separately. Physical allocation can remain unknown. An omitted budget enables inventory and pending cleanup recovery. The next unrelated Begin recovers existing signed plans for the same repository. The existing `retirement_reference` file selection and `CAPTAIN_REFERENCE_ARCHIVE_ROOT` apply to matching historical generated files selected for archival.
+
+For a registered ordinary worktree, `worktree-storage resume` reports `retained_storage` when a signed output slot exists. It counts logical bytes in that slot, marks unknown nested repositories as unmeasured, and reports zero reclaimable and recovered bytes. The slot carries no per-generation producer proof.
+
+Ordinary `create` reports any signed pending compaction plan under `compaction_recovery` and continues an unrelated task. Replaying a blocked ordinary plan requires signed producer policy and an exclusive mutation fence shared by ordinary lifecycle commands. Shared retirement protects the pending plan's custody.
+
 ## Legacy worktrees
 
 Run the operator audit from the retained checkout with the full destination ref. Verify the live registration, Git directory, branch tip, and original ownership for each proposed disposition.

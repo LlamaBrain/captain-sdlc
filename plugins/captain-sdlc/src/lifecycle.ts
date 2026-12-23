@@ -1,6 +1,7 @@
 import { runReleaseIntentChecker, type ReleaseIntentChecker, type NativeCompatibilityDecision } from "./release-intent.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import path from "node:path";
 import { runAuthorizedNativeReleaseIntentChecker, acquireAuthorizedLease, assertIntentNotRepossessed, ensureAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration, writeAuthorized } from "./authority.js";
 import { createBeginDiagnosticAdapter } from "./begin-diagnostic-adapter.js";
@@ -14,11 +15,14 @@ import { recordUserAuthorizations, userAuthorizationStatus, type AuthorizationQu
 import { recordUserRequest, userRequestStatus, type UserRequestInput, type UserRequestQuery, type UserRequestStatus } from "./user-request.js";
 import { readUserRequestSource, type UserRequestSourceQuery } from "./user-request-source.js";
 import { prepareScopeOutputs, type OutputRetention } from "./output-retention.js";
+import { captureProducerOutputs, retainedStorageOptions, type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport, type StorageCheckpoint } from "./lifecycle-storage.js";
+import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { assertDocumentationScope, captureDocumentationScope, type DocumentationScope } from "./documentation-scope.js";
 import { assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
 export type Profile = "low" | "feature" | "pre-release";
 export type GateResult = { exitCode: number; stdout: string; stderr: string };
 export type GateRunner = (command: string, cwd: string) => Promise<GateResult>;
+type StorageProducerAuthority = { registration: WorktreeRegistration; assertOwner: () => Promise<void> };
 export type SourceState = { head: string; tree: string; status: string; manifest?: string; productManifest?: string; branch?: string; branchHead?: string; commonGitDir?: string; topLevel?: string; gitDir?: string };
 export type StateProbe = (cwd: string, policy?: ProjectPolicy) => Promise<SourceState>;
 type ProofSourceRepairFence = { runId: string; runRevision: number; committedStateSha256: string; activationToken: string; sessionLeaseRevision: number; sessionLeaseSha256: string };
@@ -32,7 +36,7 @@ export type CompatibilityFeedbackInput = { choice: "confirm-major" | "reject-maj
 export type HitlCheck = { id: string; criterionId: string; setup: string; action: string; expected: string; evidence: string };
 export type HitlFeedbackInput = { decision: "accept" | "needs_changes"; humanFeedback: string; checkIds: string[]; evidenceReferences: string[]; reviewedRevision?: string };
 export type HitlFeedback = HitlFeedbackInput & { kind: "hitl_feedback"; recordedAt: string; recordedSource: SourceState };
-export type ProjectPolicy = { releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; redGate?: { expectedExitCodes: number[]; outputPattern: string }; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[] };
+export type ProjectPolicy = { releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; retainedStorage?: RetainedStoragePolicy; redGate?: { expectedExitCodes: number[]; outputPattern: string }; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[] };
 export type Intent = { issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; generatedBranch?: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string };
 export type BeginOperation = { schemaVersion: 1; intentId: string; operationToken: string; leaseToken: string; runId: string; startedAt: string; sessionId: string; turnId: string; projectRoot: string; objective: string; taskId?: string; generatedBranch?: string; targetBranch?: string; targetOid?: string };
 export type BeginRepository = { schemaVersion: 1; operationToken: string; projectRoot: string; baseHead: string; commonGitDir: string; policySha256: string };
@@ -40,7 +44,7 @@ export type BeginLease = { schemaVersion: 1; operationToken: string; leaseId?: s
 export type BeginCancellationMarker = { schemaVersion: 1; kind: "failed_begin_cancelled"; intentId: string; sessionId: string; turnId: string; operationToken: string; projectRoot: string; targetWorktree: string; targetBranch: string; leaseId: string; leaseToken: string; expectedLeaseRevision: number; resourceGeneration: string };
 export type BeginWorkspace = { schemaVersion: 1; operationToken: string; projectRoot: string; worktreePath: string; baseHead: string; branch: string; commonGitDir: string; gitDir: string; targetBranch?: string };
 export type ResumeOperation = { schemaVersion: 1; resumeIntentId: string; operationToken: string; intentId: string; runId: string; sessionId: string; turnId: string };
-export type PauseHandoff = { user_request?: UserRequestStatus; schemaVersion: 1; intentId: string; runId: string; revision: number; sessionId: string; turnId: string; projectRoot: string; worktreePath: string; branch: string; taskId?: string; objective: string; phase: Run["phase"]; status: Run["status"]; planPath?: string; phaseLabel?: string; completedSteps: string[]; summary: string; nextSteps: string[]; blockers: string[]; context?: string; worktreeState?: SourceState; evidence: Array<Record<string, unknown>>; resumeDirective: string; redirectPrompt?: string };
+export type PauseHandoff = { storage_compaction?: RetainedStorageReport; user_request?: UserRequestStatus; schemaVersion: 1; intentId: string; runId: string; revision: number; sessionId: string; turnId: string; projectRoot: string; worktreePath: string; branch: string; taskId?: string; objective: string; phase: Run["phase"]; status: Run["status"]; planPath?: string; phaseLabel?: string; completedSteps: string[]; summary: string; nextSteps: string[]; blockers: string[]; context?: string; worktreeState?: SourceState; evidence: Array<Record<string, unknown>>; resumeDirective: string; redirectPrompt?: string };
 export type BlockerLink = { schemaVersion: 1; blockedIntentId: string; blockerIntentId: string; blockedRunId: string; blockerRunId: string; projectRoot: string; createdAt: string };
 export type CommitOperationRequest = { paths: string[]; subject: string; taskOutcome?: "Implements" | "Completes" | "Needs-QA"; final: boolean; breakingDescription?: string };
 export type CommitOperation = { leaseId: string; leaseToken: string; requestSha256: string; request?: CommitOperationRequest; stage: "reserved" | "authorized" | "prepared" };
@@ -50,13 +54,13 @@ export type TerminalCommit = { requestSha256: string; commitLeaseId: string; com
 type DirtyCommitRecovery = { originalCleanCheck: "failed" | "unobserved"; observedAt: string; pending: import("./workspace.js").PendingCommitChanges };
 export type AccountedCommit = { head: string; tree: string; commitCount: number };
 export type TaskTicket = { filter: string; command: string; commandSha256: string; policyCommandSha256: string };
-export type Run = { user_request?: UserRequestStatus; schemaVersion: 1 | 2; revision: number; previousRevisionSha256?: string; runId: string; operationToken: string; intentId: string; sessionId: string; turnId: string; activationToken?: string; taskId?: string; objective: string; projectRoot: string; worktreePath: string; baseHead: string; branch: string; targetBranch?: string; commonGitDir: string; gitDir: string; leaseId?: string; leaseToken?: string; sessionLeaseId?: string; sessionLeaseToken?: string; profile: Profile; visualRequired: boolean; startedAt: string; phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete"; status: "running" | "paused" | "green" | "red"; policy: ProjectPolicy; documentationScope?: DocumentationScope; taskTicket?: TaskTicket; preparedMerges?: PreparedMerge[]; mutationOperation?: WorktreeMutationOperation; commitOperation?: CommitOperation; preparedCommit?: PreparedCommit; terminalCommit?: TerminalCommit; committedState?: SourceState; accountedCommit?: AccountedCommit; continuityState?: SourceState; evidence: Array<Record<string, unknown>> };
-export type BeginInput = Omit<Run, "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
+export type Run = { storage_compaction?: RetainedStorageReport; user_request?: UserRequestStatus; schemaVersion: 1 | 2; revision: number; previousRevisionSha256?: string; runId: string; operationToken: string; intentId: string; sessionId: string; turnId: string; activationToken?: string; taskId?: string; objective: string; projectRoot: string; worktreePath: string; baseHead: string; branch: string; targetBranch?: string; commonGitDir: string; gitDir: string; leaseId?: string; leaseToken?: string; sessionLeaseId?: string; sessionLeaseToken?: string; profile: Profile; visualRequired: boolean; startedAt: string; phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete"; status: "running" | "paused" | "green" | "red"; policy: ProjectPolicy; documentationScope?: DocumentationScope; taskTicket?: TaskTicket; preparedMerges?: PreparedMerge[]; mutationOperation?: WorktreeMutationOperation; commitOperation?: CommitOperation; preparedCommit?: PreparedCommit; terminalCommit?: TerminalCommit; committedState?: SourceState; accountedCommit?: AccountedCommit; continuityState?: SourceState; evidence: Array<Record<string, unknown>> };
+export type BeginInput = Omit<Run, "storage_compaction" | "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
 export type CommitEvidence = { head: string; tree?: string; firstParent?: string; changedPaths?: string[]; commitCount: number; clean: boolean; subject: string; versionChanged: boolean; changelogChanged: boolean; bookkeepingOnly?: boolean; taskTrailerValid?: boolean; taskTrailerPresent?: boolean; versionSurfacesValid?: boolean; preparedMergesValid?: boolean; phaseCommitsValid?: boolean; previousPhaseHead?: string; previousPhaseRetained?: boolean };
 export type SessionInterruptionArgs = { intentId: string; sessionId: string; expectedRunRevision: number; expectedSessionLeaseRevision: number; resourceGeneration: string; summary: string; nextSteps: string[] };
 type SessionInterruptionDraft = { handoff: Omit<PauseHandoff, "evidence">; selectors: Omit<SessionInterruptionArgs, "summary" | "nextSteps"> };
 export type SessionOwnerBinding = { schemaVersion: 1; intentId: string; runId: string; sessionId: string; activationToken: string; sessionLeaseId: string; sessionLeaseToken: string; owner: SessionOwner };
-export type LifecycleHooks = { sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>; probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>; afterTerminalCommit?: (run: Run) => Promise<void>; afterRunCompleted?: (run: Run) => Promise<void>; afterResumeReserved?: (operation: ResumeOperation) => Promise<void>; afterRunRevision?: (run: Run) => Promise<void> };
+export type LifecycleHooks = { retainedStorage?: RetainedLifecycleStorage; sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>; probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>; afterTerminalCommit?: (run: Run) => Promise<void>; afterRunCompleted?: (run: Run) => Promise<void>; afterResumeReserved?: (operation: ResumeOperation) => Promise<void>; afterRunRevision?: (run: Run) => Promise<void> };
 export function approvedPlanDigest(content: string): string { return digest(content.replaceAll("\r\n", "\n")); }
 export function proofScopes(run: Pick<Run, "profile" | "visualRequired"> & { policy?: ProjectPolicy }): string[] { return [...(run.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...(run.profile === "pre-release" ? ["super-smoke"] : [])]), ...(run.visualRequired ? ["visual"] : []), ...(run.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : [])]; }
 export { executionHead } from "./run-validation.js";
@@ -125,6 +129,151 @@ function taskTicketCommand(run: Run, scope: string, requestedFilter?: string): {
 const beginAttemptQueues = new Map<string, Promise<void>>();
 export class LifecycleStore {
   constructor(private readonly dataRoot: string, private readonly runner: GateRunner, private readonly probe?: StateProbe, private readonly hooks?: LifecycleHooks) {}
+
+  async resumeRepositoryCompactions(commonGitDir: string) {
+    const storage = this.hooks?.retainedStorage;
+    if (!storage) return [];
+    const reports: Array<{ intentId: string; report: RetainedStorageReport }> = [];
+    for (const pending of await storage.pendingOwners(commonGitDir)) {
+      try {
+        const run = await this.run(pending.ownerId);
+        if (!samePath(run.commonGitDir, commonGitDir) || !samePath(run.worktreePath, pending.worktreePath) || !run.policy.retainedStorage) {
+          throw new Error("Pending compaction has no exact enrolled owner in this repository.");
+        }
+        const report = await this.compactRetainedStorage(run, "startup");
+        if (report) reports.push({ intentId: run.intentId, report });
+      } catch (error) {
+        reports.push({ intentId: pending.ownerId, report: this.storageBlocker(error) });
+      }
+    }
+    return reports;
+  }
+
+  private storageBlocker(error: unknown): RetainedStorageReport {
+    return { blocker: (error as Error).message,
+      next_action: "Resolve the retained-storage blocker before retrying at a lifecycle checkpoint." };
+  }
+
+  private async compactRetainedStorage(run: Run, checkpoint: StorageCheckpoint): Promise<RetainedStorageReport | undefined> {
+    const storage = this.hooks?.retainedStorage;
+    if (!storage || !run.policy.retainedStorage) return;
+    try {
+      const assertStartupOwnerStopped = async () => {
+        if (checkpoint !== "startup" || run.status === "paused" || run.phase === "complete") return;
+        const ownership = await this.sessionInterruptionStatus(run.intentId, run.sessionId);
+        if (!ownership.canRecover || ownership.selectors?.expectedRunRevision !== run.revision) {
+          throw new Error(`The retained task has an active owner or unverified stopped ownership (${ownership.owner.state}).`);
+        }
+      };
+      await assertStartupOwnerStopped();
+      return await this.withRetainedStorageLease(run, "retained-compaction", async (registration, assertOwner) => {
+        for (const owner of (await this.doctor(run.commonGitDir)).activeRuns) {
+          if (owner.intentId === run.intentId) continue;
+          if (samePath(owner.worktreePath, run.worktreePath)) throw new Error("Another active task owns the retained worktree.");
+          const dependency = await readWorktreeRegistration(this.dataRoot, run.commonGitDir, owner.worktreePath);
+          if (dependency?.parent_worktree?.registration_id === storageRegistrationId(run.commonGitDir, run.worktreePath)) {
+            throw new Error("A retained active task depends on this worktree's enrolled parent.");
+          }
+        }
+        const assertCompactionOwner = async () => { await assertOwner(); await assertStartupOwnerStopped(); };
+        return storage.compact({ run, registration, checkpoint, options: retainedStorageOptions(run), assertOwner: assertCompactionOwner });
+      });
+    } catch (error) { return this.storageBlocker(error); }
+  }
+
+  private async retainedStorageResult<T extends Run | PauseHandoff>(result: T, run: Run, checkpoint: StorageCheckpoint): Promise<T & { storage_compaction?: RetainedStorageReport }> {
+    const report = await this.compactRetainedStorage(run, checkpoint);
+    return report ? { ...result, storage_compaction: report } : result;
+  }
+
+  private async withRetainedStorageLease<T>(run: Run, operation: "retained-compaction" | "retained-output-producer",
+    action: (registration: WorktreeRegistration, assertOwner: () => Promise<void>) => Promise<T>): Promise<T> {
+    if (!this.probe || run.mutationOperation || run.commitOperation || run.preparedCommit) throw new Error("The worktree has an unfinished mutation or unavailable binding.");
+    const registration = await readWorktreeRegistration(this.dataRoot, run.commonGitDir, run.worktreePath);
+    if (!registration || registration.intent_id !== run.intentId || registration.branch !== run.branch || !samePath(registration.git_dir, run.gitDir)) {
+      throw new Error("Retained storage requires an exact signed worktree registration and owner.");
+    }
+    const assertRun = async () => {
+      const current = await this.run(run.intentId);
+      if (current.runId !== run.runId || current.revision !== run.revision) throw new Error("The retained worktree owner changed during storage activity.");
+      const branch = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot,
+        digest(`${path.resolve(run.commonGitDir)}\0refs/heads/${run.branch}`.toLowerCase()));
+      if (branch?.state === "held" && branch.payload.intentId !== run.intentId) {
+        throw new Error("The retained worktree branch has another active integration or task owner.");
+      }
+      if (run.status === "running" || run.status === "red") await this.assertSessionLease(run);
+      else if (run.sessionLeaseId) {
+        const session = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, run.sessionLeaseId);
+        if (session?.state === "held" && session.payload.intentId === run.intentId) throw new Error("Retained worktree session transition is still active.");
+      }
+    };
+    const { assertWorktreeBinding } = await import("./workspace.js");
+    const assertGit = () => assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, this.expectedHead(run), false, run.gitDir);
+    await assertRun();
+    await assertGit();
+    const leaseId = digest(`worktree-mutation\0${run.runId}`);
+    const existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
+    if (existing?.state === "held") {
+      const prior = existing.payload;
+      if (prior.operation !== "retained-compaction" || prior.intentId !== run.intentId || prior.runId !== run.runId ||
+          prior.ownerHost !== hostname() || typeof prior.ownerPid !== "number" || !Number.isSafeInteger(prior.ownerPid) || prior.ownerPid <= 0 ||
+          existing.legacy || existing.revision === null) throw new Error("The retained worktree is leased by an active or unverified mutation or producer.");
+      let stopped = false;
+      try { process.kill(prior.ownerPid, 0); } catch (error) { stopped = (error as NodeJS.ErrnoException).code === "ESRCH"; }
+      if (!stopped) throw new Error("A retained compaction owner is active or cannot be verified stopped.");
+      await releaseAuthorizedLeaseAtGeneration(this.dataRoot, leaseId, run.intentId, prior.leaseToken, existing.revision,
+        digest(JSON.stringify({ leaseId, revision: existing.revision, state: "held", payload: prior })));
+    }
+    const leaseToken = randomUUID();
+    const payload = { intentId: run.intentId, leaseToken, runId: run.runId, operation, ownerPid: process.pid, ownerHost: hostname() };
+    await acquireAuthorizedLease(this.dataRoot, leaseId, payload);
+    try {
+      const assertOwner = async () => {
+        await assertRun();
+        const claimed = await readAuthorizedLease(this.dataRoot, leaseId);
+        if (digest(JSON.stringify(claimed)) !== digest(JSON.stringify(payload))) throw new Error("Retained workspace storage lease changed.");
+      };
+      await assertOwner();
+      const result = await action(registration, assertOwner);
+      if (operation === "retained-compaction") { await assertOwner(); await assertGit(); }
+      return result;
+    } finally { await releaseAuthorizedLease(this.dataRoot, leaseId, run.intentId, leaseToken); }
+  }
+
+  private async runOutputScope<T extends GateResult>(run: Run, scope: string, command: string, execute: () => Promise<T>,
+    authority?: StorageProducerAuthority): Promise<{ result: T; storageIssue?: RetainedStorageReport }> {
+    const manifest = run.policy.retainedStorage?.producerManifests[scope];
+    if (!manifest) {
+      await prepareScopeOutputs(run.worktreePath, run.policy, scope);
+      return { result: await execute() };
+    }
+    let capture: Awaited<ReturnType<typeof captureProducerOutputs>> | undefined;
+    let storageIssue: RetainedStorageReport | undefined;
+    const storage = this.hooks?.retainedStorage;
+    try {
+      if (!authority || !storage?.recordProduced) throw new Error("Retained producer registration is unavailable.");
+      await authority.assertOwner();
+      capture = await captureProducerOutputs(run.worktreePath, manifest, run.policy.outputRetention?.roots[scope] ?? []);
+    } catch (error) { storageIssue = this.storageBlocker(error); }
+    const result = await execute();
+    if (capture && authority && storage?.recordProduced && result.exitCode === 0) {
+      try {
+        const output = await capture();
+        await authority.assertOwner();
+        if (output.files.length || output.clones?.length) {
+          await storage.recordProduced({ run, registration: authority.registration, assertOwner: authority.assertOwner,
+            generation: { generationId: `${run.runId}-${run.revision}-${scope}`, revision: run.revision, scope, ...output, producerSha256: digest(command) } });
+          await authority.assertOwner();
+        }
+      } catch (error) { storageIssue = this.storageBlocker(error); }
+    }
+    return { result, storageIssue };
+  }
+
+  private async withOutputProducer<T>(run: Run, action: (authority?: StorageProducerAuthority) => Promise<T>): Promise<T> {
+    if (!run.policy.retainedStorage || !this.hooks?.retainedStorage) return action();
+    return this.withRetainedStorageLease(run, "retained-output-producer", (registration, assertOwner) => action({ registration, assertOwner }));
+  }
   async withSerializedBeginAttempt<T>(intentId: string, action: () => Promise<T>): Promise<T> {
     const resolvedRoot = path.resolve(this.dataRoot);
     const rootKey = process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
@@ -518,7 +667,7 @@ export class LifecycleStore {
     }
     if (operation.resumeIntentId !== resumeIntentId || operation.intentId !== intent.resumeOf || operation.sessionId !== intent.sessionId || operation.turnId !== intent.turnId) throw new Error("resume retry does not match its signed operation");
     await putAuthorizedOnceExact(this.dataRoot, "resume-intent-consumed", operation.operationToken, { schemaVersion: 1, operationToken: operation.operationToken, resumeIntentId }); if (!intent.consumed) await this.project("intents", resumeIntentId, { ...intent, consumed: true }); await this.hooks?.afterResumeReserved?.(operation);
-    try { const activated = await this.load<any>("resume-activated", operation.operationToken); if (activated.intentId !== operation.intentId || activated.turnId !== operation.turnId) throw new Error("resume activation checkpoint is invalid"); const run = await this.run(operation.intentId); await this.assertSessionLease(run); await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run)); return run; } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+    try { const activated = await this.load<any>("resume-activated", operation.operationToken); if (activated.intentId !== operation.intentId || activated.turnId !== operation.turnId) throw new Error("resume activation checkpoint is invalid"); const run = await this.run(operation.intentId); await this.assertSessionLease(run); const resumed = await this.retainedStorageResult(run, run, "resume"); await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run)); return resumed; } catch (error: any) { if (error.code !== "ENOENT") throw error; }
     let run = await this.run(operation.intentId); if (run.runId !== operation.runId || run.status === "green") throw new Error("resume operation no longer matches an active run"); if (run.status !== "paused") {
       if (run.sessionId === operation.sessionId && !run.sessionLeaseId && !run.sessionLeaseToken) await this.assertRecoverableSameSessionWithoutLease(run, intent);
       else await this.assertSessionLease(run);
@@ -545,7 +694,10 @@ export class LifecycleStore {
     await this.project("active", operation.sessionId, { schemaVersion: 1, intentId: run.intentId, operationToken: run.activationToken ?? run.operationToken, runId: run.runId, sessionId: operation.sessionId, leaseId: run.sessionLeaseId, leaseToken: run.sessionLeaseToken });
     const handoff = (await this.handoffs()).find(candidate => candidate.intentId === run.intentId && candidate.planPath);
     if (handoff?.planPath) await this.projectPlanState(run, handoff.planPath, { status: "in-progress", phase: handoff.phaseLabel ?? run.phase, handoff: "none", blocker: "none", next: handoff.nextSteps });
-    await putAuthorizedOnceExact(this.dataRoot, "resume-runs", operation.operationToken, { schemaVersion: 1, operationToken: operation.operationToken, intentId: run.intentId, runId: run.runId, revision: run.revision, turnId: run.turnId }); await putAuthorizedOnceExact(this.dataRoot, "resume-activated", operation.operationToken, { schemaVersion: 1, operationToken: operation.operationToken, intentId: run.intentId, runId: run.runId, turnId: run.turnId }); await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run)); return run;
+    await putAuthorizedOnceExact(this.dataRoot, "resume-runs", operation.operationToken, { schemaVersion: 1, operationToken: operation.operationToken, intentId: run.intentId, runId: run.runId, revision: run.revision, turnId: run.turnId }); await putAuthorizedOnceExact(this.dataRoot, "resume-activated", operation.operationToken, { schemaVersion: 1, operationToken: operation.operationToken, intentId: run.intentId, runId: run.runId, turnId: run.turnId });
+    const resumed = await this.retainedStorageResult(run, run, "resume");
+    await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run));
+    return resumed;
   }
   async pause(intentId: string, input: { summary: string; nextSteps: string[]; blockers?: string[]; planPath?: string; phaseLabel?: string; completedSteps?: string[]; context?: string; redirectTask?: string }): Promise<PauseHandoff> {
     return this.pauseWithSessionFence(intentId, input);
@@ -587,7 +739,7 @@ export class LifecycleStore {
       await releaseAuthorizedLeaseAtGeneration(this.dataRoot, run.sessionLeaseId!, run.intentId, run.sessionLeaseToken!, fence.args.expectedSessionLeaseRevision, fence.args.resourceGeneration);
       await putAuthorizedOnceExact(this.dataRoot, "session-interruption-results", this.interruptionSelectorId(fence.args), saved);
     } else await releaseAuthorizedLease(this.dataRoot, run.sessionLeaseId!, run.intentId, run.sessionLeaseToken!);
-    return saved;
+    return this.retainedStorageResult(saved, paused, "pause");
   }
   async handoffs(): Promise<PauseHandoff[]> { let names: string[] = []; try { names = await readdir(path.join(this.dataRoot, "pause-handoffs")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } return (await Promise.all(names.filter(name => name.endsWith(".json")).map(name => this.load<PauseHandoff>("pause-handoffs", name.slice(0, -5))))).sort((left, right) => right.revision - left.revision); }
   async linkBlocker(blockedIntentId: string, blockerIntentId: string): Promise<BlockerLink> { const blocked = await this.run(blockedIntentId), blocker = await this.run(blockerIntentId); if (blocked.status !== "paused" || blocker.status === "green" || !samePath(blocked.projectRoot, blocker.projectRoot)) throw new Error("blocker link requires a paused parent and an active same-project blocker"); const candidate: BlockerLink = { schemaVersion: 1, blockedIntentId: blocked.intentId, blockerIntentId: blocker.intentId, blockedRunId: blocked.runId, blockerRunId: blocker.runId, projectRoot: blocked.projectRoot, createdAt: new Date().toISOString() }, link = await putAuthorizedOnceExact(this.dataRoot, "blocker-links", `${blocked.intentId}-${blocker.intentId}`, candidate); const handoff = (await this.handoffs()).find(candidate => candidate.intentId === blocked.intentId && candidate.planPath); if (handoff?.planPath) await this.projectPlanState(blocked, handoff.planPath, { status: "blocked", phase: handoff.phaseLabel ?? blocked.phase, handoff: `${handoff.intentId}-${handoff.revision}`, blocker: blockerIntentId, next: handoff.nextSteps }); return link; }
@@ -643,10 +795,12 @@ export class LifecycleStore {
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     if (!configured || (command && command !== configured)) throw new Error("red test must use the trusted ticket command");
     const selected = taskTicketCommand(run, "ticket", ticketFilter);
-    await prepareScopeOutputs(run.worktreePath, run.policy, "ticket");
-    const result = await this.runner(selected.command, run.worktreePath), red = run.policy.redGate; if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
+    const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, "ticket", selected.command,
+      () => this.runner(selected.command, run.worktreePath), authority));
+    const red = run.policy.redGate; if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     if (!red || !red.expectedExitCodes.includes(result.exitCode) || !compileSafeRegex(red.outputPattern, "i", "trusted red gate pattern").test(`${result.stdout}\n${result.stderr}`.slice(0, 1024 * 1024))) throw new Error("TDD red gate must be an expected failing test result, not an infrastructure failure");
-    return this.update({ ...run, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...run.evidence, { kind: "tdd_red", commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(`${result.stdout}\n${result.stderr}`) }] });
+    const checked = await this.update({ ...run, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...run.evidence, { kind: "tdd_red", commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(`${result.stdout}\n${result.stderr}`) }] });
+    return storageIssue ? { ...checked, storage_compaction: storageIssue } : checked;
   }
   async recordPreparedMerge(intentId: string, prepared: PreparedMerge): Promise<Run> {
     if ((await this.run(intentId)).documentationScope) throw new Error("documentation scope requires standalone Merge Prep after task completion");
@@ -979,10 +1133,13 @@ export class LifecycleStore {
     const command = run.policy.commands[scope]; if (!command || !["ticket", "feature-smoke", "affected-regression"].includes(scope)) throw new Error("iteration check must be a trusted implementation scope");
     const selected = taskTicketCommand(run, scope, ticketFilter);
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
-    await prepareScopeOutputs(run.worktreePath, run.policy, scope);
-    const result = await this.runner(selected.command, run.worktreePath); if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
+    const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command,
+      () => this.runner(selected.command, run.worktreePath), authority));
+    if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     await assertDocumentationScope(run);
-    return this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+    const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+    const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
+    return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
   }
   async prove(intentId: string): Promise<Run> {
     await this.assertFrozenScope(intentId);
@@ -992,7 +1149,13 @@ export class LifecycleStore {
     if (current.phase === "prove" && current.status !== "running" && current.status !== "red")
       throw new Error("proof requires an active running or red run");
     const repairFence = current.phase === "prove" ? await this.proofSourceRepairFence(current) : undefined;
-    try { return await this.proveAttempt(intentId, repairFence); }
+    try {
+      const attempted = await this.withOutputProducer(current, authority => this.proveAttempt(intentId, repairFence, authority));
+      const storageIssue = attempted.storage_compaction;
+      const final = attempted.phase === "complete" ? await this.finalizeCompletion(intentId)
+        : await this.retainedStorageResult(attempted, attempted, "checkpoint");
+      return storageIssue ? { ...final, storage_compaction: { ...final.storage_compaction, ...storageIssue } } : final;
+    }
     catch (error) {
       if (error instanceof ProofSourceDivergenceError) {
         const latest = await this.run(intentId), expected = error.fence;
@@ -1013,7 +1176,7 @@ export class LifecycleStore {
       throw error;
     }
   }
-  private async proveAttempt(intentId: string, repairFence?: ProofSourceRepairFence): Promise<Run> {
+  private async proveAttempt(intentId: string, repairFence?: ProofSourceRepairFence, producerAuthority?: StorageProducerAuthority): Promise<Run> {
     const run = await this.run(intentId); this.phase(run, "prove");
     if (!this.probe || !run.committedState) throw new Error("source-state probe is required"); await this.assertCommitted(run, repairFence);
     const scopes = proofScopes(run);
@@ -1022,12 +1185,15 @@ export class LifecycleStore {
     for (const [scope, role] of Object.entries(bindings)) if (scopes.includes(scope)) { const relative = run.policy.artifactPaths?.[role]; if (!relative) throw new Error(`${role} artifact is required by trusted policy`); before[role] = await optionalHash(run.worktreePath, relative); }
     const proof = [];
     const artifacts: Record<string, unknown> = {};
+    let storageIssue: RetainedStorageReport | undefined;
     for (const scope of scopes) {
-      const command = run.policy.commands[scope]; await prepareScopeOutputs(run.worktreePath, run.policy, scope);
+      const command = run.policy.commands[scope];
       const checker = run.policy.releaseIntentChecker;
-      const result = scope === "release-intent"
-        ? checker?.kind === "native" ? await this.nativeReleaseIntent(run) : await runReleaseIntentChecker(checker!, run.worktreePath, [run.worktreePath, run.projectRoot])
-        : await this.runner(command, run.worktreePath);
+      const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent"
+        ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker!, run.worktreePath, [run.worktreePath, run.projectRoot])
+        : this.runner(command, run.worktreePath), producerAuthority);
+      const { result } = gate;
+      storageIssue ??= gate.storageIssue;
       proof.push({ scope, commandSha256: digest(command), exitCode: result.exitCode,
         ...(scope === "release-intent" ? { checkerSha256: checker!.sha256, outputSha256: digest(result.stdout + "\n" + result.stderr),
           ...("summary" in result && result.summary ? { releaseIntent: result.summary } : {}) } : {}) });
@@ -1046,8 +1212,8 @@ export class LifecycleStore {
     for (const [role, item] of Object.entries(artifacts) as Array<[string, any]>) { const finalHash = await hashPath(await safeArtifact(run.worktreePath, item.path)); if (finalHash !== item.sha256) throw new Error(`${role} artifact changed after its producing proof command`); }
     const awaitsReview = Boolean(run.policy.hitlChecks?.length);
     const completed = await this.update({ ...run, phase: awaitsReview ? "hitl" : "complete", status: awaitsReview ? "running" : "green", evidence: [...run.evidence, ...proof, { kind: "artifacts", artifacts }, { kind: "proof_passed", head: run.committedState.head, tree: run.committedState.tree }] });
-    if (awaitsReview) return completed;
-    await this.hooks?.afterRunCompleted?.(completed); return this.finalizeCompletion(intentId);
+    if (!awaitsReview) await this.hooks?.afterRunCompleted?.(completed);
+    return storageIssue ? { ...completed, storage_compaction: storageIssue } : completed;
   }
   private async nativeReleaseIntent(run: Run, decision?: NativeCompatibilityDecision) {
     const checker = run.policy.releaseIntentChecker;
@@ -1151,7 +1317,7 @@ export class LifecycleStore {
   private permit(run: Run) { return { schemaVersion: 1, sessionId: run.sessionId, turnId: run.turnId, worktreePath: run.worktreePath, phase: run.phase, intentId: run.intentId, runId: run.runId, runRevision: run.revision, operationToken: run.operationToken, activationToken: run.activationToken ?? run.operationToken, sessionLeaseId: run.sessionLeaseId, sessionLeaseToken: run.sessionLeaseToken, frozenPlanPaths: run.policy.approvedPlans?.map(plan => plan.path) ?? [], activated: true }; }
   private phase(run: Run, expected: Run["phase"]) { if (run.phase !== expected) throw new Error(`expected ${expected} phase, found ${run.phase}`); }
   private async run(id: string): Promise<Run> { const safe = safeId(id), prefix = `${safe}-`; let names: string[] = []; try { names = await readdir(path.join(this.dataRoot, "run-revisions")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } const revisions = names.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match): match is RegExpExecArray => Boolean(match)).map(match => Number(match[1])).sort((a, b) => a - b); if (!revisions.length) { const legacy = await this.load<Run>("runs", safe), normalized = { ...legacy, revision: legacy.revision ?? 0 }; if (normalized.schemaVersion !== 1 || normalized.documentationScope) throw new Error("legacy run cannot inject documentation schema without its audited revision chain"); await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${safe}-0`, normalized); await this.writeRunWatermark(normalized); return normalized; } for (let index = 0; index < revisions.length; index++) if (revisions[index] !== index) throw new Error("signed run revision sequence is not contiguous"); let latest!: Run, previous: Run | undefined; for (const revision of revisions) { latest = await this.load<Run>("run-revisions", `${safe}-${revision}`); if (latest.intentId !== id || latest.revision !== revision || (revision === 0 ? latest.previousRevisionSha256 !== undefined : latest.previousRevisionSha256 !== digest(JSON.stringify(previous)))) throw new Error("signed run revision binding is invalid"); assertRunRevisionTransition(previous, latest); await this.writeRunWatermark(latest); previous = latest; } let watermarkNames: string[] = []; try { watermarkNames = await readdir(path.join(this.dataRoot, "run-watermarks")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } const watermarks = watermarkNames.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match): match is RegExpExecArray => Boolean(match)).map(match => Number(match[1])); if (watermarks.some(revision => revision > latest.revision)) throw new Error("signed run revision tail regressed behind its monotonic watermark"); return latest; }
-  private async update(run: Run) { const current = await this.run(run.intentId); if (current.revision !== run.revision || current.runId !== run.runId) throw new Error("Captain run changed concurrently; retry from authoritative status"); const { user_request: _context, ...persistedRun } = run; const next = { ...persistedRun, revision: current.revision + 1, previousRevisionSha256: digest(JSON.stringify(current)) }; const stored = await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${run.intentId}-${next.revision}`, next); await this.writeRunWatermark(stored); await this.hooks?.afterRunRevision?.(stored); await this.reconcileRunProjections(await this.run(run.intentId)); return stored; }
+  private async update(run: Run) { const current = await this.run(run.intentId); if (current.revision !== run.revision || current.runId !== run.runId) throw new Error("Captain run changed concurrently; retry from authoritative status"); const { user_request: _context, storage_compaction: _storage, ...persistedRun } = run; const next = { ...persistedRun, revision: current.revision + 1, previousRevisionSha256: digest(JSON.stringify(current)) }; const stored = await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${run.intentId}-${next.revision}`, next); await this.writeRunWatermark(stored); await this.hooks?.afterRunRevision?.(stored); await this.reconcileRunProjections(await this.run(run.intentId)); return stored; }
   private async writeRunWatermark(run: Run) { await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", `${run.intentId}-${run.revision}`, { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 }); }
   private async reconcileRunProjections(run: Run) { const latest = await this.run(run.intentId); await this.project("runs", latest.intentId, latest); if (latest.status !== "green" && latest.status !== "paused" && latest.sessionLeaseId && latest.sessionLeaseToken) try { const activated = await this.load<any>("begin-activated", latest.operationToken); if (activated.operationToken === latest.operationToken) { await this.assertSessionLease(latest); await this.project("permits", `${latest.sessionId}-${latest.turnId}`, this.permit(latest)); } } catch (error: any) { if (error.code !== "ENOENT" && !String(error.message).includes("not held")) throw error; } }
   private assertStableRun(previous: Run, current: Run) { assertRunRevisionTransition(previous, current); }
@@ -1296,7 +1462,7 @@ export class LifecycleStore {
     if (run.sessionLeaseId && run.sessionLeaseToken) { await this.releaseCompletedLease(run.sessionLeaseId, run.intentId, run.sessionLeaseToken); released.push({ kind: "session_lease_released", leaseId: run.sessionLeaseId }); }
     if (run.leaseId || run.sessionLeaseId) run = await this.update({ ...run, leaseId: undefined, leaseToken: undefined, sessionLeaseId: undefined, sessionLeaseToken: undefined, evidence: [...run.evidence, ...released] });
     try { const active = await this.load<any>("active", run.sessionId); if (active.operationToken === run.operationToken) await this.project("active", run.sessionId, { intentId: "none", complete: true, operationToken: run.operationToken }); } catch {}
-    return run;
+    return this.retainedStorageResult(run, run, "terminal");
   }
   private async releaseCompletedLease(leaseId: string, intentId: string, leaseToken: string) { try { await releaseAuthorizedLease(this.dataRoot, leaseId, intentId, leaseToken); } catch (error) { try { const successor = await readAuthorizedLease<any>(this.dataRoot, leaseId); if (successor.intentId !== intentId || successor.leaseToken !== leaseToken) return; } catch (read: any) { if (read.code === "ENOENT") return; } throw error; } }
   private async resumeHandoff(run: Run): Promise<PauseHandoff | undefined> {

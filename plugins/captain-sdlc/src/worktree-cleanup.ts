@@ -7,6 +7,7 @@ import { LifecycleStore, type Run } from "./lifecycle.js";
 import { assertWorktreeBinding, gateRunner, git, gitRaw, primaryRepositoryRoot } from "./workspace.js";
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { outputRoot } from "./output-retention.js";
+import { WorktreeCompaction } from "./worktree-compaction.js";
 
 export type CleanupCandidate = { registration: WorktreeRegistration; head: string; evidencePaths?: string[]; outputRoots?: string[]; retentionReason?: string };
 export type WorktreeCleanupResult = { removed_worktrees: string[]; retained_worktrees: Array<{ worktree: string; reason: string }>; evidence_root?: string; removed_heads?: Record<string, string> };
@@ -231,6 +232,7 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
   }): Promise<WorktreeCleanupResult> {
   const result: WorktreeCleanupResult = { removed_worktrees: [], retained_worktrees: [] };
   const target = await assertWorktreeBinding(targetWorktree);
+  const compaction = new WorktreeCompaction(dataRoot);
   for (const candidate of candidates) {
     const registration = candidate.registration, root = registration.worktree_path, head = candidate.head, id = cleanupId(registration, head);
     const held: Array<{ id: string; token: string }> = [];
@@ -273,6 +275,10 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
         for (const lease of held) { const actual = await readAuthorizedLease<any>(dataRoot, lease.id); if (actual.intentId !== id || actual.leaseToken !== lease.token) throw new Error("cleanup authority changed"); }
         await assertAuthority();
       };
+      // Git removes the linked administration directory, including any compaction custody it still holds.
+      if ((await compaction.pendingOwners(registration.common_git_dir)).some(owner => same(owner.worktreePath, root))) {
+        throw new Error("Pending retained-storage compaction must be resolved before retiring this worktree. Retry its lifecycle recovery.");
+      }
       const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head);
       if (prior) {
         if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root))) throw new Error("a checkout reappeared after cleanup; preserve its replacement identity");

@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly, writeAuthorized } from "./authority.js";
-import { captureOutputRetention, prepareScopeOutputs, validateScopeOutputs } from "./output-retention.js";
+import { captureOutputRetention, outputRoot, prepareScopeOutputs, validateScopeOutputs } from "./output-retention.js";
 import { captureOrdinaryActivity, finishExactOrdinaryActivity, markOrdinaryActive, readOrdinaryActivity, releaseStoppedOrdinaryTopicRetirement, withOrdinaryTopicRetirement } from "./storage-activity.js";
 import { retireLocalTopicRef } from "./topic-ref-retirement.js";
 import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery } from "./worktree-cleanup.js";
+import { WorktreeCompaction } from "./worktree-compaction.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { assertWorktreeBinding, ensureWorktree, git, gitRaw, prepareGitTransaction, primaryRepositoryRoot, repositoryIdentity, withReadOnlyGit } from "./workspace.js";
 const samePath = (a, b) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
@@ -200,6 +201,35 @@ async function reserveOrdinaryUse(dataRoot, registration) {
     const pending = await optionalCompletion(dataRoot, registration);
     await markOrdinaryActive(dataRoot, registration, pending?.activity_generation);
 }
+async function assessOrdinaryStorage(dataRoot, registration) {
+    const id = storageRegistrationId(registration.common_git_dir, registration.worktree_path);
+    let slot;
+    try {
+        slot = await readAuthorizedReadOnly(dataRoot, "ordinary-output-slots", id);
+    }
+    catch (error) {
+        if (error.code === "ENOENT")
+            return undefined;
+        throw error;
+    }
+    if (slot?.schema_version !== 1 || typeof slot.worktree_path !== "string" || !samePath(slot.worktree_path, registration.worktree_path) ||
+        slot.detached !== undefined || !Array.isArray(slot.roots?.build) || slot.roots.build.length !== 1) {
+        throw new Error("Ordinary retained storage requires the exact signed attached output slot.");
+    }
+    // The slot defines what can be counted. Only a trusted producer can establish reclaimability.
+    const { budgetBytes: _budgetBytes, overBudgetBytes: _overBudgetBytes, ...inventory } = await new WorktreeCompaction(dataRoot).inventory({
+        registration, ownerId: registration.intent_id, policy: { commands: {} }, inventoryRoots: [outputRoot(slot.roots.build[0])],
+    }, { budgetBytes: Number.MAX_SAFE_INTEGER });
+    return { ...inventory, recoveredBytes: 0, blocker: "The ordinary output slot has no signed per-generation producer proof." };
+}
+async function inspectOrdinaryCompaction(current) {
+    const pending = await new WorktreeCompaction(current.dataRoot).pendingOperations(current.binding.commonGitDir);
+    return pending.map(({ id, ownerId, worktreePath }) => ({
+        id, owner_id: ownerId, worktree_path: worktreePath, state: "blocked",
+        reason: "Ordinary compaction recovery requires signed producer policy and an exclusive task mutation fence.",
+        next_action: "Preserve the checkout and its pending custody until ordinary compaction recovery is available.",
+    }));
+}
 async function ordinaryTopicBlocker(cwd, dataRoot, ref, registration) {
     if (await git(["remote"], cwd) ||
         await git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"], cwd)) {
@@ -378,6 +408,7 @@ export async function runStorageCommand(argv) {
         if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(values.task))
             throw new Error("Task id must contain 1-100 letters, digits, underscores or hyphens");
         const current = await context(values.project), identity = await repositoryIdentity(current.binding.topLevel);
+        const compaction_recovery = await inspectOrdinaryCompaction(current).catch(error => [{ state: "blocked", reason: error.message }]);
         const retirement_recovery = await resumeOrdinaryRetirements(current, values.task)
             .catch(error => [{ reason: error.message }]);
         await ignored(current.primary, `.captain-sdlc/worktrees/${values.task}/`);
@@ -388,6 +419,7 @@ export async function runStorageCommand(argv) {
             throw new Error("Existing worktree has no forward storage registration; resume it through its original workflow");
         await reserveOrdinaryUse(current.dataRoot, registration);
         return { schema_version: 1, command: "create", project_root: current.primary, worktree_path: created.worktreePath, branch: created.branch, base_head: created.baseHead, storage_authority: current.dataRoot,
+            ...(compaction_recovery.length ? { compaction_recovery } : {}),
             ...(retirement_recovery.length ? { retirement_recovery } : {}) };
     }
     if (args.command === "resume") {
@@ -396,7 +428,11 @@ export async function runStorageCommand(argv) {
             throw new Error("Resume requires a new-worktree storage registration; legacy checkouts retain their original workflow");
         await assertWorktreeBinding(current.binding.topLevel, registration.branch, registration.common_git_dir, undefined, false, registration.git_dir);
         await reserveOrdinaryUse(current.dataRoot, registration);
-        return { schema_version: 1, command: "resume", worktree_path: current.binding.topLevel, activity: "active" };
+        const retained_storage = await assessOrdinaryStorage(current.dataRoot, registration).catch(error => ({
+            complete: false, recoveredBytes: 0, blocker: error.message,
+        }));
+        return { schema_version: 1, command: "resume", worktree_path: current.binding.topLevel, activity: "active",
+            ...(retained_storage ? { retained_storage } : {}) };
     }
     if (args.command === "prepare-output") {
         const detachedHead = values["detached-head"], relative = values.root ?? "artifacts/active";

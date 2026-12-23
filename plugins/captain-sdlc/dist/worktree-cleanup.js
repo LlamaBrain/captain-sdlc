@@ -7,6 +7,7 @@ import { LifecycleStore } from "./lifecycle.js";
 import { assertWorktreeBinding, gateRunner, git, gitRaw, primaryRepositoryRoot } from "./workspace.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { outputRoot } from "./output-retention.js";
+import { WorktreeCompaction } from "./worktree-compaction.js";
 const digest = (value) => createHash("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 const same = (a, b) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 const within = (root, child) => { const relative = path.relative(path.resolve(root), path.resolve(child)); return relative === "" || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)); };
@@ -307,6 +308,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
 }) {
     const result = { removed_worktrees: [], retained_worktrees: [] };
     const target = await assertWorktreeBinding(targetWorktree);
+    const compaction = new WorktreeCompaction(dataRoot);
     for (const candidate of candidates) {
         const registration = candidate.registration, root = registration.worktree_path, head = candidate.head, id = cleanupId(registration, head);
         const held = [];
@@ -370,6 +372,10 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 }
                 await assertAuthority();
             };
+            // Git removes the linked administration directory, including any compaction custody it still holds.
+            if ((await compaction.pendingOwners(registration.common_git_dir)).some(owner => same(owner.worktreePath, root))) {
+                throw new Error("Pending retained-storage compaction must be resolved before retiring this worktree. Retry its lifecycle recovery.");
+            }
             const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head);
             if (prior) {
                 if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root)))
