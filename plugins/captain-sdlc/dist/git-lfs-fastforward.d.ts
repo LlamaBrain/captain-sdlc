@@ -82,7 +82,7 @@ export declare function fingerprint(file: string): Promise<Fingerprint | undefin
 export declare function matches(actual: Fingerprint | undefined, expected: Fingerprint | undefined): boolean;
 export declare function writeDurable(file: string, bytes: Buffer): Promise<void>;
 /** Hidden index flags can conceal a user's actual file content from ordinary status. */
-export declare function assertVisibleFastForwardIndex(root: string, git: GitReader): Promise<void>;
+export declare function assertVisibleFastForwardIndex(root: string, git: GitReader, operation?: string): Promise<void>;
 /** Prepare verified files and index without changing the target checkout or refs. */
 export declare function prepareLfsFastForward(root: string, branch: string, oldHead: string, newHead: string, git: GitReader): Promise<LfsFastForwardPlan>;
 /** Inspect the exact transaction and index without moving files, consuming locks, or updating any ref. */

@@ -310,11 +310,11 @@ function sameMetadata(left: GitMetadata, right: GitMetadata) {
 }
 
 /** Hidden index flags can conceal a user's actual file content from ordinary status. */
-export async function assertVisibleFastForwardIndex(root: string, git: GitReader): Promise<void> {
+export async function assertVisibleFastForwardIndex(root: string, git: GitReader, operation = "Git LFS fast-forward"): Promise<void> {
   const entries = (await git(["ls-files", "-v", "-z"], root)).split("\0").filter(Boolean);
   for (const entry of entries) {
     if (!/^[A-Za-z?] /.test(entry)) throw new Error("invalid Git index visibility result");
-    if (entry[0] === "S" || /^[a-z]$/.test(entry[0])) throw new Error("Git LFS fast-forward refuses assume-unchanged or skip-worktree entries");
+    if (entry[0] === "S" || /^[a-z]$/.test(entry[0])) throw new Error(`${operation} refuses assume-unchanged or skip-worktree entries`);
   }
 }
 

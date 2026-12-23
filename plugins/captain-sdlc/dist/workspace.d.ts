@@ -1,4 +1,5 @@
 import type { CommitPolicy, GateRunner, ProjectPolicy, HitlCheck } from "./lifecycle.js";
+import { type WorktreeRegistration } from "./worktree-storage.js";
 export type PreparedMerge = {
     preMergeHead: string;
     targetOid: string;
@@ -15,6 +16,9 @@ export type PreparedCommitCore = {
 /** Keep nested Git readers offline and avoid optional index refreshes. */
 export declare function withReadOnlyGit<T>(read: () => Promise<T>): Promise<T>;
 export declare function gitForGitHub(args: ["fetch" | "push", ...string[]], cwd: string): Promise<void>;
+export declare function retirementLfsFilterCommand(executable: string, script: string): string;
+/** Retire through Git's native cleanliness, lock and worktree checks. */
+export declare function removeVerifiedWorktree(registration: WorktreeRegistration, head: string, validate: () => Promise<void>): Promise<void>;
 export declare function prepareGitTransaction(cwd: string): Promise<{
     run: (args: string[]) => Promise<string>;
     start: (args: string[]) => import("child_process").ChildProcessWithoutNullStreams;

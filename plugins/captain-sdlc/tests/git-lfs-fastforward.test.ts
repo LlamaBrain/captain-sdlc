@@ -8,10 +8,14 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { MergeWorkflowStore } from "../src/merge-workflow.js";
 import { applyLfsFastForward, moveWindowsDirectoryNoReplace, prepareLfsFastForward } from "../src/git-lfs-fastforward.js";
-import { git as captainGit, readOnlyWorktreeStatus } from "../src/workspace.js";
+import { ensureWorktree, git as captainGit, readOnlyWorktreeStatus } from "../src/workspace.js";
+import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion } from "../src/worktree-cleanup.js";
+import { readWorktreeRegistration } from "../src/worktree-storage.js";
+import { formatLfsPointer } from "../src/lfs.js";
 
 const exec = promisify(execFile);
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_TERMINAL_PROMPT: "0" };
@@ -22,7 +26,7 @@ const newAsset = Buffer.from(Array.from({ length: 512 }, (_, i) => (i * 23 + 5) 
 const newFile = Buffer.from("new LFS asset\0\xff", "latin1");
 const ok = { exitCode: 0, stdout: "gate", stderr: "" };
 
-async function fixture(t: TestContext, withoutAssets = false, lockable = false) {
+async function fixture(t: TestContext, withoutAssets = false, lockable = false, registered = false) {
   const container = await mkdtemp(path.join(tmpdir(), "captain-lfs-ff-"));
   t.after(async () => { assert.equal(path.dirname(container), path.resolve(tmpdir())); assert.ok(path.basename(container).startsWith("captain-lfs-ff-")); await rm(container, { recursive: true, force: true }); });
   const target = path.join(container, "target"), data = path.join(container, "authority");
@@ -34,13 +38,14 @@ async function fixture(t: TestContext, withoutAssets = false, lockable = false) 
     commands: { build: "build", ticket: "ticket", "feature-smoke": "smoke", "affected-regression": "regression" },
     commit: { conventional: true, require_version_suffix: false, require_task_trailer: false, version_file: "VERSION", version_surfaces: [], changelog_files: ["CHANGELOG.md"] } }));
   await writeFile(path.join(target, ".captain-sdlc", "merge-policy.json"), JSON.stringify({ schema_version: 1, strictness: "low" }));
-  await writeFile(path.join(target, ".gitignore"), ".captain-sdlc/worktrees/\nassets/ignored.uasset\n");
+  await writeFile(path.join(target, ".gitignore"), ".captain-sdlc/worktrees/\nassets/ignored.uasset\n" + (registered ? "artifacts/\n" : ""));
   await writeFile(path.join(target, ".gitattributes"), `*.uasset filter=lfs diff=lfs merge=lfs -text${lockable ? " lockable" : ""}\n*.txt text eol=lf\n`);
   await writeFile(path.join(target, "VERSION"), "1.0.0\n"); await writeFile(path.join(target, "CHANGELOG.md"), "# Changelog\n");
   if (!withoutAssets) { await writeFile(path.join(target, "assets", "changed.uasset"), oldAsset); await writeFile(path.join(target, "assets", "deleted.uasset"), oldAsset); }
   await writeFile(path.join(target, "normal.txt"), "old\n"); await git(target, "add", "."); await git(target, "commit", "-m", "fixture baseline");
   const oldHead = await git(target, "rev-parse", "HEAD"), source = path.join(target, ".captain-sdlc", "worktrees", "task");
-  await git(target, "worktree", "add", "-b", "task", source);
+  if (registered) assert.equal((await ensureWorktree(target, oldHead, "task", undefined, undefined, data)).worktreePath, source);
+  else await git(target, "worktree", "add", "-b", "task", source);
   if (!withoutAssets) {
     if (lockable && process.platform === "win32") for (const name of ["changed.uasset", "deleted.uasset"]) await chmod(path.join(source, "assets", name), 0o666);
     await writeFile(path.join(source, "assets", "changed.uasset"), newAsset); await writeFile(path.join(source, "assets", "added.uasset"), newFile);
@@ -58,6 +63,114 @@ function interruptOnce(store: MergeWorkflowStore, phase: string) {
   (store as any).fastForwardCheckpoint = async (current: string) => { if (!hit && current === phase) { hit = true; throw new Error(`simulated interruption: ${phase}`); } };
   return () => hit;
 }
+
+for (const scenario of ["healthy hydrated data", "edited hydrated data", "an index-hidden edit", "a dehydrated pointer", "a corrupt local object"] as const) {
+  test(`LFS retirement handles ${scenario} without running the configured filter`, { timeout: 240_000 }, async t => {
+    const f = await fixture(t, false, false, true);
+    await git(f.target, "merge", "--ff-only", f.newHead);
+    const common = path.resolve(await git(f.target, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+    const registration = await readWorktreeRegistration(f.data, common, f.source);
+    assert.ok(registration);
+    const asset = path.join(f.source, "assets", "changed.uasset");
+    assert.deepEqual(await readFile(asset), newAsset);
+    const edited = Buffer.from(newAsset);
+    edited[0] ^= 0xff;
+    const payload = scenario === "a dehydrated pointer" ? formatLfsPointer({ oid: createHash("sha256").update(newAsset).digest("hex"), size: newAsset.length })
+      : scenario === "edited hydrated data" || scenario === "an index-hidden edit" ? edited : newAsset;
+    if (scenario === "an index-hidden edit") await git(f.source, "update-index", "--assume-unchanged", "--", "assets/changed.uasset");
+    if (payload !== newAsset) await writeFile(asset, payload);
+    if (scenario === "a corrupt local object") {
+      const oid = createHash("sha256").update(newAsset).digest("hex");
+      await writeFile(path.join(common, "lfs", "objects", oid.slice(0, 2), oid.slice(2, 4), oid), edited);
+    }
+    // Force Git to inspect the hydrated asset rather than relying on its cached stat data.
+    await utimes(asset, new Date(1000), new Date(1000));
+    const proof = "artifacts/retirement-proof.json", proofBytes = Buffer.from('{"retirement":"verified"}\n');
+    await mkdir(path.dirname(path.join(f.source, proof)));
+    await writeFile(path.join(f.source, proof), proofBytes);
+    const index = path.join(registration.git_dir, "index"), originalIndex = await readFile(index);
+    const marker = path.join(f.container, "configured-filter-ran.txt"), sentinel = path.join(f.container, "sentinel.mjs");
+    await writeFile(sentinel, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran"); process.exit(23);\n`);
+    const quote = (value: string) => "'" + value.replaceAll("\\", "/").replaceAll("'", "'\\''") + "'";
+    const configured = `${quote(process.execPath)} ${quote(sentinel)}`;
+    for (const role of ["clean", "smudge", "process"]) await git(f.target, "config", "--local", `filter.lfs.${role}`, configured);
+
+    const cache = path.join(f.container, "optional-compile-cache");
+    const currentCache = process.env.NODE_COMPILE_CACHE;
+    process.env.NODE_COMPILE_CACHE = cache;
+    let result;
+    try {
+      result = await cleanupRegisteredWorktrees(f.data, f.target, [{ registration, head: f.newHead, evidencePaths: [proof] }]);
+    } finally {
+      if (currentCache === undefined) delete process.env.NODE_COMPILE_CACHE;
+      else process.env.NODE_COMPILE_CACHE = currentCache;
+    }
+    await assert.rejects(stat(marker), { code: "ENOENT" });
+    await assert.rejects(stat(cache), { code: "ENOENT" });
+    assert.equal(await git(f.target, "config", "--local", "filter.lfs.process"), configured);
+    if (scenario === "healthy hydrated data") {
+      assert.deepEqual(result.retained_worktrees, []);
+      assert.deepEqual(result.removed_worktrees, [f.source]);
+      const archive = result.evidence_root;
+      assert.ok(archive);
+      const [saved] = await readdir(archive);
+      assert.deepEqual(await readFile(path.join(archive, saved, proof)), proofBytes);
+    } else {
+      assert.deepEqual(result.removed_worktrees, []);
+      const blocker = {
+        "edited hydrated data": /worktree must be clean/i,
+        "an index-hidden edit": /worktree must be clean|assume-unchanged/i,
+        "a dehydrated pointer": /LFS asset is not hydrated/i,
+        "a corrupt local object": /Git LFS object.*(?:hash|size|mismatch|corrupt|integrity)/i,
+      };
+      assert.match(result.retained_worktrees[0]?.reason ?? "", blocker[scenario]);
+      assert.equal(await readWorktreeCleanupCompletion(f.data, registration, f.newHead), undefined);
+      assert.deepEqual(await readFile(index), originalIndex);
+      assert.deepEqual(await readFile(path.join(f.source, proof)), proofBytes);
+      assert.deepEqual(await readFile(asset), payload);
+    }
+  });
+}
+
+test("fixed LFS retirement filter command quotes its two trusted paths and rejects Git expansions", async () => {
+  const { retirementLfsFilterCommand } = await import("../src/workspace.js");
+  const executable = process.platform === "win32" ? "C:\\Program Files\\node.exe" : "/Program Files/node";
+  const script = process.platform === "win32" ? "C:\\Captain's plugin\\clean.mjs" : "/Captain's plugin/clean.mjs";
+  const prefix = process.platform === "win32" ? "C:" : "";
+  const node = prefix + "/Program Files/node" + (process.platform === "win32" ? ".exe" : "");
+  assert.equal(retirementLfsFilterCommand(executable, script), "'" + node + "' '" + prefix + "/Captain'\\''s plugin/clean.mjs'");
+  assert.throws(() => retirementLfsFilterCommand(executable + "%f", script), /percent character/i);
+  assert.throws(() => retirementLfsFilterCommand(executable, script + "%f"), /percent character/i);
+});
+
+test("fixed LFS retirement formatter hashes pointer-shaped payloads and rejects invalid requests", async () => {
+  const script = fileURLToPath(new URL("../scripts/lfs-retirement-clean.mjs", import.meta.url));
+  const content = formatLfsPointer({ oid: "a".repeat(64), size: 22 });
+  const packets = (...values: Array<Buffer | string | null>) => Buffer.concat(values.flatMap(value => {
+    if (value === null) return [Buffer.from("0000")];
+    const bytes = Buffer.from(value);
+    return [Buffer.from((bytes.length + 4).toString(16).padStart(4, "0")), bytes];
+  }));
+  const run = async (input: Buffer) => {
+    const child = spawn(process.execPath, [script], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    const bound = once(child, "close"), output: Buffer[] = [];
+    child.stdout.on("data", chunk => output.push(chunk));
+    child.stdin.end(input);
+    return { status: await bound, output: Buffer.concat(output) };
+  };
+  const opening = ["git-filter-client\n", "version=2\n", null, "capability=clean\n", null];
+  const result = await run(packets(...opening, "command=clean\n", "pathname=unused %f\n", null,
+    content.subarray(0, 16), content.subarray(16), null));
+  assert.deepEqual(result.status, [0, null]);
+  const expected = formatLfsPointer({ oid: createHash("sha256").update(content).digest("hex"), size: content.length });
+  assert.deepEqual(result.output, packets("git-filter-server\n", "version=2\n", null, "capability=clean\n", null,
+    "status=success\n", null, expected, null, null));
+  for (const input of [Buffer.from("0003"), Buffer.from("ffff"), packets(...opening, "command=smudge\n", null)]) {
+    const refused = await run(input);
+    assert.deepEqual(refused.status, [1, null]);
+    assert.equal(refused.output.includes(Buffer.from("status=success\n")), false);
+  }
+});
 
 async function nestedFixture(t: TestContext) {
   const f = await fixture(t, true);
@@ -439,7 +552,20 @@ test("Windows non-lockable read-only inputs follow normal Git mode behavior", { 
 });
 
 async function windowsSddl(file: string) {
-  return (await exec("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:CAPTAIN_TEST_FILE).Sddl"], { env: { ...process.env, CAPTAIN_TEST_FILE: file }, windowsHide: true })).stdout.trim();
+  const readAcl = `
+    $ErrorActionPreference = 'Stop'
+    $PSModuleAutoLoadingPreference = 'None'
+    $file = $env:CAPTAIN_TEST_FILE
+    $acl = if ([IO.Directory]::Exists($file)) {
+      [IO.Directory]::GetAccessControl($file)
+    } else {
+      [IO.File]::GetAccessControl($file)
+    }
+    $acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::All)
+  `;
+  return (await exec("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", readAcl], {
+    env: { ...process.env, CAPTAIN_TEST_FILE: file }, windowsHide: true,
+  })).stdout.trim();
 }
 test("Windows fast-forward preserves a custom ACL or refuses before publication", { skip: process.platform !== "win32" }, async t => {
   const f = await fixture(t), file = path.join(f.target, "assets", "changed.uasset");
@@ -449,7 +575,11 @@ test("Windows fast-forward preserves a custom ACL or refuses before publication"
   let plan: Awaited<ReturnType<typeof prepareLfsFastForward>>;
   try { plan = await prepareLfsFastForward(f.target, "main", f.oldHead, f.newHead, captainGit); }
   catch (error) {
-    assert.match(String(error), /read.?only|metadata|permission|acl/i);
+    const refusal = error as NodeJS.ErrnoException;
+    if (refusal.code === "EPERM") {
+      assert.equal(refusal.syscall, "open");
+      assert.equal(refusal.path, file);
+    } else assert.match(String(error), /read.?only|metadata|permission|acl/i);
     assert.equal(await windowsSddl(file), original);
     assert.deepEqual(await readFile(file), oldAsset);
     assert.equal(await git(f.target, "rev-parse", "HEAD"), f.oldHead);

@@ -403,13 +403,13 @@ function sameMetadata(left, right) {
     return left.config_sha256 === right.config_sha256 && matches(left.attributes, right.attributes) && matches(left.exclude, right.exclude);
 }
 /** Hidden index flags can conceal a user's actual file content from ordinary status. */
-export async function assertVisibleFastForwardIndex(root, git) {
+export async function assertVisibleFastForwardIndex(root, git, operation = "Git LFS fast-forward") {
     const entries = (await git(["ls-files", "-v", "-z"], root)).split("\0").filter(Boolean);
     for (const entry of entries) {
         if (!/^[A-Za-z?] /.test(entry))
             throw new Error("invalid Git index visibility result");
         if (entry[0] === "S" || /^[a-z]$/.test(entry[0]))
-            throw new Error("Git LFS fast-forward refuses assume-unchanged or skip-worktree entries");
+            throw new Error(`${operation} refuses assume-unchanged or skip-worktree entries`);
     }
 }
 /** Prepare verified files and index without changing the target checkout or refs. */

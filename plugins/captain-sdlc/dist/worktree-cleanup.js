@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { LifecycleStore } from "./lifecycle.js";
-import { assertWorktreeBinding, gateRunner, git, gitRaw, primaryRepositoryRoot } from "./workspace.js";
+import { assertWorktreeBinding, gateRunner, git, gitRaw, primaryRepositoryRoot, removeVerifiedWorktree } from "./workspace.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { outputRoot } from "./output-retention.js";
 const digest = (value) => createHash("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
@@ -428,16 +428,18 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 removal = await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-plans", id, { schema_version: 1, cleanup_id: id, registration, head,
                     target_worktree: path.resolve(targetWorktree), target_branch: target.branch, target_common_git_dir: target.commonGitDir, target_head: target.head, evidence });
             }
-            await validate();
-            await walkSafety(root);
-            await assertIgnoredDataSafe(registration, evidencePaths, outputRoots);
-            if (digest(evidenceManifest(await collectEvidence(root, evidencePaths))) !== digest(removal.evidence)) {
-                throw new Error("Source proof scope or contents changed after the cleanup journal.");
-            }
-            await safeAncestors(root);
             // Normal Git removal protects tracked/untracked dirt and registered locks. Never force deletion.
-            await assertFences();
-            await git(["worktree", "remove", root], registration.project_root);
+            const pinnedRemoval = removal;
+            await removeVerifiedWorktree(registration, head, async () => {
+                await validate();
+                await walkSafety(root);
+                await assertIgnoredDataSafe(registration, evidencePaths, outputRoots);
+                if (digest(evidenceManifest(await collectEvidence(root, evidencePaths))) !== digest(pinnedRemoval.evidence)) {
+                    throw new Error("Source proof scope or contents changed after the cleanup journal.");
+                }
+                await safeAncestors(root);
+                await assertFences();
+            });
             if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root)))
                 throw new Error("Git did not complete the exact worktree removal");
             await assertFences();

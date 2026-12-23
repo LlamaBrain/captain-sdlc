@@ -18,13 +18,22 @@ permissions:
 
 jobs:
   plugin:
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            name: plugin (ubuntu-latest)
+          - os: windows-latest
+            name: plugin (windows-latest)
+            shard: 1/2
+          - os: windows-latest
+            name: plugin (windows-latest, shard 2/2)
+            shard: 2/2
     runs-on: ${{ matrix.os }}
-    # The Windows tests and both packaged smoke suites can exceed 45 minutes.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 70 || 45 }}
+    # Run the native Windows test files across two runners and reserve time for packaged smokes.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 100 || 45 }}
     defaults:
       run:
         working-directory: plugins/captain-sdlc
@@ -43,6 +52,18 @@ jobs:
           dotnet-version: 8.0.x
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
-      - run: npm run smoke
-      - run: npm run smoke:merge
+      - if: runner.os != 'Windows'
+        run: npm test
+      - name: Run native Windows test shard
+        if: runner.os == 'Windows'
+        env:
+          CAPTAIN_TEST_SHARD: ${{ matrix.shard }}
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --import tsx --test --test-concurrency=4 "--test-shard=$env:CAPTAIN_TEST_SHARD" --test-reporter=tap 'tests/*.test.ts'
+          exit $LASTEXITCODE
+      - if: matrix.shard != '2/2'
+        run: npm run smoke
+      - if: matrix.shard != '2/2'
+        run: npm run smoke:merge

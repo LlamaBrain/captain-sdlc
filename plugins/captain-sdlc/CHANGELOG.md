@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- Retire verified hydrated Git LFS checkouts through native Git with a bundled clean-only pointer formatter and repository filter commands disabled (v0.15.5).
+- Exercise native Windows Git LFS ACL inheritance without PowerShell module autoloading and split the Windows CI test files across two runners (v0.15.5).
 - Identify a divergent destination HEAD in the Git LFS recovery refusal while preserving its current commit (v0.15.4).
 - Recover a journaled Git LFS fast-forward after an unrelated Begin and preserve unowned index locks and changed inputs (v0.15.3).
 - Preserve scoped prepared-commit recovery alongside isolated LFS status and capture the fixture's index without refreshing it (v0.15.2).

@@ -6,6 +6,7 @@ import { constants, createReadStream, type BigIntStats } from "node:fs";
 import { copyFile, cp, lstat, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { approvedPlanDigest } from "./lifecycle.js";
 import { isNamedIntentBranch } from "./intent-display.js";
@@ -13,10 +14,12 @@ import type { CommitPolicy, GateRunner, ProjectPolicy, HitlCheck } from "./lifec
 import { compileSafeRegex, parseStrictSemVer, subjectVersion } from "./validation.js";
 import { bookkeepingCaptured, bookkeepingPathAllowedCore, bookkeepingSubjectAllowed, bookkeepingTextAllowed, validateBookkeepingPolicy } from "./bookkeeping.js";
 import { captureOutputRetention, outputPathExcluded } from "./output-retention.js";
-import { safeGitStatus, safeGitDiffNames, safeGitDiffRaw, safeGitDiffHeadRaw, safeGitDiagnosticStatusRaw, safeGitJournalStatusRaw, safeGitUnmergedNames } from "./git-safe-status.js";
+import { listIndexedLfs, safeGitStatus, safeGitDiffNames, safeGitDiffRaw, safeGitDiffHeadRaw, safeGitDiagnosticStatusRaw, safeGitJournalStatusRaw, safeGitUnmergedNames } from "./git-safe-status.js";
 import { populateLfsWorktree } from "./git-lfs-checkout.js";
+import { assertVisibleFastForwardIndex } from "./git-lfs-fastforward.js";
 import { stageLfsSelection } from "./git-lfs-stage.js";
-import { completeWorktreeCreation, readWorktreeCreation, readWorktreeRegistration, reserveWorktreeCreation, storageRegistrationId, type WorktreeCreation } from "./worktree-storage.js";
+import { formatLfsPointer, verifyLfsObject } from "./lfs.js";
+import { completeWorktreeCreation, readWorktreeCreation, readWorktreeRegistration, reserveWorktreeCreation, storageRegistrationId, type WorktreeCreation, type WorktreeRegistration } from "./worktree-storage.js";
 
 const exec = promisify(execFile), maxGitBuffer = 10 * 1024 * 1024, maxPolicyInput = 1024 * 1024;
 const defaultCommitPolicy: CommitPolicy = { conventional: true, require_version_suffix: true, version_file: "VERSION", version_surfaces: [{ path: "VERSION", pattern: "(?m)^(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)\\s*$" }], changelog_files: ["CHANGELOG.md"] };
@@ -47,13 +50,18 @@ const readOnlyGit = new AsyncLocalStorage<boolean>();
 export function withReadOnlyGit<T>(read: () => Promise<T>): Promise<T> {
   return readOnlyGit.run(true, read);
 }
-async function gitInvocation(args: string[], cwd: string, temporaryIndex?: string, timeout?: number) {
+async function gitInvocation(args: string[], cwd: string, temporaryIndex?: string, timeout?: number, retirementAttributeHead?: string) {
   const controls = await gitControls(), env = scrubbedEnvironment();
   if (temporaryIndex) env.GIT_INDEX_FILE = temporaryIndex;
   if (timeout) env.GH_PROMPT_DISABLED = "1";
   if (readOnlyGit.getStore()) {
     env.GIT_NO_LAZY_FETCH = "1";
     env.GIT_OPTIONAL_LOCKS = "0";
+  }
+  if (retirementAttributeHead) {
+    env.GIT_ATTR_SOURCE = retirementAttributeHead;
+    env.GIT_ALLOW_PROTOCOL = "";
+    for (const key of Object.keys(env)) if (/^NODE_/i.test(key)) delete env[key];
   }
   const command = args[0] === "--no-optional-locks" ? args[1] : args[0];
   const lfsControls = command === "config" ? [] : [
@@ -76,6 +84,59 @@ export async function gitForGitHub(args: ["fetch" | "push", ...string[]], cwd: s
     }
     throw error;
   }
+}
+
+export function retirementLfsFilterCommand(executable: string, script: string): string {
+  if (executable.includes("%") || script.includes("%")) throw new Error("Git LFS retirement driver paths cannot contain a percent character.");
+  const quote = (value: string) => "'" + (process.platform === "win32" ? value.replaceAll("\\", "/") : value)
+    .replaceAll("'", "'\\''") + "'";
+  return quote(executable) + " " + quote(script);
+}
+
+async function verifiedLfsRetirementDriver(root: string, common: string) {
+  const storage = await git(["config", "--get-all", "lfs.storage"], root).catch(error => {
+    if (error.code === 1) return undefined;
+    throw error;
+  });
+  if (storage !== undefined) throw new Error("Explicit lfs.storage is unsupported for Git LFS retirement.");
+  const selected = await listIndexedLfs(root, git), verified = new Set<string>();
+  const objects = path.join(common, "lfs", "objects");
+  for (const item of selected) {
+    if (!item.pointer.equals(formatLfsPointer(item))) throw new Error("Git LFS retirement requires canonical indexed pointers.");
+    const identity = item.oid + ":" + item.size;
+    if (item.size && !verified.has(identity)) {
+      await verifyLfsObject(objects, item);
+      verified.add(identity);
+    }
+  }
+  const script = fileURLToPath(new URL("../scripts/lfs-retirement-clean.mjs", import.meta.url));
+  const scriptInfo = await lstat(script);
+  if (!scriptInfo.isFile() || scriptInfo.isSymbolicLink() || path.relative(script, await realpath(script))) {
+    throw new Error("Git LFS retirement requires Captain's packaged clean driver.");
+  }
+  return retirementLfsFilterCommand(process.execPath, script);
+}
+
+/** Retire through Git's native cleanliness, lock and worktree checks. */
+export async function removeVerifiedWorktree(registration: WorktreeRegistration, head: string, validate: () => Promise<void>) {
+  const { worktree_path: root, branch, common_git_dir: common, git_dir: gitDir, project_root: primary } = registration;
+  return withReadOnlyGit(async () => {
+    await assertWorktreeBinding(root, branch, common, head, false, gitDir);
+    const usesLfs = await assertSafeGitAttributesAtCommit(root, head);
+    await assertSafeGitAttributesInWorktree(root, await trackedWorktreePaths(root));
+    const clean = usesLfs ? await verifiedLfsRetirementDriver(root, common) : undefined;
+    await validate();
+    const names = await gitRaw(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"], root)
+      .catch(error => { if (error.code === 1) return ""; throw error; });
+    const overrides = [...new Set(names.split("\0").filter(Boolean))].flatMap(key => [
+      "-c", key + "=", "-c", key.replace(/\.(clean|smudge|process)$/, ".required") + "=false",
+    ]);
+    if (clean) overrides.push("-c", "filter.lfs.required=true", "-c", "filter.lfs.process=" + clean);
+    await assertVisibleFastForwardIndex(root, gitRaw, "Worktree retirement");
+    await assertSafeGitMetadataAttributes(primary);
+    await assertSafeGitAttributesInWorktree(root, await trackedWorktreePaths(root));
+    await gitInvocation([...overrides, "worktree", "remove", root], primary, undefined, undefined, head);
+  });
 }
 export async function prepareGitTransaction(cwd: string) {
   const controls = gitControlArgs(await gitControls());
