@@ -27319,7 +27319,7 @@ var StdioServerTransport = class {
 import { fileURLToPath } from "node:url";
 import os7 from "node:os";
 import path31 from "node:path";
-import { randomUUID as randomUUID8 } from "node:crypto";
+import { randomUUID as randomUUID9 } from "node:crypto";
 
 // src/bookkeeping-finalization.ts
 init_authority();
@@ -27827,7 +27827,7 @@ async function assertExpectedBinding(worktree, expected) {
 
 // src/merge-workflow.ts
 init_authority();
-import { createHash as createHash20, randomBytes as randomBytes2, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash21, randomBytes as randomBytes2, randomUUID as randomUUID7 } from "node:crypto";
 import os5 from "node:os";
 import { lstat as lstat13, mkdtemp as mkdtemp4, readFile as readFile11, readdir as readdir14, realpath as realpath11, rm as rm4 } from "node:fs/promises";
 import path24 from "node:path";
@@ -27841,7 +27841,7 @@ init_lifecycle();
 init_workspace();
 init_worktree_storage();
 init_output_retention();
-import { createHash as createHash18, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash19, randomUUID as randomUUID6 } from "node:crypto";
 import { lstat as lstat11, mkdir as mkdir5, readFile as readFile10, readdir as readdir13, realpath as realpath9, writeFile as writeFile5 } from "node:fs/promises";
 import path21 from "node:path";
 import os3 from "node:os";
@@ -28816,8 +28816,17 @@ var WorktreeCompaction = class {
   }
 };
 
+// src/storage-activity.ts
+import { createHash as createHash18, randomUUID as randomUUID5 } from "node:crypto";
+init_authority();
+init_worktree_storage();
+function ordinaryStorageMutationId(registration) {
+  const identity = storageRegistrationId(registration.common_git_dir, registration.worktree_path);
+  return createHash18("sha256").update(`ordinary-storage-mutation\0${identity}`).digest("hex");
+}
+
 // src/worktree-cleanup.ts
-var digest10 = (value) => createHash18("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
+var digest10 = (value) => createHash19("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 var same3 = (a, b) => process.platform === "win32" ? path21.resolve(a).toLowerCase() === path21.resolve(b).toLowerCase() : path21.resolve(a) === path21.resolve(b);
 var within2 = (root, child) => {
   const relative2 = path21.relative(path21.resolve(root), path21.resolve(child));
@@ -29073,7 +29082,8 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
       const owners = await completedOwners(dataRoot, root, registration.intent_id, registration.common_git_dir);
       const originalAttempt = await readOptional(dataRoot, "worktree-cleanup-attempts", id2);
       const attempt = { schema_version: 1, cleanup_id: id2, registration, head };
-      const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...owners.map((owner) => digest10(`worktree-mutation\0${owner.runId}`))].sort();
+      const mutationIds = owners.length ? owners.map((owner) => digest10(`worktree-mutation\0${owner.runId}`)) : [ordinaryStorageMutationId(registration)];
+      const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...mutationIds].sort();
       for (const leaseId of leaseIds) {
         const existing = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId);
         if (existing?.state === "held" && (!originalAttempt || digest10(originalAttempt) !== digest10(attempt))) throw new Error("worktree branch or mutation authority is leased without a matching original cleanup attempt journal");
@@ -29095,7 +29105,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
           await releaseAuthorizedLeaseAtGeneration(dataRoot, leaseId, id2, payload.leaseToken, stale.revision, digest10({ leaseId, revision: stale.revision, state: "held", payload }));
         }
         await assertAuthority();
-        const token = randomUUID5();
+        const token = randomUUID6();
         await acquireAuthorizedLease(dataRoot, leaseId, { intentId: id2, leaseToken: token, operation: "worktree-cleanup", ownerPid: process.pid, ownerHost: os3.hostname() });
         held.push({ id: leaseId, token });
       }
@@ -29336,8 +29346,8 @@ async function assertStashContents(worktree, stash, oid3) {
 
 // src/merge-lease-closure.ts
 init_authority();
-import { createHash as createHash19 } from "node:crypto";
-var hash7 = (value) => createHash19("sha256").update(value).digest("hex");
+import { createHash as createHash20 } from "node:crypto";
+var hash7 = (value) => createHash20("sha256").update(value).digest("hex");
 var binding = (leaseId, revision, payload) => hash7(JSON.stringify({ leaseId, revision, state: "held", payload }));
 async function captureMergeLeaseGeneration(dataRoot, leaseId, owner, token) {
   const lease = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, leaseId);
@@ -29979,7 +29989,7 @@ var MergeWorkflowError = class extends Error {
     this.name = "MergeWorkflowError";
   }
 };
-var hash8 = (text2) => createHash20("sha256").update(text2).digest("hex");
+var hash8 = (text2) => createHash21("sha256").update(text2).digest("hex");
 var digest11 = (value) => hash8(JSON.stringify(value));
 var samePath8 = (left, right) => process.platform === "win32" ? path24.resolve(left).toLowerCase() === path24.resolve(right).toLowerCase() : path24.resolve(left) === path24.resolve(right);
 var safeId4 = (id2) => {
@@ -30066,7 +30076,7 @@ var MergeWorkflowStore = class {
   }
   async prep(args) {
     this.session(args.session_id);
-    const mergeId = safeId4(args.merge_id ?? `merge-${randomUUID6()}`);
+    const mergeId = safeId4(args.merge_id ?? `merge-${randomUUID7()}`);
     let durableMergeId;
     try {
       return await this.lock(mergeId, args.session_id, async (assertOperation, activity) => {
@@ -30981,7 +30991,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       throw new Error("Topic ref retirement needs the exact removed-worktree receipt.");
     }
     const branchLease = resourceId(record3.source_binding.commonGitDir, record3.source_binding.branch);
-    const token = randomUUID6();
+    const token = randomUUID7();
     await assertOperation();
     await acquireAuthorizedLease(this.dataRoot, branchLease, {
       intentId: record3.merge_id,
@@ -31515,7 +31525,7 @@ Captain-Retirement: ${nonce}`.trimStart();
     }
   }
   async lock(id2, session, action3) {
-    const leaseId = hash8(`merge-operation\0${id2}`), leaseToken = randomUUID6(), payload = { intentId: id2, leaseToken, sessionId: session, operation: "integration", ownerPid: process.pid, ownerHost: os5.hostname() };
+    const leaseId = hash8(`merge-operation\0${id2}`), leaseToken = randomUUID7(), payload = { intentId: id2, leaseToken, sessionId: session, operation: "integration", ownerPid: process.pid, ownerHost: os5.hostname() };
     if (this.activeOperations.has(leaseId)) throw new Error("merge operation is already active in this process");
     this.activeOperations.add(leaseId);
     try {
@@ -31566,7 +31576,7 @@ Captain-Retirement: ${nonce}`.trimStart();
         if (owner.branch !== record3.source_binding.branch || !samePath8(owner.commonGitDir, record3.source_binding.commonGitDir) || !samePath8(owner.gitDir, record3.source_binding.gitDir)) throw new Error("source Captain owner Git binding diverged");
         const fenceId = hash8(`worktree-mutation\0${owner.runId}`);
         if (held.some((lease) => lease.id === fenceId)) return;
-        const fence = { intentId: record3.merge_id, leaseToken: randomUUID6(), sessionId: record3.session_id, operation: "integration-worktree", ownerPid: process.pid, ownerHost: os5.hostname(), mergeOperationToken: activity.token };
+        const fence = { intentId: record3.merge_id, leaseToken: randomUUID7(), sessionId: record3.session_id, operation: "integration-worktree", ownerPid: process.pid, ownerHost: os5.hostname(), mergeOperationToken: activity.token };
         await acquire(fenceId, fence);
       };
       for (const owner of sourceOwners) {
@@ -31575,7 +31585,7 @@ Captain-Retirement: ${nonce}`.trimStart();
         await reserveFence(run);
       }
       for (const binding3 of [record3.source_binding, record3.target_binding].sort((a, b) => resourceId(a.commonGitDir, a.branch).localeCompare(resourceId(b.commonGitDir, b.branch)))) {
-        const id2 = resourceId(binding3.commonGitDir, binding3.branch), payload = { intentId: record3.merge_id, leaseToken: randomUUID6(), sessionId: record3.session_id, operation: "integration-branch", commonGitDir: binding3.commonGitDir, targetBranch: binding3.branch, targetOid: binding3.head, ownerPid: process.pid, ownerHost: os5.hostname(), mergeOperationToken: activity.token };
+        const id2 = resourceId(binding3.commonGitDir, binding3.branch), payload = { intentId: record3.merge_id, leaseToken: randomUUID7(), sessionId: record3.session_id, operation: "integration-branch", commonGitDir: binding3.commonGitDir, targetBranch: binding3.branch, targetOid: binding3.head, ownerPid: process.pid, ownerHost: os5.hostname(), mergeOperationToken: activity.token };
         let existing;
         try {
           existing = await readAuthorizedLease(this.dataRoot, id2);
@@ -31854,7 +31864,7 @@ init_workspace();
 init_intent_display();
 init_lifecycle();
 init_run_validation();
-import { createHash as createHash21, randomUUID as randomUUID7 } from "node:crypto";
+import { createHash as createHash22, randomUUID as randomUUID8 } from "node:crypto";
 import { lstat as lstat14, readdir as readdir15, realpath as realpath12 } from "node:fs/promises";
 import os6 from "node:os";
 import path25 from "node:path";
@@ -31865,7 +31875,7 @@ var FailedBeginVerificationError = class extends Error {
     this.details = details;
   }
 };
-var hash9 = (value) => createHash21("sha256").update(value).digest("hex");
+var hash9 = (value) => createHash22("sha256").update(value).digest("hex");
 var digest12 = (value) => hash9(JSON.stringify(value));
 var samePath9 = (a, b) => path25.resolve(a).toLowerCase() === path25.resolve(b).toLowerCase();
 var safeId5 = (id2) => {
@@ -32421,7 +32431,7 @@ var BranchLeaseRecoveryStore = class {
       if (!marker || marker.recovery_id !== recoveryId || !this.recoverableGuard(previous, marker) || previous.revision === null) throw new Error("lease repossession Begin attempt owner is active or ambiguous");
       await releaseAuthorizedLeaseAtGeneration(this.dataRoot, id2, args.old_intent_id, previous.payload.leaseToken, previous.revision, generation2(id2, previous.revision, previous.payload));
     }
-    const payload = { intentId: args.old_intent_id, leaseToken: randomUUID7(), operation: selected ? "failed-begin-repossession-attempt" : "branch-repossession-attempt", sessionId: args.session_id, recoveryId, resourceGeneration: args.resource_generation, ownerHost: os6.hostname(), ownerPid: process.pid };
+    const payload = { intentId: args.old_intent_id, leaseToken: randomUUID8(), operation: selected ? "failed-begin-repossession-attempt" : "branch-repossession-attempt", sessionId: args.session_id, recoveryId, resourceGeneration: args.resource_generation, ownerHost: os6.hostname(), ownerPid: process.pid };
     await acquireAuthorizedLease(this.dataRoot, id2, payload);
     const snapshot2 = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, id2);
     if (!snapshot2 || snapshot2.state !== "held" || snapshot2.revision === null || digest12(snapshot2.payload) !== digest12(payload)) throw new Error("lease repossession Begin attempt generation changed");
@@ -32688,20 +32698,20 @@ var readLeaseInventory = leaseInventory;
 
 // src/target-diagnostics.ts
 import path27 from "node:path";
-import { createHash as createHash23 } from "node:crypto";
+import { createHash as createHash24 } from "node:crypto";
 init_intent_display();
 init_lifecycle();
 
 // src/target-dirt.ts
 init_bookkeeping();
 init_workspace();
-import { createHash as createHash22 } from "node:crypto";
+import { createHash as createHash23 } from "node:crypto";
 import { lstat as lstat15, open as open3 } from "node:fs/promises";
 import path26 from "node:path";
 var notebook = ".captain-sdlc/notebook/";
 var maxNotebookBytes = 1024 * 1024;
 var operationMarkers = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer", "index.lock"];
-var sha2562 = (bytes) => createHash22("sha256").update(bytes).digest("hex");
+var sha2562 = (bytes) => createHash23("sha256").update(bytes).digest("hex");
 function changes2(raw) {
   return raw.split("\0").filter(Boolean).map((row) => {
     const [index_status, worktree_status] = row;
@@ -32924,7 +32934,7 @@ var action2 = (tool, args, guidance3) => ({ tool, arguments: args, guidance: gui
 var validTime = (time3) => typeof time3 === "string" && /^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d\.\d{3}Z$/.test(time3) ? time3 : null;
 function restrictHolderEvidence(value) {
   const { holder_id, ...summary } = value;
-  const holder_key = safeId6(holder_id) ? createHash23("sha256").update(holder_id).digest("hex").slice(0, 12) : void 0;
+  const holder_key = safeId6(holder_id) ? createHash24("sha256").update(holder_id).digest("hex").slice(0, 12) : void 0;
   return { ...summary, ...holder_key ? { holder_key } : {} };
 }
 async function verifyRef(worktree, fullRef) {
@@ -33157,13 +33167,13 @@ init_intent_display();
 
 // src/repository-audit.ts
 init_authority();
-import { createHash as createHash24 } from "node:crypto";
+import { createHash as createHash25 } from "node:crypto";
 import { lstat as lstat16, realpath as realpath13 } from "node:fs/promises";
 import path28 from "node:path";
 init_intent_display();
 init_lifecycle();
 init_workspace();
-var hash10 = (input) => createHash24("sha256").update(input).digest("hex");
+var hash10 = (input) => createHash25("sha256").update(input).digest("hex");
 var digest13 = (value) => hash10(JSON.stringify(value));
 var samePath11 = (a, b) => process.platform === "win32" ? path28.resolve(a).toLowerCase() === path28.resolve(b).toLowerCase() : path28.resolve(a) === path28.resolve(b);
 var oid2 = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
@@ -33332,7 +33342,7 @@ async function readCaptainInventory(dataRoot, probeResource) {
   };
 }
 function authorityFingerprint(authority) {
-  const fingerprint = createHash24("sha256");
+  const fingerprint = createHash25("sha256");
   for (const record3 of authority.entries) fingerprint.update(JSON.stringify(record3)).update("\0");
   fingerprint.update("\0");
   for (const lease of authority.leases) fingerprint.update(JSON.stringify(lease)).update("\0");
@@ -33822,7 +33832,7 @@ async function lookupRepositoryIntent(dataRoot, { checkout, query }, operator) {
 
 // src/worktree-compaction-driver.ts
 init_lifecycle();
-import { createHash as createHash25 } from "node:crypto";
+import { createHash as createHash26 } from "node:crypto";
 
 // src/temporary-clone-inventory.ts
 init_authority();
@@ -33875,6 +33885,7 @@ async function assertCloneOuterBinding(dataRoot, registration, root, configuredS
   if (await gitRaw(["ls-files", "--stage", "-z", "--", name], checkout) || await gitRaw(["ls-tree", "-z", "HEAD", "--", name], checkout)) {
     throw new Error("Temporary clone overlaps tracked outer worktree content.");
   }
+  await directoryWitness(root);
   await git(["check-ignore", "--no-index", "--quiet", "--", `${name}/`], checkout);
 }
 async function exactCloneHead(root, gitDir) {
@@ -34004,7 +34015,7 @@ async function measureManagedClone(dataRoot, registration, root, options = {}) {
 }
 
 // src/worktree-compaction-driver.ts
-var digest14 = (value) => createHash25("sha256").update(value).digest("hex");
+var digest14 = (value) => createHash26("sha256").update(value).digest("hex");
 var pathKey7 = (value) => process.platform === "win32" ? value.toLowerCase() : value;
 function binding2(run, registration) {
   return { registration, ownerId: run.intentId, policy: run.policy, inventoryRoots: run.policy.retainedStorage?.inventoryRoots };
@@ -34174,7 +34185,7 @@ async function captainIssueIntent(store, { session_id, turn_id, project_root, pr
       targetOid = await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root);
       await repositoryIdentity(project_root, target_branch, targetOid);
     }
-    const intentId2 = `intent-${randomUUID8()}`;
+    const intentId2 = `intent-${randomUUID9()}`;
     return { intentId: intentId2, issuedAt: source?.recordedAt ?? (/* @__PURE__ */ new Date()).toISOString(), sessionId: session_id, turnId: turn_id, projectRoot: path31.resolve(project_root), prompt, ...task_id ? { taskId: task_id } : {}, ...resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId2, task_id, task_title, milestone), ...targetOid ? { targetBranch: target_branch, targetOid } : {} };
   });
   const intentId = issued.intentId;
@@ -34405,7 +34416,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.16.0" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.17.0" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

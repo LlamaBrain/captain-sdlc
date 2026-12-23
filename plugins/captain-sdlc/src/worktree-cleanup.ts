@@ -8,6 +8,7 @@ import { assertWorktreeBinding, gateRunner, git, gitRaw, primaryRepositoryRoot }
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { outputRoot } from "./output-retention.js";
 import { WorktreeCompaction } from "./worktree-compaction.js";
+import { ordinaryStorageMutationId } from "./storage-activity.js";
 
 export type CleanupCandidate = { registration: WorktreeRegistration; head: string; evidencePaths?: string[]; outputRoots?: string[]; retentionReason?: string };
 export type WorktreeCleanupResult = { removed_worktrees: string[]; retained_worktrees: Array<{ worktree: string; reason: string }>; evidence_root?: string; removed_heads?: Record<string, string> };
@@ -249,7 +250,8 @@ export async function cleanupRegisteredWorktrees(dataRoot: string, targetWorktre
       const owners = await completedOwners(dataRoot, root, registration.intent_id, registration.common_git_dir);
       const originalAttempt = await readOptional<CleanupAttempt>(dataRoot, "worktree-cleanup-attempts", id);
       const attempt = { schema_version: 1, cleanup_id: id, registration, head };
-      const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...owners.map(owner => digest(`worktree-mutation\0${owner.runId}`))].sort();
+      const mutationIds = owners.length ? owners.map(owner => digest(`worktree-mutation\0${owner.runId}`)) : [ordinaryStorageMutationId(registration)];
+      const leaseIds = [branchLeaseId(registration.common_git_dir, registration.branch), ...mutationIds].sort();
       // A rejected recovery must never manufacture the historical journal it lacked.
       for (const leaseId of leaseIds) {
         const existing = await readAuthorizedLeaseSnapshotReadOnly<any>(dataRoot, leaseId);

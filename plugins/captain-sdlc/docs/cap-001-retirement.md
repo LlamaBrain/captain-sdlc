@@ -70,9 +70,24 @@ For clone inventory, the same manifest can include `clones`, an array of up to f
 
 Iteration, Pause, Resume and terminal proof report retained and reclaimable logical bytes, recovered logical bytes, and budget pressure separately. Physical allocation can remain unknown. An omitted budget enables inventory and pending cleanup recovery. The next unrelated Begin recovers existing signed plans for the same repository. The existing `retirement_reference` file selection and `CAPTAIN_REFERENCE_ARCHIVE_ROOT` apply to matching historical generated files selected for archival.
 
-For a registered ordinary worktree, `worktree-storage resume` reports `retained_storage` when a signed output slot exists. It counts logical bytes in that slot, marks unknown nested repositories as unmeasured, and reports zero reclaimable and recovered bytes. The slot carries no per-generation producer proof.
+Ordinary projects can opt in by committing `.captain-sdlc/ordinary-storage.json` at the worktree's registered creation base.
 
-Ordinary `create` reports any signed pending compaction plan under `compaction_recovery` and continues an unrelated task. Replaying a blocked ordinary plan requires signed producer policy and an exclusive mutation fence shared by ordinary lifecycle commands. Shared retirement protects the pending plan's custody.
+```json
+{
+  "schema_version": 1,
+  "outputRoot": "artifacts/active",
+  "command": "node scripts/build-with-manifest.mjs",
+  "manifest": "artifacts/active/manifest.json",
+  "budgetBytes": 104857600,
+  "protectedPaths": ["artifacts/active/current-proof.json"]
+}
+```
+
+`worktree-storage checkpoint --worktree <checkout> --produce` runs the committed command and records the new files in its successful producer manifest. An opted-in `prepare-output` reserves the exact fixed slot and preserves its existing contents. The producer should write new generation paths. Captain keeps the newest verified generation, existing unproven files and registered dependencies. The budget uses logical bytes. Optional `inventoryRoots` add bounded observation. Declared temporary clones can join the retained inventory through the same producer manifest and signed clone verification. Optional `retirement_reference.files` use the existing `CAPTAIN_REFERENCE_ARCHIVE_ROOT` for selected historical artifacts.
+
+`checkpoint`, `pause`, `resume`, and ordinary terminal cleanup evaluate retained storage. A pause retains the task's branch reservation and writes a signed pause checkpoint. Unrelated `create` evaluates exact pending plans before allocating a worktree. It reports active, unknown and unverifiable ownership while continuing the unrelated task. A producer whose process stopped unexpectedly requires separate ownership verification because its child could outlive it. Shared retirement preserves pending compaction custody.
+
+Registered ordinary tasks without a producer policy can read `retained_storage` from `resume` for an existing signed output slot. This assessment reports zero reclaimable and recovered bytes. Unknown nested repositories are unmeasured.
 
 ## Legacy worktrees
 

@@ -74,6 +74,8 @@ async function assertCloneOuterBinding(dataRoot:string, registration:WorktreeReg
   if (await gitRaw(['ls-files','--stage','-z','--',name],checkout) || await gitRaw(['ls-tree','-z','HEAD','--',name],checkout)) {
     throw new Error('Temporary clone overlaps tracked outer worktree content.');
   }
+  // Git's directory-form ignore query requires a physical directory check first.
+  await directoryWitness(root);
   await git(['check-ignore','--no-index','--quiet','--',`${name}/`],checkout);
 }
 
