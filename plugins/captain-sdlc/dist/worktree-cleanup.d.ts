@@ -33,7 +33,7 @@ export type WorktreeCleanupCompletion = {
     worktree: string;
     head: string;
 };
-export declare const dirtyRetirementSourceReason = "Source worktree has local changes and must be clean before retirement.";
+export declare const dirtyRetirementSourceReason = "Source worktree must be clean before retirement. Local changes were detected.";
 /** A removal receipt is useful only while its retained report bytes still authenticate. */
 export declare function readWorktreeCleanupCompletion(dataRoot: string, registration: WorktreeRegistration, head: string, externalApproval?: CleanupApproval): Promise<WorktreeCleanupCompletion | undefined>;
 export declare function externalRetirementBucket(commonGitDir: string): string;

@@ -30893,7 +30893,7 @@ function ordinaryStorageMutationId(registration) {
 }
 
 // src/worktree-cleanup.ts
-var dirtyRetirementSourceReason = "Source worktree has local changes and must be clean before retirement.";
+var dirtyRetirementSourceReason = "Source worktree must be clean before retirement. Local changes were detected.";
 var digest10 = (value) => createHash23("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 var same3 = (a, b) => process.platform === "win32" ? path26.resolve(a).toLowerCase() === path26.resolve(b).toLowerCase() : path26.resolve(a) === path26.resolve(b);
 var within2 = (root, child) => {
@@ -37604,7 +37604,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.18.0" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.18.1" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

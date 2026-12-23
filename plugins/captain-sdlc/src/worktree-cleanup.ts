@@ -18,7 +18,7 @@ export type CleanupApproval = { target: Awaited<ReturnType<typeof assertWorktree
 type CleanupPlan = { schema_version: 1; cleanup_id: string; registration: WorktreeRegistration; head: string;
   target_worktree: string; target_branch: string; target_common_git_dir: string; target_head: string; evidence: EvidenceFile[] };
 export type WorktreeCleanupCompletion = { schema_version: 1; cleanup_id: string; plan_sha256: string; worktree: string; head: string };
-export const dirtyRetirementSourceReason = "Source worktree has local changes and must be clean before retirement.";
+export const dirtyRetirementSourceReason = "Source worktree must be clean before retirement. Local changes were detected.";
 type CleanupAttempt = { schema_version: 1; cleanup_id: string; registration: WorktreeRegistration; head: string };
 const digest = (value: unknown) => createHash("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 const same = (a: string, b: string) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);

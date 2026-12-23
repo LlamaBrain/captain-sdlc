@@ -205,7 +205,7 @@ test("external startup preserves live ownership, a dirty source, and a rewound d
   assert.equal(await git(f.target, "status", "--porcelain"), "");
   const [dirty] = await run("source-dirty");
   assert.equal(dirty.state, "blocked");
-  assert.equal(dirty.reason, "Source worktree has local changes and must be clean before retirement.");
+  assert.equal(dirty.reason, "Source worktree must be clean before retirement. Local changes were detected.");
   assert.equal(dirty.next_action, "Preserve or reconcile the source changes, then retry retirement from the retained checkout.");
   assert.equal(await readFile(path.join(f.source, "author.txt"), "utf8"), "dirty authored state\n");
   await git(f.source, "restore", "--source=HEAD", "--", "author.txt");

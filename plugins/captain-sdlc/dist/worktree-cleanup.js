@@ -9,7 +9,7 @@ import { readWorktreeRegistration, storageRegistrationId } from "./worktree-stor
 import { outputRoot } from "./output-retention.js";
 import { WorktreeCompaction } from "./worktree-compaction.js";
 import { ordinaryStorageMutationId } from "./storage-activity.js";
-export const dirtyRetirementSourceReason = "Source worktree has local changes and must be clean before retirement.";
+export const dirtyRetirementSourceReason = "Source worktree must be clean before retirement. Local changes were detected.";
 const digest = (value) => createHash("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 const same = (a, b) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 const within = (root, child) => { const relative = path.relative(path.resolve(root), path.resolve(child)); return relative === "" || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)); };
