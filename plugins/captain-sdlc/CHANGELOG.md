@@ -36,6 +36,9 @@
 
 ### Added
 
+- Coordinate native Git LFS worktree retirement with retained-storage compaction custody (v0.17.1).
+- Compact verified ordinary Git producer outputs in retained worktrees and recover interrupted ordinary storage checkpoints (v0.17.0).
+- Compact verified superseded generated output in retained worktrees and recover interrupted compaction during normal lifecycle operations (v0.16.0).
 - CAP-001 G05 adds signed Git LFS worktree checkout, staging, merge planning, and fast-forward recovery for canonical local LFS object storage. Captain validates LFS pointers and object contents while keeping repository-configured filters out of guarded operations (v0.15.0).
 - Run `npm run smoke:lfs` with Git LFS installed to verify the packaged MCP flow through readiness invalidation, recovery, and hydrated integration.
 

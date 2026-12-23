@@ -13,6 +13,7 @@ import { isNamedIntentBranch } from "./intent-display.js";
 import { compileSafeRegex, parseStrictSemVer, subjectVersion } from "./validation.js";
 import { bookkeepingCaptured, bookkeepingPathAllowedCore, bookkeepingSubjectAllowed, bookkeepingTextAllowed, validateBookkeepingPolicy } from "./bookkeeping.js";
 import { captureOutputRetention, outputPathExcluded } from "./output-retention.js";
+import { captureRetainedReferencePaths, captureRetainedStorage } from "./lifecycle-storage.js";
 import { listIndexedLfs, safeGitStatus, safeGitDiffNames, safeGitDiffRaw, safeGitDiffHeadRaw, safeGitDiagnosticStatusRaw, safeGitJournalStatusRaw, safeGitUnmergedNames } from "./git-safe-status.js";
 import { populateLfsWorktree } from "./git-lfs-checkout.js";
 import { assertVisibleFastForwardIndex } from "./git-lfs-fastforward.js";
@@ -347,6 +348,20 @@ export async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
     for (const scope of Object.keys(parsed.outputRetention.roots))
         if (!parsed.commands[scope])
             throw new Error(`output retention scope has no trusted command: ${scope}`);
+    if (raw.retainedStorage !== undefined) {
+        const retained = captureRetainedStorage(raw.retainedStorage, parsed.outputRetention, raw.outputRetention !== undefined, parsed.commands);
+        const mergePolicyPath = ".captain-sdlc/merge-policy.json";
+        const mergePolicyEntry = await git(["ls-tree", baseHead, "--", mergePolicyPath], projectRoot);
+        if (mergePolicyEntry) {
+            if (!/^100(?:644|755) blob /.test(mergePolicyEntry))
+                throw new Error("Retained reference policy requires a committed regular merge policy.");
+            const trustedMerge = parseObject(await boundedGitShow(projectRoot, `${baseHead}:${mergePolicyPath}`, "trusted merge policy"), "trusted merge policy");
+            const referencePaths = captureRetainedReferencePaths(trustedMerge.retirement_reference);
+            if (referencePaths.length)
+                retained.referencePaths = referencePaths;
+        }
+        parsed.retainedStorage = retained;
+    }
     return parsed;
 }
 /** Resolve the registered primary checkout, validating it against Git's common directory. */

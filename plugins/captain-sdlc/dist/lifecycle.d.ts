@@ -7,6 +7,7 @@ import { recordUserAuthorizations, type AuthorizationQuery } from "./user-author
 import { type UserRequestInput, type UserRequestQuery, type UserRequestStatus } from "./user-request.js";
 import { type UserRequestSourceQuery } from "./user-request-source.js";
 import { type OutputRetention } from "./output-retention.js";
+import { type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport } from "./lifecycle-storage.js";
 import { type DocumentationScope } from "./documentation-scope.js";
 export type Profile = "low" | "feature" | "pre-release";
 export type GateResult = {
@@ -86,6 +87,7 @@ export type ProjectPolicy = {
     commands: Record<string, string>;
     artifactPaths?: Record<string, string>;
     outputRetention?: OutputRetention;
+    retainedStorage?: RetainedStoragePolicy;
     redGate?: {
         expectedExitCodes: number[];
         outputPattern: string;
@@ -185,6 +187,7 @@ export type ResumeOperation = {
     turnId: string;
 };
 export type PauseHandoff = {
+    storage_compaction?: RetainedStorageReport;
     user_request?: UserRequestStatus;
     schemaVersion: 1;
     intentId: string;
@@ -276,6 +279,7 @@ export type TaskTicket = {
     policyCommandSha256: string;
 };
 export type Run = {
+    storage_compaction?: RetainedStorageReport;
     user_request?: UserRequestStatus;
     schemaVersion: 1 | 2;
     revision: number;
@@ -317,7 +321,7 @@ export type Run = {
     continuityState?: SourceState;
     evidence: Array<Record<string, unknown>>;
 };
-export type BeginInput = Omit<Run, "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
+export type BeginInput = Omit<Run, "storage_compaction" | "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
 export type CommitEvidence = {
     head: string;
     tree?: string;
@@ -357,6 +361,7 @@ export type SessionOwnerBinding = {
     owner: SessionOwner;
 };
 export type LifecycleHooks = {
+    retainedStorage?: RetainedLifecycleStorage;
     sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>;
     probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>;
     afterTerminalCommit?: (run: Run) => Promise<void>;
@@ -410,6 +415,16 @@ export declare class LifecycleStore {
     private readonly probe?;
     private readonly hooks?;
     constructor(dataRoot: string, runner: GateRunner, probe?: StateProbe | undefined, hooks?: LifecycleHooks | undefined);
+    resumeRepositoryCompactions(commonGitDir: string): Promise<{
+        intentId: string;
+        report: RetainedStorageReport;
+    }[]>;
+    private storageBlocker;
+    private compactRetainedStorage;
+    private retainedStorageResult;
+    private withRetainedStorageLease;
+    private runOutputScope;
+    private withOutputProducer;
     withSerializedBeginAttempt<T>(intentId: string, action: () => Promise<T>): Promise<T>;
     withBeginAttemptGate<T>(intentId: string, action: () => Promise<T>): Promise<T>;
     diagnoseBegin(args: BeginDiagnosticArgs): Promise<{
@@ -600,7 +615,7 @@ export declare class LifecycleStore {
         runId: string;
         sessionId: string;
         status: "paused" | "green";
-        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
         owner: {
             pid?: number | undefined;
             host?: string | undefined;
@@ -615,7 +630,7 @@ export declare class LifecycleStore {
         runId: string;
         sessionId: string;
         status: "running" | "red";
-        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
         owner: {
             pid?: number | undefined;
             host?: string | undefined;
