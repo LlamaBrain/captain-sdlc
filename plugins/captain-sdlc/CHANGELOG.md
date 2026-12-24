@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- Scope automatic task lookup to the selected Git repository and qualify external retirement fixtures from deep Windows worktrees (v0.18.4).
+
 - Register the prompt, mutation, and completion hooks in Codex matcher groups, preserve Windows hook process status, and start MCP from the selected installed package (v0.18.3).
 
 - Identify a dirty source in worktree retirement while preserving the existing cleanliness diagnostic (v0.18.1).
