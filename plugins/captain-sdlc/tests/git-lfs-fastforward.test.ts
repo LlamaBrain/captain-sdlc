@@ -8,11 +8,16 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { stoppedOwnerPid } from "./fixtures/stopped-owner.js";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { MergeWorkflowStore } from "../src/merge-workflow.js";
+import { recordExternalRetirement } from "../src/external-retirement.js";
 import { applyLfsFastForward, moveWindowsDirectoryNoReplace, prepareLfsFastForward } from "../src/git-lfs-fastforward.js";
-import { ensureWorktree, git as captainGit, readOnlyWorktreeStatus } from "../src/workspace.js";
+import { LifecycleStore } from "../src/lifecycle.js";
+import { captainBegin, captainIssueIntent } from "../src/server.js";
+import { recordUserAuthorizations } from "../src/user-authorization.js";
+import { ensureWorktree, git as captainGit, loadPolicy, readOnlyWorktreeStatus, repositoryIdentity } from "../src/workspace.js";
 import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion } from "../src/worktree-cleanup.js";
 import { readWorktreeRegistration } from "../src/worktree-storage.js";
 import { formatLfsPointer } from "../src/lfs.js";
@@ -26,7 +31,7 @@ const newAsset = Buffer.from(Array.from({ length: 512 }, (_, i) => (i * 23 + 5) 
 const newFile = Buffer.from("new LFS asset\0\xff", "latin1");
 const ok = { exitCode: 0, stdout: "gate", stderr: "" };
 
-async function fixture(t: TestContext, withoutAssets = false, lockable = false, registered = false) {
+async function fixture(t: TestContext, withoutAssets = false, lockable = false, registered = false, managedProof?: string, sourceChanges: "mixed" | "single-asset" = "mixed") {
   const container = await mkdtemp(path.join(tmpdir(), "captain-lfs-ff-"));
   t.after(async () => { assert.equal(path.dirname(container), path.resolve(tmpdir())); assert.ok(path.basename(container).startsWith("captain-lfs-ff-")); await rm(container, { recursive: true, force: true }); });
   const target = path.join(container, "target"), data = path.join(container, "authority");
@@ -36,6 +41,7 @@ async function fixture(t: TestContext, withoutAssets = false, lockable = false, 
   await mkdir(path.join(target, ".captain-sdlc")); await mkdir(path.join(target, "assets"));
   await writeFile(path.join(target, ".captain-sdlc", "codex-policy.json"), JSON.stringify({ profile: "low", visualRequired: false,
     commands: { build: "build", ticket: "ticket", "feature-smoke": "smoke", "affected-regression": "regression" },
+    ...(managedProof ? { artifactPaths: { build: managedProof }, outputRetention: { schema_version: 1, roots: { build: ["artifacts/build"] } } } : {}),
     commit: { conventional: true, require_version_suffix: false, require_task_trailer: false, version_file: "VERSION", version_surfaces: [], changelog_files: ["CHANGELOG.md"] } }));
   await writeFile(path.join(target, ".captain-sdlc", "merge-policy.json"), JSON.stringify({ schema_version: 1, strictness: "low" }));
   await writeFile(path.join(target, ".gitignore"), ".captain-sdlc/worktrees/\nassets/ignored.uasset\n" + (registered ? "artifacts/\n" : ""));
@@ -48,11 +54,18 @@ async function fixture(t: TestContext, withoutAssets = false, lockable = false, 
   else await git(target, "worktree", "add", "-b", "task", source);
   if (!withoutAssets) {
     if (lockable && process.platform === "win32") for (const name of ["changed.uasset", "deleted.uasset"]) await chmod(path.join(source, "assets", name), 0o666);
-    await writeFile(path.join(source, "assets", "changed.uasset"), newAsset); await writeFile(path.join(source, "assets", "added.uasset"), newFile);
-    await unlink(path.join(source, "assets", "deleted.uasset")); await git(source, "add", "assets");
+    await writeFile(path.join(source, "assets", "changed.uasset"), newAsset);
+    if (sourceChanges === "mixed") {
+      await writeFile(path.join(source, "assets", "added.uasset"), newFile);
+      await unlink(path.join(source, "assets", "deleted.uasset"));
+    }
+    await git(source, "add", "assets");
   }
-  await writeFile(path.join(source, "normal.txt"), "new\n");
-  await git(source, "add", "normal.txt"); await git(source, "commit", "-m", "feat(test): update LFS fixture");
+  if (sourceChanges === "mixed") {
+    await writeFile(path.join(source, "normal.txt"), "new\n");
+    await git(source, "add", "normal.txt");
+  }
+  await git(source, "commit", "-m", "feat(test): update LFS fixture");
   const newHead = await git(source, "rev-parse", "HEAD"), store = new MergeWorkflowStore(data, async () => ok);
   const args = { source_worktree: source, target_worktree: target, target_branch: "main", session_id: "ff-session" };
   return { container, target, source, data, oldHead, newHead, store, args };
@@ -170,6 +183,81 @@ test("fixed LFS retirement formatter hashes pointer-shaped payloads and rejects 
     assert.deepEqual(refused.status, [1, null]);
     assert.equal(refused.output.includes(Buffer.from("status=success\n")), false);
   }
+});
+
+// Native Git and signed recovery checks can take several minutes on hosted Windows workers.
+for (const scenario of ["a shared archive scope", "distinct external proof", "disjoint approved proof"] as const) test(`paired startup preserves the source and reconciles signed LFS retirement with ${scenario}`, { timeout: 420_000 }, async t => {
+  const managedProof = scenario === "disjoint approved proof" ? "artifacts/managed-proof.json" : undefined;
+  const f = await fixture(t, false, false, true, managedProof, "single-asset");
+  assert.equal(await git(f.source, "diff", "--name-only", f.oldHead, f.newHead), "assets/changed.uasset",
+    "paired startup should isolate recovery of one hydrated LFS change");
+  const externalEvidence = scenario !== "a shared archive scope";
+  const externalProof = "artifacts/external-proof.json", proofBytes = "distinct signed external proof\n";
+  if (externalEvidence) {
+    await mkdir(path.dirname(path.join(f.source, externalProof)));
+    await writeFile(path.join(f.source, externalProof), proofBytes);
+  }
+  if (managedProof) await writeFile(path.join(f.source, managedProof), "distinct signed managed proof\n");
+  const ready = await f.store.prep(f.args);
+  const back = { merge_id: ready.merge_id, session_id: f.args.session_id };
+  const interrupted = interruptOnce(f.store, "ref");
+  await assert.rejects(f.store.back(back), /simulated interruption: ref/);
+  assert.equal(interrupted(), true);
+  const pending = await f.store.status(back);
+  assert.equal(pending.state, "integrating");
+  assert.ok(pending.lfs_fast_forward);
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), f.newHead);
+  assert.deepEqual(await readFile(path.join(f.source, "assets", "changed.uasset")), newAsset);
+
+  const scope = { source_worktree: f.source, source_head: f.newHead, target_worktree: f.target, target_branch: "main", integrated_head: f.newHead,
+    ...(externalEvidence ? { evidence_paths: [externalProof] } : {}) };
+  const [approval] = await recordUserAuthorizations(f.data, { projectRoot: f.target, sessionId: "operator", turnId: "approve-external-retirement",
+    source: "UserPromptSubmit", prompt: `Approve external worktree retirement ${JSON.stringify(scope)}` });
+  assert.ok(approval);
+  const externalRequest = { ...scope, authorization_id: approval.id };
+  const recorded = await recordExternalRetirement(f.data, externalRequest);
+  const start = async (tag: string) => {
+    const lifecycle = new LifecycleStore(f.data, async () => ok);
+    const objective = "Implement an independent fixture task";
+    const intent = await captainIssueIntent(lifecycle, { session_id: `new-lfs-task-${tag}`, turn_id: "start", project_root: f.target, prompt: objective });
+    return captainBegin(lifecycle, { intent_id: intent.intent_id, objective, project_root: f.target },
+      { ensureWorktree, repositoryIdentity, loadPolicy, storageDataRoot: f.data });
+  };
+  const first = await start("first");
+  assert.equal(first.status, "running");
+  const managed = await f.store.status(back);
+  assert.equal(managed.state, "merged", "external retirement removed the source needed to reconcile the signed LFS journal");
+  const blocked = (first as Record<string, unknown>).external_retirement_recovery as Array<{ operation_id: string; state: string; reason: string }>;
+  assert.equal(blocked[0].operation_id, recorded.operation_id);
+  assert.equal(blocked[0].state, "blocked");
+  assert.match(blocked[0].reason, /still needs this checkout/);
+  assert.deepEqual(await readFile(path.join(f.target, "assets", "changed.uasset")), newAsset);
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), f.newHead);
+  if (externalEvidence) assert.equal(await readFile(path.join(f.source, externalProof), "utf8"), proofBytes,
+    "managed integration retired the distinct proof before external cleanup could archive it");
+  const recovered = await start("later");
+  const results = (recovered as Record<string, unknown>).external_retirement_recovery as Array<{ operation_id: string; state: string; reason?: string }>;
+  assert.equal(results[0].operation_id, recorded.operation_id);
+  if (managedProof) {
+    assert.equal(results[0].state, "blocked");
+    assert.match(results[0].reason ?? "", /managed-proof\.json outside the external retirement approval/);
+    assert.match((await f.store.status(back)).cleanup?.retained_worktrees[0]?.reason ?? "", /signed external retirement .* exact destination and evidence/i);
+    assert.equal(await git(f.source, "rev-parse", "HEAD"), f.newHead);
+    assert.equal(await readFile(path.join(f.source, managedProof), "utf8"), "distinct signed managed proof\n");
+    assert.equal(await readFile(path.join(f.source, externalProof), "utf8"), proofBytes);
+    return;
+  }
+  assert.equal(results[0].state, "complete", results[0].reason);
+  const closed = await recordExternalRetirement(f.data, externalRequest);
+  assert.deepEqual(closed, { operation_id: recorded.operation_id, state: "complete" });
+  if (externalEvidence) {
+    const evidenceRoot = path.join(f.data, "worktree-evidence");
+    const [archive] = await readdir(evidenceRoot);
+    assert.equal(await readFile(path.join(evidenceRoot, archive, externalProof), "utf8"), proofBytes);
+  }
+  await assert.rejects(stat(f.source), { code: "ENOENT" });
+  const idle = await start("idle");
+  assert.equal((idle as Record<string, unknown>).external_retirement_recovery, undefined);
 });
 
 async function nestedFixture(t: TestContext) {
@@ -747,44 +835,6 @@ test("fast-forward publishes a self-contained index when the target used a split
   assert.equal(await git(f.target, "status", "--porcelain"), "");
   assert.deepEqual(await readFile(path.join(f.target, "assets", "changed.uasset")), newAsset);
 });
-
-async function stoppedOwnerPid(t: TestContext) {
-  if (process.platform !== "win32") {
-    const result = await exec(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { windowsHide: true });
-    return Number(result.stdout);
-  }
-  // A retained native handle prevents Windows recycling this exited PID during Git-heavy setup.
-  const script = [
-    "$ErrorActionPreference = 'Stop'", "$owner = $null", "try {",
-    "$start = New-Object System.Diagnostics.ProcessStartInfo",
-    "$start.FileName = $env:CAPTAIN_TEST_NODE",
-    "$start.Arguments = '-e \"process.exit(0)\"'",
-    "$start.UseShellExecute = $false", "$start.CreateNoWindow = $true",
-    "$owner = [System.Diagnostics.Process]::Start($start)", "$handle = $owner.Handle",
-    "$owner.WaitForExit()", "[Console]::Out.WriteLine($owner.Id)", "[Console]::Out.Flush()",
-    "[Console]::In.ReadLine() | Out-Null", "} finally { if ($null -ne $owner) { $owner.Dispose() } }",
-  ].join("; ");
-  const keeper = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, env: { ...process.env, CAPTAIN_TEST_NODE: process.execPath }, stdio: ["pipe", "pipe", "pipe"] });
-  const closed = once(keeper, "close");
-  t.after(async () => {
-    const timeout = setTimeout(() => { keeper.kill(); }, 10_000);
-    try { if (!keeper.stdin.destroyed) keeper.stdin.end("\n"); await closed; }
-    finally { clearTimeout(timeout); }
-  });
-  let output = "", errors = "";
-  keeper.stderr.on("data", value => { errors += value; });
-  return await new Promise<number>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("stopped-process handle keeper readiness timed out: " + errors)), 30_000);
-    const fail = (error: Error) => { clearTimeout(timeout); reject(error); };
-    keeper.stdout.on("data", value => {
-      output += value;
-      const match = /^([0-9]+)\r?\n/.exec(output);
-      if (match) { clearTimeout(timeout); resolve(Number(match[1])); }
-    });
-    keeper.once("error", fail);
-    keeper.once("close", () => fail(new Error("stopped-process handle keeper exited before readiness: " + errors)));
-  });
-}
 
 async function interruptedFixture(t: TestContext, phase: string) {
   const f = await fixture(t);

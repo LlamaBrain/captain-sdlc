@@ -16,9 +16,9 @@ var __export = (target, all) => {
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
-    for (let key5 of __getOwnPropNames(from))
-      if (!__hasOwnProp.call(to, key5) && key5 !== except)
-        __defProp(to, key5, { get: () => from[key5], enumerable: !(desc = __getOwnPropDesc(from, key5)) || desc.enumerable });
+    for (let key6 of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key6) && key6 !== except)
+        __defProp(to, key6, { get: () => from[key6], enumerable: !(desc = __getOwnPropDesc(from, key6)) || desc.enumerable });
   }
   return to;
 };
@@ -167,15 +167,15 @@ var require_code = __commonJS({
       return JSON.stringify(x).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
     }
     exports.safeStringify = safeStringify;
-    function getProperty(key5) {
-      return typeof key5 == "string" && exports.IDENTIFIER.test(key5) ? new _Code(`.${key5}`) : _`[${key5}]`;
+    function getProperty(key6) {
+      return typeof key6 == "string" && exports.IDENTIFIER.test(key6) ? new _Code(`.${key6}`) : _`[${key6}]`;
     }
     exports.getProperty = getProperty;
-    function getEsmExportName(key5) {
-      if (typeof key5 == "string" && exports.IDENTIFIER.test(key5)) {
-        return new _Code(`${key5}`);
+    function getEsmExportName(key6) {
+      if (typeof key6 == "string" && exports.IDENTIFIER.test(key6)) {
+        return new _Code(`${key6}`);
       }
-      throw new Error(`CodeGen: invalid export name: ${key5}, use explicit $id name mapping`);
+      throw new Error(`CodeGen: invalid export name: ${key6}, use explicit $id name mapping`);
     }
     exports.getEsmExportName = getEsmExportName;
     function regexpCode(rx) {
@@ -802,11 +802,11 @@ var require_codegen = __commonJS({
       // returns code for object literal for the passed argument list of key-value pairs
       object(...keyValues) {
         const code = ["{"];
-        for (const [key5, value] of keyValues) {
+        for (const [key6, value] of keyValues) {
           if (code.length > 1)
             code.push(",");
-          code.push(key5);
-          if (key5 !== value || this.opts.es5) {
+          code.push(key6);
+          if (key6 !== value || this.opts.es5) {
             code.push(":");
             (0, code_1.addCodeArg)(code, value);
           }
@@ -1081,17 +1081,17 @@ var require_util = __commonJS({
       if (typeof schema === "boolean")
         return;
       const rules = self.RULES.keywords;
-      for (const key5 in schema) {
-        if (!rules[key5])
-          checkStrictMode(it, `unknown keyword: "${key5}"`);
+      for (const key6 in schema) {
+        if (!rules[key6])
+          checkStrictMode(it, `unknown keyword: "${key6}"`);
       }
     }
     exports.checkUnknownRules = checkUnknownRules;
     function schemaHasRules(schema, rules) {
       if (typeof schema == "boolean")
         return !schema;
-      for (const key5 in schema)
-        if (rules[key5])
+      for (const key6 in schema)
+        if (rules[key6])
           return true;
       return false;
     }
@@ -1099,8 +1099,8 @@ var require_util = __commonJS({
     function schemaHasRulesButRef(schema, RULES) {
       if (typeof schema == "boolean")
         return !schema;
-      for (const key5 in schema)
-        if (key5 !== "$ref" && RULES.all[key5])
+      for (const key6 in schema)
+        if (key6 !== "$ref" && RULES.all[key6])
           return true;
       return false;
     }
@@ -1678,8 +1678,8 @@ var require_defaults = __commonJS({
     function assignDefaults(it, ty) {
       const { properties, items } = it.schema;
       if (ty === "object" && properties) {
-        for (const key5 in properties) {
-          assignDefault(it, key5, properties[key5].default);
+        for (const key6 in properties) {
+          assignDefault(it, key6, properties[key6].default);
         }
       } else if (ty === "array" && Array.isArray(items)) {
         items.forEach((sch, i) => assignDefault(it, i, sch.default));
@@ -1722,12 +1722,12 @@ var require_code2 = __commonJS({
       });
     }
     exports.checkReportMissingProp = checkReportMissingProp;
-    function checkMissingProp({ gen, data, it: { opts } }, properties, missing4) {
-      return (0, codegen_1.or)(...properties.map((prop) => (0, codegen_1.and)(noPropertyInData(gen, data, prop, opts.ownProperties), (0, codegen_1._)`${missing4} = ${prop}`)));
+    function checkMissingProp({ gen, data, it: { opts } }, properties, missing5) {
+      return (0, codegen_1.or)(...properties.map((prop) => (0, codegen_1.and)(noPropertyInData(gen, data, prop, opts.ownProperties), (0, codegen_1._)`${missing5} = ${prop}`)));
     }
     exports.checkMissingProp = checkMissingProp;
-    function reportMissingProp(cxt, missing4) {
-      cxt.setParams({ missingProperty: missing4 }, true);
+    function reportMissingProp(cxt, missing5) {
+      cxt.setParams({ missingProperty: missing5 }, true);
       cxt.error();
     }
     exports.reportMissingProp = reportMissingProp;
@@ -2063,8 +2063,8 @@ var require_fast_deep_equal = __commonJS({
         for (i = length; i-- !== 0; )
           if (!Object.prototype.hasOwnProperty.call(b, keys[i])) return false;
         for (i = length; i-- !== 0; ) {
-          var key5 = keys[i];
-          if (!equal(a[key5], b[key5])) return false;
+          var key6 = keys[i];
+          if (!equal(a[key6], b[key6])) return false;
         }
         return true;
       }
@@ -2136,20 +2136,20 @@ var require_json_schema_traverse = __commonJS({
     function _traverse(opts, pre, post, schema, jsonPtr, rootSchema, parentJsonPtr, parentKeyword, parentSchema, keyIndex) {
       if (schema && typeof schema == "object" && !Array.isArray(schema)) {
         pre(schema, jsonPtr, rootSchema, parentJsonPtr, parentKeyword, parentSchema, keyIndex);
-        for (var key5 in schema) {
-          var sch = schema[key5];
+        for (var key6 in schema) {
+          var sch = schema[key6];
           if (Array.isArray(sch)) {
-            if (key5 in traverse.arrayKeywords) {
+            if (key6 in traverse.arrayKeywords) {
               for (var i = 0; i < sch.length; i++)
-                _traverse(opts, pre, post, sch[i], jsonPtr + "/" + key5 + "/" + i, rootSchema, jsonPtr, key5, schema, i);
+                _traverse(opts, pre, post, sch[i], jsonPtr + "/" + key6 + "/" + i, rootSchema, jsonPtr, key6, schema, i);
             }
-          } else if (key5 in traverse.propsKeywords) {
+          } else if (key6 in traverse.propsKeywords) {
             if (sch && typeof sch == "object") {
               for (var prop in sch)
-                _traverse(opts, pre, post, sch[prop], jsonPtr + "/" + key5 + "/" + escapeJsonPtr(prop), rootSchema, jsonPtr, key5, schema, prop);
+                _traverse(opts, pre, post, sch[prop], jsonPtr + "/" + key6 + "/" + escapeJsonPtr(prop), rootSchema, jsonPtr, key6, schema, prop);
             }
-          } else if (key5 in traverse.keywords || opts.allKeys && !(key5 in traverse.skipKeywords)) {
-            _traverse(opts, pre, post, sch, jsonPtr + "/" + key5, rootSchema, jsonPtr, key5, schema);
+          } else if (key6 in traverse.keywords || opts.allKeys && !(key6 in traverse.skipKeywords)) {
+            _traverse(opts, pre, post, sch, jsonPtr + "/" + key6, rootSchema, jsonPtr, key6, schema);
           }
         }
         post(schema, jsonPtr, rootSchema, parentJsonPtr, parentKeyword, parentSchema, keyIndex);
@@ -2206,10 +2206,10 @@ var require_resolve = __commonJS({
       "$dynamicAnchor"
     ]);
     function hasRef(schema) {
-      for (const key5 in schema) {
-        if (REF_KEYWORDS.has(key5))
+      for (const key6 in schema) {
+        if (REF_KEYWORDS.has(key6))
           return true;
-        const sch = schema[key5];
+        const sch = schema[key6];
         if (Array.isArray(sch) && sch.some(hasRef))
           return true;
         if (typeof sch == "object" && hasRef(sch))
@@ -2219,14 +2219,14 @@ var require_resolve = __commonJS({
     }
     function countKeys(schema) {
       let count = 0;
-      for (const key5 in schema) {
-        if (key5 === "$ref")
+      for (const key6 in schema) {
+        if (key6 === "$ref")
           return Infinity;
         count++;
-        if (SIMPLE_INLINED.has(key5))
+        if (SIMPLE_INLINED.has(key6))
           continue;
-        if (typeof schema[key5] == "object") {
-          (0, util_1.eachItem)(schema[key5], (sch) => count += countKeys(sch));
+        if (typeof schema[key6] == "object") {
+          (0, util_1.eachItem)(schema[key6], (sch) => count += countKeys(sch));
         }
         if (count === Infinity)
           return Infinity;
@@ -2415,8 +2415,8 @@ var require_validate = __commonJS({
     function schemaCxtHasRules({ schema, self }) {
       if (typeof schema == "boolean")
         return !schema;
-      for (const key5 in schema)
-        if (self.RULES.all[key5])
+      for (const key6 in schema)
+        if (self.RULES.all[key6])
           return true;
       return false;
     }
@@ -3259,8 +3259,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path38) {
-      let input = path38;
+    function removeDotSegments(path40) {
+      let input = path40;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3665,8 +3665,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path38 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path38 && path38 !== "/" ? path38 : void 0;
+        const path40 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path40 && path40 !== "/" ? path40 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -4443,7 +4443,7 @@ var require_core = __commonJS({
         }
       }
       // Adds schema to the instance
-      addSchema(schema, key5, _meta, _validateSchema = this.opts.validateSchema) {
+      addSchema(schema, key6, _meta, _validateSchema = this.opts.validateSchema) {
         if (Array.isArray(schema)) {
           for (const sch of schema)
             this.addSchema(sch, void 0, _meta, _validateSchema);
@@ -4457,15 +4457,15 @@ var require_core = __commonJS({
             throw new Error(`schema ${schemaId} must be string`);
           }
         }
-        key5 = (0, resolve_1.normalizeId)(key5 || id2);
-        this._checkUnique(key5);
-        this.schemas[key5] = this._addSchema(schema, _meta, key5, _validateSchema, true);
+        key6 = (0, resolve_1.normalizeId)(key6 || id2);
+        this._checkUnique(key6);
+        this.schemas[key6] = this._addSchema(schema, _meta, key6, _validateSchema, true);
         return this;
       }
       // Add schema that will be used to validate other schemas
       // options in META_IGNORE_OPTIONS are alway set to false
-      addMetaSchema(schema, key5, _validateSchema = this.opts.validateSchema) {
-        this.addSchema(schema, key5, true, _validateSchema);
+      addMetaSchema(schema, key6, _validateSchema = this.opts.validateSchema) {
+        this.addSchema(schema, key6, true, _validateSchema);
         return this;
       }
       //  Validate schema against its meta-schema
@@ -4621,14 +4621,14 @@ var require_core = __commonJS({
           let keywords = metaSchema;
           for (const seg of segments)
             keywords = keywords[seg];
-          for (const key5 in rules) {
-            const rule = rules[key5];
+          for (const key6 in rules) {
+            const rule = rules[key6];
             if (typeof rule != "object")
               continue;
             const { $data } = rule.definition;
-            const schema = keywords[key5];
+            const schema = keywords[key6];
             if ($data && schema)
-              keywords[key5] = schemaOrData(schema);
+              keywords[key6] = schemaOrData(schema);
           }
         }
         return metaSchema;
@@ -4701,10 +4701,10 @@ var require_core = __commonJS({
     Ajv2.MissingRefError = ref_error_1.default;
     exports.default = Ajv2;
     function checkOptions(checkOpts, options, msg, log = "error") {
-      for (const key5 in checkOpts) {
-        const opt = key5;
+      for (const key6 in checkOpts) {
+        const opt = key6;
         if (opt in options)
-          this.logger[log](`${msg}: option ${key5}. ${checkOpts[opt]}`);
+          this.logger[log](`${msg}: option ${key6}. ${checkOpts[opt]}`);
       }
     }
     function getSchEnv(keyRef) {
@@ -4718,8 +4718,8 @@ var require_core = __commonJS({
       if (Array.isArray(optsSchemas))
         this.addSchema(optsSchemas);
       else
-        for (const key5 in optsSchemas)
-          this.addSchema(optsSchemas[key5], key5);
+        for (const key6 in optsSchemas)
+          this.addSchema(optsSchemas[key6], key6);
     }
     function addInitialFormats() {
       for (const name in this.opts.formats) {
@@ -5221,14 +5221,14 @@ var require_required = __commonJS({
           }
         }
         function exitOnErrorMode() {
-          const missing4 = gen.let("missing");
+          const missing5 = gen.let("missing");
           if (useLoop || $data) {
             const valid = gen.let("valid", true);
-            cxt.block$data(valid, () => loopUntilMissing(missing4, valid));
+            cxt.block$data(valid, () => loopUntilMissing(missing5, valid));
             cxt.ok(valid);
           } else {
-            gen.if((0, code_1.checkMissingProp)(cxt, schema, missing4));
-            (0, code_1.reportMissingProp)(cxt, missing4);
+            gen.if((0, code_1.checkMissingProp)(cxt, schema, missing5));
+            (0, code_1.reportMissingProp)(cxt, missing5);
             gen.else();
           }
         }
@@ -5238,10 +5238,10 @@ var require_required = __commonJS({
             gen.if((0, code_1.noPropertyInData)(gen, data, prop, opts.ownProperties), () => cxt.error());
           });
         }
-        function loopUntilMissing(missing4, valid) {
-          cxt.setParams({ missingProperty: missing4 });
-          gen.forOf(missing4, schemaCode, () => {
-            gen.assign(valid, (0, code_1.propertyInData)(gen, data, missing4, opts.ownProperties));
+        function loopUntilMissing(missing5, valid) {
+          cxt.setParams({ missingProperty: missing5 });
+          gen.forOf(missing5, schemaCode, () => {
+            gen.assign(valid, (0, code_1.propertyInData)(gen, data, missing5, opts.ownProperties));
             gen.if((0, codegen_1.not)(valid), () => {
               cxt.error();
               gen.break();
@@ -5767,11 +5767,11 @@ var require_dependencies = __commonJS({
     function splitDependencies({ schema }) {
       const propertyDeps = {};
       const schemaDeps = {};
-      for (const key5 in schema) {
-        if (key5 === "__proto__")
+      for (const key6 in schema) {
+        if (key6 === "__proto__")
           continue;
-        const deps = Array.isArray(schema[key5]) ? propertyDeps : schemaDeps;
-        deps[key5] = schema[key5];
+        const deps = Array.isArray(schema[key6]) ? propertyDeps : schemaDeps;
+        deps[key6] = schema[key6];
       }
       return [propertyDeps, schemaDeps];
     }
@@ -5779,7 +5779,7 @@ var require_dependencies = __commonJS({
       const { gen, data, it } = cxt;
       if (Object.keys(propertyDeps).length === 0)
         return;
-      const missing4 = gen.let("missing");
+      const missing5 = gen.let("missing");
       for (const prop in propertyDeps) {
         const deps = propertyDeps[prop];
         if (deps.length === 0)
@@ -5797,8 +5797,8 @@ var require_dependencies = __commonJS({
             }
           });
         } else {
-          gen.if((0, codegen_1._)`${hasProperty} && (${(0, code_1.checkMissingProp)(cxt, deps, missing4)})`);
-          (0, code_1.reportMissingProp)(cxt, missing4);
+          gen.if((0, codegen_1._)`${hasProperty} && (${(0, code_1.checkMissingProp)(cxt, deps, missing5)})`);
+          (0, code_1.reportMissingProp)(cxt, missing5);
           gen.else();
         }
       }
@@ -5848,13 +5848,13 @@ var require_propertyNames = __commonJS({
         if ((0, util_1.alwaysValidSchema)(it, schema))
           return;
         const valid = gen.name("valid");
-        gen.forIn("key", data, (key5) => {
-          cxt.setParams({ propertyName: key5 });
+        gen.forIn("key", data, (key6) => {
+          cxt.setParams({ propertyName: key6 });
           cxt.subschema({
             keyword: "propertyNames",
-            data: key5,
+            data: key6,
             dataTypes: ["string"],
-            propertyName: key5,
+            propertyName: key6,
             compositeRule: true
           }, valid);
           gen.if((0, codegen_1.not)(valid), () => {
@@ -5903,38 +5903,38 @@ var require_additionalProperties = __commonJS({
         checkAdditionalProperties();
         cxt.ok((0, codegen_1._)`${errsCount} === ${names_1.default.errors}`);
         function checkAdditionalProperties() {
-          gen.forIn("key", data, (key5) => {
+          gen.forIn("key", data, (key6) => {
             if (!props.length && !patProps.length)
-              additionalPropertyCode(key5);
+              additionalPropertyCode(key6);
             else
-              gen.if(isAdditional(key5), () => additionalPropertyCode(key5));
+              gen.if(isAdditional(key6), () => additionalPropertyCode(key6));
           });
         }
-        function isAdditional(key5) {
+        function isAdditional(key6) {
           let definedProp;
           if (props.length > 8) {
             const propsSchema = (0, util_1.schemaRefOrVal)(it, parentSchema.properties, "properties");
-            definedProp = (0, code_1.isOwnProperty)(gen, propsSchema, key5);
+            definedProp = (0, code_1.isOwnProperty)(gen, propsSchema, key6);
           } else if (props.length) {
-            definedProp = (0, codegen_1.or)(...props.map((p) => (0, codegen_1._)`${key5} === ${p}`));
+            definedProp = (0, codegen_1.or)(...props.map((p) => (0, codegen_1._)`${key6} === ${p}`));
           } else {
             definedProp = codegen_1.nil;
           }
           if (patProps.length) {
-            definedProp = (0, codegen_1.or)(definedProp, ...patProps.map((p) => (0, codegen_1._)`${(0, code_1.usePattern)(cxt, p)}.test(${key5})`));
+            definedProp = (0, codegen_1.or)(definedProp, ...patProps.map((p) => (0, codegen_1._)`${(0, code_1.usePattern)(cxt, p)}.test(${key6})`));
           }
           return (0, codegen_1.not)(definedProp);
         }
-        function deleteAdditional(key5) {
-          gen.code((0, codegen_1._)`delete ${data}[${key5}]`);
+        function deleteAdditional(key6) {
+          gen.code((0, codegen_1._)`delete ${data}[${key6}]`);
         }
-        function additionalPropertyCode(key5) {
+        function additionalPropertyCode(key6) {
           if (opts.removeAdditional === "all" || opts.removeAdditional && schema === false) {
-            deleteAdditional(key5);
+            deleteAdditional(key6);
             return;
           }
           if (schema === false) {
-            cxt.setParams({ additionalProperty: key5 });
+            cxt.setParams({ additionalProperty: key6 });
             cxt.error();
             if (!allErrors)
               gen.break();
@@ -5943,22 +5943,22 @@ var require_additionalProperties = __commonJS({
           if (typeof schema == "object" && !(0, util_1.alwaysValidSchema)(it, schema)) {
             const valid = gen.name("valid");
             if (opts.removeAdditional === "failing") {
-              applyAdditionalSchema(key5, valid, false);
+              applyAdditionalSchema(key6, valid, false);
               gen.if((0, codegen_1.not)(valid), () => {
                 cxt.reset();
-                deleteAdditional(key5);
+                deleteAdditional(key6);
               });
             } else {
-              applyAdditionalSchema(key5, valid);
+              applyAdditionalSchema(key6, valid);
               if (!allErrors)
                 gen.if((0, codegen_1.not)(valid), () => gen.break());
             }
           }
         }
-        function applyAdditionalSchema(key5, valid, errors) {
+        function applyAdditionalSchema(key6, valid, errors) {
           const subschema = {
             keyword: "additionalProperties",
-            dataProp: key5,
+            dataProp: key6,
             dataPropType: util_1.Type.Str
           };
           if (errors === false) {
@@ -6083,19 +6083,19 @@ var require_patternProperties = __commonJS({
           }
         }
         function validateProperties(pat) {
-          gen.forIn("key", data, (key5) => {
-            gen.if((0, codegen_1._)`${(0, code_1.usePattern)(cxt, pat)}.test(${key5})`, () => {
+          gen.forIn("key", data, (key6) => {
+            gen.if((0, codegen_1._)`${(0, code_1.usePattern)(cxt, pat)}.test(${key6})`, () => {
               const alwaysValid = alwaysValidPatterns.includes(pat);
               if (!alwaysValid) {
                 cxt.subschema({
                   keyword: "patternProperties",
                   schemaProp: pat,
-                  dataProp: key5,
+                  dataProp: key6,
                   dataPropType: util_2.Type.Str
                 }, valid);
               }
               if (it.opts.unevaluated && props !== true) {
-                gen.assign((0, codegen_1._)`${props}[${key5}]`, true);
+                gen.assign((0, codegen_1._)`${props}[${key6}]`, true);
               } else if (!alwaysValid && !it.allErrors) {
                 gen.if((0, codegen_1.not)(valid), () => gen.break());
               }
@@ -7282,9 +7282,9 @@ async function summaryOf(result, checker, context, forbiddenRoots) {
     if (typeof file !== "string" || !path2.isAbsolute(file) || !inside(file, store) || forbiddenRoots.some((root) => inside(file, root))) throw new Error("native checker report must remain in its external state store");
     const stat4 = await lstat(file);
     if (!stat4.isFile() || stat4.isSymbolicLink() || stat4.size > 1024 * 1024 || key(await realpath(file)) !== key(file)) throw new Error("native checker report is not a bounded canonical file");
-    const digest15 = sha(await readFile(file));
-    if (expected && digest15 !== expected) throw new Error("native checker report digest does not match its retained evidence");
-    return digest15;
+    const digest16 = sha(await readFile(file));
+    if (expected && digest16 !== expected) throw new Error("native checker report digest does not match its retained evidence");
+    return digest16;
   }
   if (value.Status !== "blocked") {
     if (!hash(value.ReportDigest) || !hash(value.FindingDigest)) throw new Error("native checker report and finding digests are required");
@@ -8109,13 +8109,13 @@ function parseWorktrees(value) {
     }
     const separator = line.indexOf(" ");
     if (separator < 0) continue;
-    const key5 = line.slice(0, separator);
+    const key6 = line.slice(0, separator);
     const field = line.slice(separator + 1);
-    if (key5 === "worktree") {
+    if (key6 === "worktree") {
       current = { path: field };
       result.push(current);
-    } else if (current && key5 === "HEAD") current.head = field;
-    else if (current && key5 === "branch") current.branch = field;
+    } else if (current && key6 === "HEAD") current.head = field;
+    else if (current && key6 === "branch") current.branch = field;
   }
   return result;
 }
@@ -8320,6 +8320,29 @@ var init_validation = __esm({
 import { createHash as createHash5 } from "node:crypto";
 import { readdir as readdir4 } from "node:fs/promises";
 import path7 from "node:path";
+function externalSelectionKey(selection) {
+  return hash2({
+    source: pathKey(selection.source_worktree),
+    sourceHead: selection.source_head,
+    target: pathKey(selection.target_worktree),
+    targetBranch: selection.target_branch,
+    integratedHead: selection.integrated_head,
+    evidencePaths: [...selection.evidence_paths ?? []].sort()
+  });
+}
+function parseExternalRetirement(action3) {
+  const json = /^external (?:worktree )?retirement (\{.*\})$/i.exec(action3)?.[1];
+  if (!json) return;
+  let value;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return;
+  }
+  const oid3 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+  if (!value || Object.keys(value).some((key6) => !["source_worktree", "source_head", "target_worktree", "target_branch", "integrated_head", "evidence_paths"].includes(key6)) || ![value.source_worktree, value.target_worktree].every((file) => typeof file === "string" && path7.isAbsolute(file)) || ![value.source_head, value.integrated_head].every((commit2) => typeof commit2 === "string" && oid3.test(commit2)) || typeof value.target_branch !== "string" || !value.target_branch || value.evidence_paths !== void 0 && (!Array.isArray(value.evidence_paths) || value.evidence_paths.length > 32 || value.evidence_paths.some((file) => typeof file !== "string" || !file))) return;
+  return value;
+}
 function parseUserAuthorizations(prompt) {
   const result = [];
   let fence;
@@ -8340,6 +8363,59 @@ function parseUserAuthorizations(prompt) {
     const negative = /^(?:do not|don't|stop|cancel)\s+/i.test(text2);
     const action3 = negative ? text2.replace(/^(?:do not|don't|stop|cancel)\s+/i, "") : text2.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
     const decision = negative ? "revoke" : "approve";
+    const supersession = /^supersede merge prep ([A-Za-z0-9_-]+) revision ([0-9]+) with ([a-f0-9]{40}|[a-f0-9]{64}) on ([A-Za-z0-9_][A-Za-z0-9._/-]*)(?: for PR #([0-9]+) of ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?(?: retaining ([a-f0-9]{40}|[a-f0-9]{64}) at (refs\/heads\/archive\/[A-Za-z0-9._/-]+) and replacing it with ([a-f0-9]{40}|[a-f0-9]{64}) from "([^"\r\n]+)" in repository ([0-9]+))?$/i.exec(action3);
+    if (supersession) {
+      const [
+        ,
+        mergeId,
+        revisionText,
+        integratedHead,
+        targetBranch,
+        numberText,
+        repository,
+        archivedHead,
+        archivedRef,
+        replacementHead,
+        historicalCommonGitDir,
+        repositoryIdText
+      ] = supersession;
+      const revision = Number(revisionText), number3 = Number(numberText);
+      const repositoryId = Number(repositoryIdText);
+      const archivedSelectionValid = !archivedHead || number3 > 0 && Number.isSafeInteger(repositoryId) && repositoryId > 0 && path7.isAbsolute(historicalCommonGitDir);
+      if (archivedSelectionValid && Number.isSafeInteger(revision) && (!numberText || Number.isSafeInteger(number3) && number3 > 0)) {
+        result.push({
+          operation: "supersede-merge-prep",
+          decision,
+          targetBranch,
+          quote,
+          supersession: {
+            mergeId,
+            revision,
+            integratedHead: integratedHead.toLowerCase(),
+            ...numberText ? { pullRequest: { number: number3, repository } } : {},
+            ...archivedHead ? { archivedReplacement: {
+              archivedRef,
+              archivedHead: archivedHead.toLowerCase(),
+              replacementHead: replacementHead.toLowerCase(),
+              historicalCommonGitDir: path7.resolve(historicalCommonGitDir),
+              repositoryId
+            } } : {}
+          }
+        });
+      }
+      continue;
+    }
+    const external = parseExternalRetirement(action3.replace(/^revoke\s+(?:the\s+)?/i, ""));
+    if (external && /^(?:approve|authorize|revoke|do not|don't|stop|cancel)\s+/i.test(text2)) {
+      result.push({
+        operation: "external-worktree-retirement",
+        decision: /^revoke\s+/i.test(text2) ? "revoke" : decision,
+        targetBranch: external.target_branch,
+        quote,
+        externalRetirement: external
+      });
+      continue;
+    }
     if (/^(?:do (?:a |the )?)?commit(?:ting)?(?:\s+(?:it|this|that|the changes|these changes|your work|the work))?(?:\s+(?:now|already|please))?$/i.test(action3)) {
       result.push({ operation: "commit", decision, quote });
       continue;
@@ -8390,7 +8466,7 @@ async function recordUserAuthorizations(data, input) {
   return receipts;
 }
 async function userAuthorizationStatus(data, query) {
-  if (!query.sessionId && !query.intentId) throw new Error("Select a source session or governed intent for authorization lookup");
+  if (!query.sessionId && !query.intentId && !query.externalRetirement) throw new Error("Select a source session or governed intent for authorization lookup");
   let names2;
   try {
     names2 = await readdir4(path7.join(data, "user-authorizations"));
@@ -8402,7 +8478,11 @@ async function userAuthorizationStatus(data, query) {
   for (const name of names2.filter((value) => /^[a-f0-9]{64}\.json$/.test(value))) {
     const receipt = await readAuthorized(data, "user-authorizations", name.slice(0, -5));
     if (receipt.schemaVersion !== 1 || pathKey(receipt.commonGitDir) !== pathKey(scope.commonGitDir)) continue;
-    if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId || receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch)) continue;
+    if (query.externalRetirement) {
+      if (receipt.operation !== "external-worktree-retirement" || receipt.source !== "UserPromptSubmit" || !receipt.externalRetirement || externalSelectionKey(receipt.externalRetirement) !== externalSelectionKey(query.externalRetirement)) continue;
+      const { schemaVersion: _schema, id: id2, recordedAt: _recordedAt, ...binding3 } = receipt;
+      if (id2 !== name.slice(0, -5) || hash2(binding3) !== id2) throw new Error("External retirement user authorization receipt binding is invalid.");
+    } else if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId || query.operation !== "external-worktree-retirement" && receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch)) continue;
     if (query.operation && receipt.operation !== query.operation) continue;
     if (query.targetBranch && receipt.targetBranch !== query.targetBranch && !(receipt.targetBranch === void 0 && receipt.decision === "revoke")) continue;
     receipts.push(receipt);
@@ -8426,19 +8506,19 @@ var init_user_authorization = __esm({
 import { createHash as createHash6 } from "node:crypto";
 import { readdir as readdir5 } from "node:fs/promises";
 import path8 from "node:path";
-async function serialized(key5, action3) {
-  const previous = queues.get(key5) ?? Promise.resolve();
+async function serialized(key6, action3) {
+  const previous = queues.get(key6) ?? Promise.resolve();
   let release;
   const current = new Promise((resolve) => {
     release = resolve;
   });
-  queues.set(key5, current);
+  queues.set(key6, current);
   await previous;
   try {
     return await action3();
   } finally {
     release();
-    if (queues.get(key5) === current) queues.delete(key5);
+    if (queues.get(key6) === current) queues.delete(key6);
   }
 }
 async function repositoryScope2(projectRoot) {
@@ -8633,7 +8713,7 @@ async function recordUserRequest(data, input) {
 async function userRequestStatus(data, query) {
   if (typeof query.intentId !== "string" || !query.intentId.trim()) throw new Error("Select the exact canonical task intent for user request lookup");
   if (query.expectedScopeSha256 !== void 0 && !/^[a-f0-9]{64}$/i.test(query.expectedScopeSha256)) throw new Error("Expected user request scope digest is invalid");
-  const missing4 = {
+  const missing5 = {
     status: "missing",
     receipts: [],
     objectiveLines: [],
@@ -8641,10 +8721,10 @@ async function userRequestStatus(data, query) {
     guidance: guidance2
   };
   const candidates = (await readReceipts(data)).filter((receipt) => receipt.intentId === query.intentId);
-  if (!candidates.length || query.sessionId !== void 0 && !candidates.some((receipt) => receipt.sessionId === query.sessionId)) return missing4;
+  if (!candidates.length || query.sessionId !== void 0 && !candidates.some((receipt) => receipt.sessionId === query.sessionId)) return missing5;
   const scope = await repositoryScope2(query.projectRoot);
   const receipts = candidates.filter((receipt) => pathKey2(receipt.commonGitDir) === pathKey2(scope.commonGitDir));
-  if (!receipts.length || query.sessionId !== void 0 && !receipts.some((receipt) => receipt.sessionId === query.sessionId)) return missing4;
+  if (!receipts.length || query.sessionId !== void 0 && !receipts.some((receipt) => receipt.sessionId === query.sessionId)) return missing5;
   const current = effective(receipts), defining = receipts.find((receipt) => receipt.objectiveLines.length > 0), objective = defining ?? current;
   const result = {
     status: current.decision,
@@ -8975,7 +9055,7 @@ function object3(value) {
 }
 function captureRetainedStorage(value, retention, explicitOutputRoots, commands) {
   const raw = object3(value);
-  if (raw.schema_version !== 1 || Object.keys(raw).some((key5) => !["schema_version", "budgetBytes", "producerManifests", "protectedPaths", "inventoryRoots"].includes(key5))) {
+  if (raw.schema_version !== 1 || Object.keys(raw).some((key6) => !["schema_version", "budgetBytes", "producerManifests", "protectedPaths", "inventoryRoots"].includes(key6))) {
     throw new Error("Retained storage policy requires schema_version 1 and known fields.");
   }
   const budget2 = raw.budgetBytes;
@@ -9090,29 +9170,29 @@ async function captureProducerOutputs(root, relativeManifest, roots) {
     const outputs = [];
     const clones = [];
     for (const entry of declaredClones) {
-      const clone2 = object3(entry), relative2 = storageRelativePath(clone2.path), key5 = pathKey4(relative2);
+      const clone2 = object3(entry), relative2 = storageRelativePath(clone2.path), key6 = pathKey4(relative2);
       const outputRoot2 = roots.find((slot) => pathKey4(slot) === pathKey4(path11.posix.dirname(relative2)));
-      if (!outputRoot2 || !/^[a-f0-9]{32}$/.test(path11.posix.basename(relative2)) || selected.has(key5) || typeof clone2.head !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(clone2.head) || /^0+$/.test(clone2.head)) {
+      if (!outputRoot2 || !/^[a-f0-9]{32}$/.test(path11.posix.basename(relative2)) || selected.has(key6) || typeof clone2.head !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(clone2.head) || /^0+$/.test(clone2.head)) {
         throw new Error("Producer clone requires a unique 32-hex directory directly in an approved output slot and an exact Git HEAD.");
       }
       const beforeSlot = knownSlots.get(pathKey4(outputRoot2));
-      if (beforeSlot === void 0 || before.has(key5)) {
+      if (beforeSlot === void 0 || before.has(key6)) {
         throw new Error(`Producer clone must be verified absent before the command: ${relative2}`);
       }
       const afterSlot = await lstat3(path11.join(root, outputRoot2));
       if (!afterSlot.isDirectory() || afterSlot.isSymbolicLink() || beforeSlot && !sameDirectoryIdentity(beforeSlot, afterSlot)) {
         throw new Error(`Producer clone output slot changed during the command: ${outputRoot2}`);
       }
-      selected.add(key5);
+      selected.add(key6);
       clones.push({ path: relative2, head: clone2.head, outputRoot: outputRoot2 });
     }
     for (const entry of parsed.files) {
-      const relative2 = storageRelativePath(entry), key5 = pathKey4(relative2);
-      if (!inOutputSlot(relative2, roots) || key5 === pathKey4(relativeManifest) || selected.has(key5) || clones.some((clone2) => key5.startsWith(pathKey4(clone2.path) + "/"))) {
+      const relative2 = storageRelativePath(entry), key6 = pathKey4(relative2);
+      if (!inOutputSlot(relative2, roots) || key6 === pathKey4(relativeManifest) || selected.has(key6) || clones.some((clone2) => key6.startsWith(pathKey4(clone2.path) + "/"))) {
         throw new Error("Producer manifest contains an out-of-scope or duplicate path.");
       }
-      selected.add(key5);
-      if (before.has(key5)) continue;
+      selected.add(key6);
+      if (before.has(key6)) continue;
       const { target, info } = await regularOutput(root, relative2);
       const hash11 = createHash8("sha256");
       for await (const bytes of createReadStream(target)) hash11.update(bytes);
@@ -9284,7 +9364,7 @@ function documentText(value, relative2) {
 }
 async function regularFile(root, relative2, allowAbsent) {
   safePath(relative2);
-  let missing4 = false;
+  let missing5 = false;
   const parts2 = relative2.split("/");
   for (let index = 0; index <= parts2.length; index++) {
     const target = path13.join(root, ...parts2.slice(0, index));
@@ -9293,15 +9373,15 @@ async function regularFile(root, relative2, allowAbsent) {
       info = await lstat5(target);
     } catch (error2) {
       if (error2.code === "ENOENT" && allowAbsent) {
-        missing4 = true;
+        missing5 = true;
         continue;
       }
       throw error2;
     }
-    if (missing4 || info.isSymbolicLink() || (index < parts2.length ? !info.isDirectory() : !info.isFile())) fail2(`${relative2} crosses a link or is not a regular file`);
+    if (missing5 || info.isSymbolicLink() || (index < parts2.length ? !info.isDirectory() : !info.isFile())) fail2(`${relative2} crosses a link or is not a regular file`);
     if (index === parts2.length && ((info.mode & 73) !== 0 || info.size > maxText)) fail2(`${relative2} has executable mode or exceeds the text limit`);
   }
-  return missing4 ? null : text(await readFile5(path13.join(root, relative2), "utf8"), relative2);
+  return missing5 ? null : text(await readFile5(path13.join(root, relative2), "utf8"), relative2);
 }
 function list(raw) {
   const result = raw.split("\0").filter(Boolean);
@@ -9321,7 +9401,7 @@ async function entries(root, revision) {
 function regularMode(relative2, ...maps) {
   for (const map of maps) {
     if (map.get(relative2)?.mode && map.get(relative2).mode !== "100644") fail2(`${relative2} has non-document Git mode`);
-    for (const key5 of map.keys()) if (key5.toLowerCase() === relative2.toLowerCase() && key5 !== relative2) fail2(`${relative2} is a case alias`);
+    for (const key6 of map.keys()) if (key6.toLowerCase() === relative2.toLowerCase() && key6 !== relative2) fail2(`${relative2} is a case alias`);
   }
 }
 async function changed(root, base, candidate) {
@@ -9798,19 +9878,19 @@ var init_lifecycle = __esm({
       async withSerializedBeginAttempt(intentId, action3) {
         const resolvedRoot = path14.resolve(this.dataRoot);
         const rootKey = process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
-        const key5 = rootKey + "\0" + intentId;
-        const previous = beginAttemptQueues.get(key5) ?? Promise.resolve();
+        const key6 = rootKey + "\0" + intentId;
+        const previous = beginAttemptQueues.get(key6) ?? Promise.resolve();
         let release;
         const current = new Promise((resolve) => {
           release = resolve;
         });
-        beginAttemptQueues.set(key5, current);
+        beginAttemptQueues.set(key6, current);
         await previous;
         try {
           return await this.withBeginAttemptGate(intentId, action3);
         } finally {
           release();
-          if (beginAttemptQueues.get(key5) === current) beginAttemptQueues.delete(key5);
+          if (beginAttemptQueues.get(key6) === current) beginAttemptQueues.delete(key6);
         }
       }
       async withBeginAttemptGate(intentId, action3) {
@@ -10113,8 +10193,8 @@ var init_lifecycle = __esm({
             throw new Error("target lease generation is missing from the signed Begin checkpoint");
           }
           const current = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, lease.leaseId);
-          const generation3 = current && typeof current.revision === "number" ? digest5(JSON.stringify({ leaseId: lease.leaseId, revision: current.revision, state: current.state, payload: current.payload })) : void 0;
-          if (!current || current.state !== "held" || current.legacy || current.revision !== lease.leaseRevision || generation3 !== lease.resourceGeneration || current.payload.intentId !== operation.intentId || current.payload.leaseToken !== operation.leaseToken || current.payload.operationToken !== void 0 && current.payload.operationToken !== operation.operationToken || current.payload.targetBranch !== operation.targetBranch || current.payload.targetOid !== operation.targetOid || !samePath6(current.payload.commonGitDir, repository.commonGitDir)) {
+          const generation4 = current && typeof current.revision === "number" ? digest5(JSON.stringify({ leaseId: lease.leaseId, revision: current.revision, state: current.state, payload: current.payload })) : void 0;
+          if (!current || current.state !== "held" || current.legacy || current.revision !== lease.leaseRevision || generation4 !== lease.resourceGeneration || current.payload.intentId !== operation.intentId || current.payload.leaseToken !== operation.leaseToken || current.payload.operationToken !== void 0 && current.payload.operationToken !== operation.operationToken || current.payload.targetBranch !== operation.targetBranch || current.payload.targetOid !== operation.targetOid || !samePath6(current.payload.commonGitDir, repository.commonGitDir)) {
             throw new Error("target lease generation changed before run revision 0; Begin was fenced");
           }
         }
@@ -11223,14 +11303,14 @@ ${result.stderr}`) }] });
         await this.reconcileRunProjections(run);
         let lookupRoot = run.projectRoot;
         if (run.phase === "complete" && run.status === "green") {
-          let missing4 = false;
+          let missing5 = false;
           try {
             await lstat6(run.projectRoot);
           } catch (error2) {
             if (error2.code !== "ENOENT") throw error2;
-            missing4 = true;
+            missing5 = true;
           }
-          if (missing4) {
+          if (missing5) {
             const { readWorktreeRegistration: readWorktreeRegistration2 } = await Promise.resolve().then(() => (init_worktree_storage(), worktree_storage_exports)), registration = await readWorktreeRegistration2(this.dataRoot, run.commonGitDir, run.worktreePath);
             if (registration) {
               if (!samePath6(registration.worktree_path, run.worktreePath) || !samePath6(registration.common_git_dir, run.commonGitDir) || !samePath6(registration.git_dir, run.gitDir) || registration.branch !== run.branch) throw new Error("terminal worktree registration differs from its signed run");
@@ -11468,8 +11548,8 @@ ${result.stderr}`) }] });
         const run = await this.interruptionRunReadOnly(args.intentId);
         if (run.sessionId !== args.sessionId || run.revision !== args.expectedRunRevision || run.status === "paused" || run.status === "green") throw new Error("session interruption run revision or session binding changed");
         const lease = await this.interruptionLeaseReadOnly(run);
-        const generation3 = digest5(JSON.stringify({ leaseId: run.sessionLeaseId, revision: lease.revision, state: "held", payload: lease.payload }));
-        if (lease.revision !== args.expectedSessionLeaseRevision || generation3 !== args.resourceGeneration.toLowerCase()) throw new Error("session interruption lease generation changed");
+        const generation4 = digest5(JSON.stringify({ leaseId: run.sessionLeaseId, revision: lease.revision, state: "held", payload: lease.payload }));
+        if (lease.revision !== args.expectedSessionLeaseRevision || generation4 !== args.resourceGeneration.toLowerCase()) throw new Error("session interruption lease generation changed");
         return run;
       }
       interruptionSelectorId(args) {
@@ -11748,19 +11828,19 @@ async function streamLfsFile(value, chunk) {
   try {
     const start = await handle.stat({ bigint: true });
     if (!start.isFile() || !sameFile(info, start)) throw new LfsFileChangedError("Git LFS file changed before reading");
-    const digest15 = createHash13("sha256");
+    const digest16 = createHash13("sha256");
     let size = 0;
     for await (const value2 of handle.createReadStream({ autoClose: false })) {
       const buffer = Buffer.isBuffer(value2) ? value2 : Buffer.from(value2);
       size += buffer.length;
       if (!Number.isSafeInteger(size)) throw new Error("Git LFS object size is outside the safe range");
-      digest15.update(buffer);
+      digest16.update(buffer);
       if (chunk) await chunk(buffer);
     }
     const end = await handle.stat({ bigint: true });
     const after = await checkedFile(file);
     if (!sameFile(start, end) || !sameFile(end, after.info) || BigInt(size) !== end.size) throw new LfsFileChangedError("Git LFS file changed while reading");
-    return { oid: digest15.digest("hex"), size };
+    return { oid: digest16.digest("hex"), size };
   } finally {
     await handle.close();
   }
@@ -11785,19 +11865,19 @@ async function verifyLfsObject(objectsRoot, value) {
   if (actual.oid !== pointer.oid || actual.size !== pointer.size) throw new Error("Git LFS object integrity check failed");
   return file;
 }
-async function checkOwnedTemporary(file, identity2) {
+async function checkOwnedTemporary(file, identity3) {
   const { info } = await checkedFile(file);
-  if (info.dev !== identity2.dev || info.ino !== identity2.ino) throw new Error(`Git LFS temporary file changed: ${file}`);
+  if (info.dev !== identity3.dev || info.ino !== identity3.ino) throw new Error(`Git LFS temporary file changed: ${file}`);
 }
-async function verifyOwnedTemporary(file, identity2, expected) {
-  await checkOwnedTemporary(file, identity2);
+async function verifyOwnedTemporary(file, identity3, expected) {
+  await checkOwnedTemporary(file, identity3);
   const actual = await streamLfsFile(file);
   if (actual.oid !== expected.oid || actual.size !== expected.size) throw new Error("Git LFS temporary content integrity check failed");
-  await checkOwnedTemporary(file, identity2);
+  await checkOwnedTemporary(file, identity3);
 }
-async function removeOwnedTemporary(file, identity2) {
+async function removeOwnedTemporary(file, identity3) {
   try {
-    await checkOwnedTemporary(file, identity2);
+    await checkOwnedTemporary(file, identity3);
     await unlink2(file);
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
@@ -11807,12 +11887,12 @@ async function persistLfsObject(objectsRoot, sourceFile) {
   const root = await safeDirectory(objectsRoot, true);
   const temp = path16.join(root, `.captain-lfs-${randomUUID2()}.tmp`);
   let output;
-  let identity2;
+  let identity3;
   let tempPending = false;
   try {
     output = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, 384);
     tempPending = true;
-    identity2 = await output.stat({ bigint: true });
+    identity3 = await output.stat({ bigint: true });
     const pointer = await streamLfsFile(sourceFile, (value) => writeAll(output, value));
     await output.sync();
     await output.close();
@@ -11820,13 +11900,13 @@ async function persistLfsObject(objectsRoot, sourceFile) {
     const destination = objectPath(root, pointer);
     await safeDirectory(path16.dirname(destination), true);
     await safeDirectory(root, false);
-    await verifyOwnedTemporary(temp, identity2, pointer);
+    await verifyOwnedTemporary(temp, identity3, pointer);
     try {
       await link2(temp, destination);
     } catch (error2) {
       if (error2.code !== "EEXIST") throw error2;
     }
-    await removeOwnedTemporary(temp, identity2);
+    await removeOwnedTemporary(temp, identity3);
     tempPending = false;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -11841,7 +11921,7 @@ async function persistLfsObject(objectsRoot, sourceFile) {
     try {
       if (output) await output.close();
     } finally {
-      if (tempPending && identity2) await removeOwnedTemporary(temp, identity2);
+      if (tempPending && identity3) await removeOwnedTemporary(temp, identity3);
     }
   }
 }
@@ -11853,12 +11933,12 @@ async function hydrateLfsObject(objectsRoot, value, destinationFile) {
   const source = await verifyLfsObject(objectsRoot, pointer);
   const temp = path16.join(path16.dirname(destination.file), `.captain-lfs-${randomUUID2()}.tmp`);
   let output;
-  let identity2;
+  let identity3;
   let tempPending = false;
   try {
     output = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, 384);
     tempPending = true;
-    identity2 = await output.stat({ bigint: true });
+    identity3 = await output.stat({ bigint: true });
     const actual = await streamLfsFile(source, (value2) => writeAll(output, value2));
     if (actual.oid !== pointer.oid || actual.size !== pointer.size) throw new Error("Git LFS object integrity check failed during hydration");
     await output.chmod(Number(destination.info.mode & 0o777n));
@@ -11868,7 +11948,7 @@ async function hydrateLfsObject(objectsRoot, value, destinationFile) {
     const current = await checkedFile(destination.file);
     if (!sameFile(destination.info, current.info) || !(await readFile7(destination.file)).equals(original)) throw new Error("Git LFS hydration destination changed during copy");
     await safeDirectory(path16.dirname(destination.file), false);
-    await verifyOwnedTemporary(temp, identity2, pointer);
+    await verifyOwnedTemporary(temp, identity3, pointer);
     const finalDestination = await checkedFile(destination.file);
     if (!sameFile(destination.info, finalDestination.info) || !(await readFile7(destination.file)).equals(original)) throw new Error("Git LFS hydration destination changed during verification");
     await rename2(temp, destination.file);
@@ -11877,7 +11957,7 @@ async function hydrateLfsObject(objectsRoot, value, destinationFile) {
     try {
       if (output) await output.close();
     } finally {
-      if (tempPending && identity2) await removeOwnedTemporary(temp, identity2);
+      if (tempPending && identity3) await removeOwnedTemporary(temp, identity3);
     }
   }
 }
@@ -11918,7 +11998,7 @@ function utf8(value) {
 }
 function safeEnvironment() {
   const env = { ...process.env };
-  for (const key5 of Object.keys(env)) if (/^GIT_/i.test(key5) || key5 === "PLUGIN_DATA" || key5 === "CAPTAIN_PLUGIN_DATA") delete env[key5];
+  for (const key6 of Object.keys(env)) if (/^GIT_/i.test(key6) || key6 === "PLUGIN_DATA" || key6 === "CAPTAIN_PLUGIN_DATA") delete env[key6];
   return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" };
 }
 async function invokeResult(args, cwd, env, input) {
@@ -11995,8 +12075,8 @@ function shadowConfig(raw) {
   const entries3 = /* @__PURE__ */ new Map();
   for (const record3 of raw.split("\0")) {
     if (!record3) continue;
-    const split = record3.indexOf("\n"), key5 = (split < 0 ? record3 : record3.slice(0, split)).toLowerCase();
-    entries3.set(key5, split < 0 ? void 0 : record3.slice(split + 1));
+    const split = record3.indexOf("\n"), key6 = (split < 0 ? record3 : record3.slice(0, split)).toLowerCase();
+    entries3.set(key6, split < 0 ? void 0 : record3.slice(split + 1));
   }
   if (entries3.has("core.excludesfile")) throw new Error("repository core.excludesFile is not supported by isolated Git status");
   const sections = { core: [], status: [], diff: [] };
@@ -12017,16 +12097,16 @@ function shadowConfig(raw) {
     "diff.renames": "renames",
     "diff.renamelimit": "limit"
   };
-  for (const [key5, kind] of Object.entries(keys)) {
-    if (!entries3.has(key5)) continue;
-    const original = entries3.get(key5), value = original === void 0 ? "true" : original.toLowerCase();
+  for (const [key6, kind] of Object.entries(keys)) {
+    if (!entries3.has(key6)) continue;
+    const original = entries3.get(key6), value = original === void 0 ? "true" : original.toLowerCase();
     let normalized3;
     if (["bool", "autocrlf", "renames", "safecrlf"].includes(kind) && ["true", "yes", "on", "1"].includes(value)) normalized3 = "true";
     else if (["bool", "autocrlf", "renames", "safecrlf"].includes(kind) && ["false", "no", "off", "0", ""].includes(value)) normalized3 = "false";
     else if (kind === "autocrlf" && value === "input" || kind === "renames" && value === "copies" || kind === "safecrlf" && value === "warn" || kind === "eol" && ["lf", "crlf", "native"].includes(value) || kind === "checkstat" && ["default", "minimal"].includes(value) || kind === "limit" && /^(?:0|[1-9][0-9]{0,6})$/.test(value)) normalized3 = value;
-    else throw new Error(`unsupported Git setting: ${key5}`);
-    if (key5 === "core.filemode") fileMode = normalized3 === "true";
-    const [section, name] = key5.split(".");
+    else throw new Error(`unsupported Git setting: ${key6}`);
+    if (key6 === "core.filemode") fileMode = normalized3 === "true";
+    const [section, name] = key6.split(".");
     sections[section].push(`	${name} = ${normalized3}
 `);
   }
@@ -12208,9 +12288,9 @@ Private merge preparation
       for (const name of binary) for (const snapshot3 of snapshots) if (snapshot3.files.has(name) && !snapshot3.lfs.has(name)) throw new Error(`LFS attribute transition requires explicit resolution: ${name}`);
       const binaryPaths = [...binary].sort(), folded = /* @__PURE__ */ new Set();
       for (const name of binaryPaths) {
-        const key5 = process.platform === "win32" ? name.toLowerCase() : name;
-        if (folded.has(key5)) throw new Error("LFS merge has case-colliding paths");
-        folded.add(key5);
+        const key6 = process.platform === "win32" ? name.toLowerCase() : name;
+        if (folded.has(key6)) throw new Error("LFS merge has case-colliding paths");
+        folded.add(key6);
       }
       await run(["read-tree", "--no-sparse-checkout", ours]);
       const attrsPath = path17.join(dir, "info", "attributes"), rules = Buffer.concat([infoAttributes ?? Buffer.alloc(0), Buffer.from(`
@@ -12449,14 +12529,14 @@ function validateTree(tree2) {
     const relative2 = match[4], parts2 = relative2.split("/");
     if (!relative2 || relative2.includes("\uFFFD") || /[\x00-\x1f\x7f\\]/.test(relative2) || parts2.some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) throw new Error(`unsafe Git LFS checkout path: ${relative2}`);
     if (process.platform === "win32" && parts2.some((part) => /[<>:"|?*]/.test(part) || /[. ]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(part))) throw new Error(`unsupported Windows Git LFS checkout path: ${relative2}`);
-    const key5 = process.platform === "win32" ? relative2.toLowerCase() : relative2;
-    if (names2.has(key5) || directories.has(key5)) throw new Error(`duplicate or conflicting Git LFS checkout path: ${relative2}`);
+    const key6 = process.platform === "win32" ? relative2.toLowerCase() : relative2;
+    if (names2.has(key6) || directories.has(key6)) throw new Error(`duplicate or conflicting Git LFS checkout path: ${relative2}`);
     for (let index = 1; index < parts2.length; index++) {
       const prefix = parts2.slice(0, index).join("/"), dir = process.platform === "win32" ? prefix.toLowerCase() : prefix;
       if (names2.has(dir)) throw new Error(`conflicting Git LFS checkout path: ${relative2}`);
       directories.add(dir);
     }
-    names2.add(key5);
+    names2.add(key6);
     files.set(relative2, { oid: match[3], mode: match[1] });
   }
   return files;
@@ -12493,8 +12573,8 @@ async function populateLfsWorktree(sourceRoot, targetRoot, baseHead, git4) {
     if (storage !== void 0) throw new Error("explicit lfs.storage is not supported");
   }
   if (await git4(["rev-parse", "--verify", "HEAD^{commit}"], target) !== baseHead || await git4(["rev-parse", "--verify", `${baseHead}^{commit}`], source) !== baseHead) throw new Error("Git LFS checkout commit binding diverged");
-  const present = await readdir10(target);
-  if (present.length !== 1 || present[0] !== ".git") throw new Error("Git LFS checkout requires an empty newly linked worktree");
+  const present2 = await readdir10(target);
+  if (present2.length !== 1 || present2[0] !== ".git") throw new Error("Git LFS checkout requires an empty newly linked worktree");
   const marker = await lstat9(path18.join(target, ".git"));
   if (marker.isSymbolicLink() || !marker.isFile()) throw new Error("Git LFS checkout worktree metadata is not a regular file");
   const index = path18.join(targetGit, "index");
@@ -12676,9 +12756,9 @@ function indexed(data) {
   for (const line of parsePaths(data)) {
     const match = /^(\d{6}) ([a-f0-9]{40}(?:[a-f0-9]{24})?) ([0-3])\t([\s\S]+)$/.exec(line);
     if (!match || match[3] !== "0") throw new Error("unmerged or invalid Git index in LFS fast-forward");
-    const name = safeRelative(match[4]), key5 = process.platform === "win32" ? name.toLowerCase() : name;
-    if (folded.has(key5)) throw new Error("case-colliding paths in Git LFS fast-forward");
-    folded.add(key5);
+    const name = safeRelative(match[4]), key6 = process.platform === "win32" ? name.toLowerCase() : name;
+    if (folded.has(key6)) throw new Error("case-colliding paths in Git LFS fast-forward");
+    folded.add(key6);
     map.set(name, { path: name, mode: match[1], oid: match[2] });
   }
   return map;
@@ -12688,9 +12768,9 @@ function tree(data) {
   for (const line of parsePaths(data)) {
     const match = /^(\d{6}) (\w+) ([a-f0-9]{40}(?:[a-f0-9]{24})?)\t([\s\S]+)$/.exec(line);
     if (!match || !["blob", "commit"].includes(match[2])) throw new Error("unsupported Git tree in LFS fast-forward");
-    const name = safeRelative(match[4]), key5 = process.platform === "win32" ? name.toLowerCase() : name;
-    if (folded.has(key5)) throw new Error("case-colliding paths in Git LFS fast-forward");
-    folded.add(key5);
+    const name = safeRelative(match[4]), key6 = process.platform === "win32" ? name.toLowerCase() : name;
+    if (folded.has(key6)) throw new Error("case-colliding paths in Git LFS fast-forward");
+    folded.add(key6);
     map.set(name, { path: name, mode: match[1], oid: match[3] });
   }
   return map;
@@ -12766,15 +12846,15 @@ async function prepareWindowsDirectories(root, txn, changed2, next) {
     for (const part of name.split("/").slice(0, -1)) {
       const previous = relative2;
       relative2 = relative2 ? `${relative2}/${part}` : part;
-      const key5 = relative2.toLowerCase();
-      if (byPath.has(key5)) continue;
+      const key6 = relative2.toLowerCase();
+      if (byPath.has(key6)) continue;
       const parentPlan = previous ? byPath.get(previous.toLowerCase()) : void 0;
       if (parentPlan) {
         const staged2 = path19.join(parentPlan.staged, part);
         await mkdir5(staged2);
         const node2 = { path: relative2, id: await directoryIdentity(staged2), acl: await windowsAcl(staged2) };
         parentPlan.root.nodes.push(node2);
-        byPath.set(key5, { root: parentPlan.root, staged: staged2, node: node2 });
+        byPath.set(key6, { root: parentPlan.root, staged: staged2, node: node2 });
         continue;
       }
       const target = path19.join(root, ...relative2.split("/"));
@@ -12798,7 +12878,7 @@ async function prepareWindowsDirectories(root, txn, changed2, next) {
       const node = { path: relative2, id: await directoryIdentity(staged), acl: await windowsAcl(staged) };
       const entry = { path: relative2, staged, parent_id: parentId, parent_acl: parentAcl, nodes: [node] };
       roots.push(entry);
-      byPath.set(key5, { root: entry, staged, node });
+      byPath.set(key6, { root: entry, staged, node });
     }
   }
   return { roots, byPath };
@@ -12819,9 +12899,9 @@ async function verifyWindowsDirectories(plan) {
   const roots = plan.windows_directories ?? [], seen = /* @__PURE__ */ new Set();
   if (!Array.isArray(roots) || roots.length > 2e5) throw new Error("invalid Windows directory plan");
   for (const entry of roots) {
-    const rootPath = safeRelative(entry.path), key5 = rootPath.toLowerCase(), target = path19.join(plan.root, ...rootPath.split("/"));
-    if (seen.has(key5) || roots.some((other) => other !== entry && (key5.startsWith(`${other.path.toLowerCase()}/`) || other.path.toLowerCase().startsWith(`${key5}/`))) || !samePath9(path19.dirname(entry.staged), path19.join(plan.transaction_dir, "directories")) || path19.basename(entry.staged) !== hashText(rootPath) || !Array.isArray(entry.nodes) || !entry.nodes.length) throw new Error("invalid Windows signed directory root");
-    seen.add(key5);
+    const rootPath = safeRelative(entry.path), key6 = rootPath.toLowerCase(), target = path19.join(plan.root, ...rootPath.split("/"));
+    if (seen.has(key6) || roots.some((other) => other !== entry && (key6.startsWith(`${other.path.toLowerCase()}/`) || other.path.toLowerCase().startsWith(`${key6}/`))) || !samePath9(path19.dirname(entry.staged), path19.join(plan.transaction_dir, "directories")) || path19.basename(entry.staged) !== hashText(rootPath) || !Array.isArray(entry.nodes) || !entry.nodes.length) throw new Error("invalid Windows signed directory root");
+    seen.add(key6);
     const parent = path19.dirname(target);
     await safeDir(parent);
     if (!sameDirectoryIdentity2(entry.parent_id, await directoryIdentity(parent)) || entry.parent_acl !== await windowsAcl(parent)) throw new Error(`Windows directory parent changed: ${rootPath}`);
@@ -12830,7 +12910,7 @@ async function verifyWindowsDirectories(plan) {
     const active = staged ? entry.staged : target, nodeKeys = /* @__PURE__ */ new Set();
     for (const node of entry.nodes) {
       const name = safeRelative(node.path), nodeKey = name.toLowerCase();
-      if (nodeKeys.has(nodeKey) || !(nodeKey === key5 || nodeKey.startsWith(`${key5}/`))) throw new Error("invalid Windows signed directory node");
+      if (nodeKeys.has(nodeKey) || !(nodeKey === key6 || nodeKey.startsWith(`${key6}/`))) throw new Error("invalid Windows signed directory node");
       nodeKeys.add(nodeKey);
       const suffix = name.slice(rootPath.length).replace(/^\//, ""), actual = suffix ? path19.join(active, ...suffix.split("/")) : active;
       await safeDir(actual);
@@ -12841,16 +12921,16 @@ async function verifyWindowsDirectories(plan) {
       }
       for (const name2 of await readdir11(actual)) if (!allowed.has(name2.toLowerCase())) throw new Error(`Windows directory contains foreign user data: ${node.path}/${name2}`);
     }
-    if (!nodeKeys.has(key5)) throw new Error("Windows signed directory root node is missing");
+    if (!nodeKeys.has(key6)) throw new Error("Windows signed directory root node is missing");
   }
 }
 async function windowsChangeParent(plan, name) {
-  const relative2 = path19.posix.dirname(name), key5 = relative2.toLowerCase();
+  const relative2 = path19.posix.dirname(name), key6 = relative2.toLowerCase();
   for (const entry of plan.windows_directories ?? []) {
-    if (!(key5 === entry.path.toLowerCase() || key5.startsWith(`${entry.path.toLowerCase()}/`))) continue;
+    if (!(key6 === entry.path.toLowerCase() || key6.startsWith(`${entry.path.toLowerCase()}/`))) continue;
     const staged = await optionalDirectory(entry.staged), target = path19.join(plan.root, ...entry.path.split("/")), published = await optionalDirectory(target);
     if (Boolean(staged) === Boolean(published)) throw new Error(`Windows directory conflicts with foreign state: ${entry.path}`);
-    const node = entry.nodes.find((value) => value.path.toLowerCase() === key5);
+    const node = entry.nodes.find((value) => value.path.toLowerCase() === key6);
     if (!node) throw new Error(`Windows directory plan is missing: ${relative2}`);
     const suffix = relative2.slice(entry.path.length).replace(/^\//, ""), actual = suffix ? path19.join(staged ? entry.staged : target, ...suffix.split("/")) : staged ? entry.staged : target;
     await safeDir(actual);
@@ -12985,11 +13065,11 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
       const original = path19.join(root, ...name.split("/")), before = oldFiles.get(name), oldEntry = previous.get(name), nextEntry = next.get(name);
       if (!matches(before, await fingerprint(original))) throw new Error(`Git LFS fast-forward target changed while preparing: ${name}`);
       if (!oldEntry && !nextEntry) throw new Error("Git LFS fast-forward change is not bound to a tree");
-      const key5 = hashText(name), backup = before ? path19.join(backups, key5) : void 0;
+      const key6 = hashText(name), backup = before ? path19.join(backups, key6) : void 0;
       let after, staged;
       if (nextEntry) {
         const materialized = path19.join(staging, ...name.split("/"));
-        staged = path19.join(prepared, key5);
+        staged = path19.join(prepared, key6);
         await rename4(materialized, staged);
         after = await fingerprint(staged);
         if (!after) throw new Error(`Git LFS fast-forward did not prepare target file: ${name}`);
@@ -13507,7 +13587,7 @@ async function gitInvocation(args, cwd, temporaryIndex, timeout, retirementAttri
   if (retirementAttributeHead) {
     env.GIT_ATTR_SOURCE = retirementAttributeHead;
     env.GIT_ALLOW_PROTOCOL = "";
-    for (const key5 of Object.keys(env)) if (/^NODE_/i.test(key5)) delete env[key5];
+    for (const key6 of Object.keys(env)) if (/^NODE_/i.test(key6)) delete env[key6];
   }
   const command = args[0] === "--no-optional-locks" ? args[1] : args[0];
   const lfsControls = command === "config" ? [] : [
@@ -13573,10 +13653,10 @@ async function verifiedLfsRetirementDriver(root, common) {
   const objects = path21.join(common, "lfs", "objects");
   for (const item of selected) {
     if (!item.pointer.equals(formatLfsPointer(item))) throw new Error("Git LFS retirement requires canonical indexed pointers.");
-    const identity2 = item.oid + ":" + item.size;
-    if (item.size && !verified.has(identity2)) {
+    const identity3 = item.oid + ":" + item.size;
+    if (item.size && !verified.has(identity3)) {
       await verifyLfsObject(objects, item);
-      verified.add(identity2);
+      verified.add(identity3);
     }
   }
   const script = fileURLToPath(new URL("../scripts/lfs-retirement-clean.mjs", import.meta.url));
@@ -13598,11 +13678,11 @@ async function removeVerifiedWorktree(registration, head, validate) {
       if (error2.code === 1) return "";
       throw error2;
     });
-    const overrides = [...new Set(names2.split("\0").filter(Boolean))].flatMap((key5) => [
+    const overrides = [...new Set(names2.split("\0").filter(Boolean))].flatMap((key6) => [
       "-c",
-      key5 + "=",
+      key6 + "=",
       "-c",
-      key5.replace(/\.(clean|smudge|process)$/, ".required") + "=false"
+      key6.replace(/\.(clean|smudge|process)$/, ".required") + "=false"
     ]);
     if (clean) overrides.push("-c", "filter.lfs.required=true", "-c", "filter.lfs.process=" + clean);
     await assertVisibleFastForwardIndex(root, gitRaw, "Worktree retirement");
@@ -13673,7 +13753,7 @@ function readOnlyWorktreeStatus(worktree, includeIgnored = false, ignoreSubmodul
       if (Number(error2.code) === 1) return "";
       throw error2;
     });
-    const overrides = [...new Set(config2.split("\0").filter(Boolean))].flatMap((key5) => ["-c", key5 + "=", "-c", key5.replace(/\.(clean|process)$/, ".required") + "=false"]);
+    const overrides = [...new Set(config2.split("\0").filter(Boolean))].flatMap((key6) => ["-c", key6 + "=", "-c", key6.replace(/\.(clean|process)$/, ".required") + "=false"]);
     const status = await gitRaw([
       ...overrides,
       "status",
@@ -13751,11 +13831,11 @@ async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
   parsed.sourceManifestExcludes = [];
   for (const value of raw.sourceManifestExcludes ?? []) {
     if (typeof value !== "string") throw new Error("source manifest exclusion must be a string");
-    const relative2 = safeRepositoryPath(value, "source manifest exclusion"), key5 = relative2.toLowerCase();
-    if (!approvedGeneratedPaths.has(key5)) throw new Error(`${relative2} is not an approved generated-output path`);
-    if (trackedBasePaths.some((candidate) => candidate.toLowerCase() === key5 || candidate.toLowerCase().startsWith(`${key5}/`)))
+    const relative2 = safeRepositoryPath(value, "source manifest exclusion"), key6 = relative2.toLowerCase();
+    if (!approvedGeneratedPaths.has(key6)) throw new Error(`${relative2} is not an approved generated-output path`);
+    if (trackedBasePaths.some((candidate) => candidate.toLowerCase() === key6 || candidate.toLowerCase().startsWith(`${key6}/`)))
       throw new Error(`${relative2} contains tracked base files and cannot be excluded`);
-    if (ignoredNativeGeneratedPaths.has(key5)) {
+    if (ignoredNativeGeneratedPaths.has(key6)) {
       try {
         await git(["check-ignore", "--no-index", "--quiet", "--", relative2 + "/"], projectRoot);
       } catch (error2) {
@@ -14068,8 +14148,8 @@ async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commi
   await stageLfsSelection(worktree, safePaths, git);
   const pending = await pendingCommitChanges(worktree);
   const canScope = allowUnrelatedIntermediate && !mergeHead && authorize && validateAuthority;
-  const stagedOutsideScope = pending.staged.some(({ path: path38 }) => !selectedPath(safePaths, path38));
-  if (!pending.staged.some(({ path: path38 }) => selectedPath(safePaths, path38)) || !canScope && stagedOutsideScope) {
+  const stagedOutsideScope = pending.staged.some(({ path: path40 }) => !selectedPath(safePaths, path40));
+  if (!pending.staged.some(({ path: path40 }) => selectedPath(safePaths, path40)) || !canScope && stagedOutsideScope) {
     throw new Error("commit preflight found staged paths outside the explicit selection");
   }
   const scoped = canScope && (stagedOutsideScope || pending.unstaged.length || pending.untracked.length);
@@ -14398,15 +14478,15 @@ function parseObject(text2, label) {
 }
 function stringRecord(value, label) {
   const record3 = objectValue(value, label), result = {};
-  for (const [key5, item] of Object.entries(record3)) {
+  for (const [key6, item] of Object.entries(record3)) {
     if (typeof item !== "string" || !item.trim()) throw new Error(`${label} must contain nonempty strings`);
-    result[key5] = item;
+    result[key6] = item;
   }
   return result;
 }
 function validateCommitPolicy(input) {
   const value = objectValue(input, "trusted repository commit policy");
-  for (const key5 of ["conventional", "require_version_suffix", "require_task_trailer"]) if (value[key5] !== void 0 && typeof value[key5] !== "boolean") throw new Error(`${key5} must be boolean`);
+  for (const key6 of ["conventional", "require_version_suffix", "require_task_trailer"]) if (value[key6] !== void 0 && typeof value[key6] !== "boolean") throw new Error(`${key6} must be boolean`);
   const mode = value.mode ?? "per_commit";
   if (!["per_commit", "branch_driven"].includes(mode)) throw new Error("unsupported commit policy mode");
   const conventional = value.conventional ?? true, requireVersionSuffix = value.require_version_suffix ?? mode !== "branch_driven";
@@ -14700,9 +14780,9 @@ async function captureJournalInputManifest(root, policy, exactJournalPaths) {
   for (const value of exactJournalPaths) {
     if (typeof value !== "string" || !value || value.includes("\\") || /[\x00-\x1f\x7f]/.test(value) || path21.posix.isAbsolute(value) || value.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git"))
       throw new Error("journal input path must be a safe repository-relative file");
-    const key5 = process.platform === "win32" ? value.toLowerCase() : value;
-    if (paths.has(key5)) throw new Error("journal input paths must be unique");
-    paths.add(key5);
+    const key6 = process.platform === "win32" ? value.toLowerCase() : value;
+    if (paths.has(key6)) throw new Error("journal input paths must be unique");
+    paths.add(key6);
   }
   const captured = await sourceManifest(path21.resolve(root), policy.sourceManifestExcludes ?? [], policy.sourceManifestRootFileExcludes ?? [], void 0, policy, paths, true);
   if (!captured.revalidate) throw new Error("journal input snapshot lacks witnesses");
@@ -14816,7 +14896,7 @@ import path22 from "node:path";
 function validateBookkeepingPolicy(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("bookkeeping policy must declare a committed path_file");
   const value = input;
-  if (Object.keys(value).some((key5) => key5 !== "path_file")) throw new Error("bookkeeping captured patterns and hash cannot be supplied by repository policy");
+  if (Object.keys(value).some((key6) => key6 !== "path_file")) throw new Error("bookkeeping captured patterns and hash cannot be supplied by repository policy");
   if (value.path_file !== ruleFile) throw new Error(`bookkeeping path_file must be ${ruleFile}`);
   return { path_file: ruleFile };
 }
@@ -15194,9 +15274,9 @@ var util;
   };
   util2.objectKeys = typeof Object.keys === "function" ? (obj) => Object.keys(obj) : (object5) => {
     const keys = [];
-    for (const key5 in object5) {
-      if (Object.prototype.hasOwnProperty.call(object5, key5)) {
-        keys.push(key5);
+    for (const key6 in object5) {
+      if (Object.prototype.hasOwnProperty.call(object5, key6)) {
+        keys.push(key6);
       }
     }
     return keys;
@@ -15526,8 +15606,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path38, errorMaps, issueData } = params;
-  const fullPath = [...path38, ...issueData.path || []];
+  const { data, path: path40, errorMaps, issueData } = params;
+  const fullPath = [...path40, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -15596,10 +15676,10 @@ var ParseStatus = class _ParseStatus {
   static async mergeObjectAsync(status, pairs) {
     const syncPairs = [];
     for (const pair of pairs) {
-      const key5 = await pair.key;
+      const key6 = await pair.key;
       const value = await pair.value;
       syncPairs.push({
-        key: key5,
+        key: key6,
         value
       });
     }
@@ -15608,17 +15688,17 @@ var ParseStatus = class _ParseStatus {
   static mergeObjectSync(status, pairs) {
     const finalObject = {};
     for (const pair of pairs) {
-      const { key: key5, value } = pair;
-      if (key5.status === "aborted")
+      const { key: key6, value } = pair;
+      if (key6.status === "aborted")
         return INVALID;
       if (value.status === "aborted")
         return INVALID;
-      if (key5.status === "dirty")
+      if (key6.status === "dirty")
         status.dirty();
       if (value.status === "dirty")
         status.dirty();
-      if (key5.value !== "__proto__" && (typeof value.value !== "undefined" || pair.alwaysSet)) {
-        finalObject[key5.value] = value.value;
+      if (key6.value !== "__proto__" && (typeof value.value !== "undefined" || pair.alwaysSet)) {
+        finalObject[key6.value] = value.value;
       }
     }
     return { status: status.value, value: finalObject };
@@ -15643,12 +15723,12 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path38, key5) {
+  constructor(parent, value, path40, key6) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path38;
-    this._key = key5;
+    this._path = path40;
+    this._key = key6;
   }
   get path() {
     if (!this._cachedPath.length) {
@@ -17393,9 +17473,9 @@ ZodArray.create = (schema, params) => {
 function deepPartialify(schema) {
   if (schema instanceof ZodObject) {
     const newShape = {};
-    for (const key5 in schema.shape) {
-      const fieldSchema = schema.shape[key5];
-      newShape[key5] = ZodOptional.create(deepPartialify(fieldSchema));
+    for (const key6 in schema.shape) {
+      const fieldSchema = schema.shape[key6];
+      newShape[key6] = ZodOptional.create(deepPartialify(fieldSchema));
     }
     return new ZodObject({
       ...schema._def,
@@ -17446,29 +17526,29 @@ var ZodObject = class _ZodObject extends ZodType {
     const { shape, keys: shapeKeys } = this._getCached();
     const extraKeys = [];
     if (!(this._def.catchall instanceof ZodNever && this._def.unknownKeys === "strip")) {
-      for (const key5 in ctx.data) {
-        if (!shapeKeys.includes(key5)) {
-          extraKeys.push(key5);
+      for (const key6 in ctx.data) {
+        if (!shapeKeys.includes(key6)) {
+          extraKeys.push(key6);
         }
       }
     }
     const pairs = [];
-    for (const key5 of shapeKeys) {
-      const keyValidator = shape[key5];
-      const value = ctx.data[key5];
+    for (const key6 of shapeKeys) {
+      const keyValidator = shape[key6];
+      const value = ctx.data[key6];
       pairs.push({
-        key: { status: "valid", value: key5 },
-        value: keyValidator._parse(new ParseInputLazyPath(ctx, value, ctx.path, key5)),
-        alwaysSet: key5 in ctx.data
+        key: { status: "valid", value: key6 },
+        value: keyValidator._parse(new ParseInputLazyPath(ctx, value, ctx.path, key6)),
+        alwaysSet: key6 in ctx.data
       });
     }
     if (this._def.catchall instanceof ZodNever) {
       const unknownKeys = this._def.unknownKeys;
       if (unknownKeys === "passthrough") {
-        for (const key5 of extraKeys) {
+        for (const key6 of extraKeys) {
           pairs.push({
-            key: { status: "valid", value: key5 },
-            value: { status: "valid", value: ctx.data[key5] }
+            key: { status: "valid", value: key6 },
+            value: { status: "valid", value: ctx.data[key6] }
           });
         }
       } else if (unknownKeys === "strict") {
@@ -17485,15 +17565,15 @@ var ZodObject = class _ZodObject extends ZodType {
       }
     } else {
       const catchall = this._def.catchall;
-      for (const key5 of extraKeys) {
-        const value = ctx.data[key5];
+      for (const key6 of extraKeys) {
+        const value = ctx.data[key6];
         pairs.push({
-          key: { status: "valid", value: key5 },
+          key: { status: "valid", value: key6 },
           value: catchall._parse(
-            new ParseInputLazyPath(ctx, value, ctx.path, key5)
+            new ParseInputLazyPath(ctx, value, ctx.path, key6)
             //, ctx.child(key), value, getParsedType(value)
           ),
-          alwaysSet: key5 in ctx.data
+          alwaysSet: key6 in ctx.data
         });
       }
     }
@@ -17501,10 +17581,10 @@ var ZodObject = class _ZodObject extends ZodType {
       return Promise.resolve().then(async () => {
         const syncPairs = [];
         for (const pair of pairs) {
-          const key5 = await pair.key;
+          const key6 = await pair.key;
           const value = await pair.value;
           syncPairs.push({
-            key: key5,
+            key: key6,
             value,
             alwaysSet: pair.alwaysSet
           });
@@ -17629,8 +17709,8 @@ var ZodObject = class _ZodObject extends ZodType {
   //   }) as any;
   //   return merged;
   // }
-  setKey(key5, schema) {
-    return this.augment({ [key5]: schema });
+  setKey(key6, schema) {
+    return this.augment({ [key6]: schema });
   }
   // merge<Incoming extends AnyZodObject>(
   //   merging: Incoming
@@ -17661,9 +17741,9 @@ var ZodObject = class _ZodObject extends ZodType {
   }
   pick(mask) {
     const shape = {};
-    for (const key5 of util.objectKeys(mask)) {
-      if (mask[key5] && this.shape[key5]) {
-        shape[key5] = this.shape[key5];
+    for (const key6 of util.objectKeys(mask)) {
+      if (mask[key6] && this.shape[key6]) {
+        shape[key6] = this.shape[key6];
       }
     }
     return new _ZodObject({
@@ -17673,9 +17753,9 @@ var ZodObject = class _ZodObject extends ZodType {
   }
   omit(mask) {
     const shape = {};
-    for (const key5 of util.objectKeys(this.shape)) {
-      if (!mask[key5]) {
-        shape[key5] = this.shape[key5];
+    for (const key6 of util.objectKeys(this.shape)) {
+      if (!mask[key6]) {
+        shape[key6] = this.shape[key6];
       }
     }
     return new _ZodObject({
@@ -17691,12 +17771,12 @@ var ZodObject = class _ZodObject extends ZodType {
   }
   partial(mask) {
     const newShape = {};
-    for (const key5 of util.objectKeys(this.shape)) {
-      const fieldSchema = this.shape[key5];
-      if (mask && !mask[key5]) {
-        newShape[key5] = fieldSchema;
+    for (const key6 of util.objectKeys(this.shape)) {
+      const fieldSchema = this.shape[key6];
+      if (mask && !mask[key6]) {
+        newShape[key6] = fieldSchema;
       } else {
-        newShape[key5] = fieldSchema.optional();
+        newShape[key6] = fieldSchema.optional();
       }
     }
     return new _ZodObject({
@@ -17706,16 +17786,16 @@ var ZodObject = class _ZodObject extends ZodType {
   }
   required(mask) {
     const newShape = {};
-    for (const key5 of util.objectKeys(this.shape)) {
-      if (mask && !mask[key5]) {
-        newShape[key5] = this.shape[key5];
+    for (const key6 of util.objectKeys(this.shape)) {
+      if (mask && !mask[key6]) {
+        newShape[key6] = this.shape[key6];
       } else {
-        const fieldSchema = this.shape[key5];
+        const fieldSchema = this.shape[key6];
         let newField = fieldSchema;
         while (newField instanceof ZodOptional) {
           newField = newField._def.innerType;
         }
-        newShape[key5] = newField;
+        newShape[key6] = newField;
       }
     }
     return new _ZodObject({
@@ -17959,14 +18039,14 @@ function mergeValues(a, b) {
     return { valid: true, data: a };
   } else if (aType === ZodParsedType.object && bType === ZodParsedType.object) {
     const bKeys = util.objectKeys(b);
-    const sharedKeys = util.objectKeys(a).filter((key5) => bKeys.indexOf(key5) !== -1);
+    const sharedKeys = util.objectKeys(a).filter((key6) => bKeys.indexOf(key6) !== -1);
     const newObj = { ...a, ...b };
-    for (const key5 of sharedKeys) {
-      const sharedValue = mergeValues(a[key5], b[key5]);
+    for (const key6 of sharedKeys) {
+      const sharedValue = mergeValues(a[key6], b[key6]);
       if (!sharedValue.valid) {
         return { valid: false };
       }
-      newObj[key5] = sharedValue.data;
+      newObj[key6] = sharedValue.data;
     }
     return { valid: true, data: newObj };
   } else if (aType === ZodParsedType.array && bType === ZodParsedType.array) {
@@ -18130,11 +18210,11 @@ var ZodRecord = class _ZodRecord extends ZodType {
     const pairs = [];
     const keyType = this._def.keyType;
     const valueType = this._def.valueType;
-    for (const key5 in ctx.data) {
+    for (const key6 in ctx.data) {
       pairs.push({
-        key: keyType._parse(new ParseInputLazyPath(ctx, key5, ctx.path, key5)),
-        value: valueType._parse(new ParseInputLazyPath(ctx, ctx.data[key5], ctx.path, key5)),
-        alwaysSet: key5 in ctx.data
+        key: keyType._parse(new ParseInputLazyPath(ctx, key6, ctx.path, key6)),
+        value: valueType._parse(new ParseInputLazyPath(ctx, ctx.data[key6], ctx.path, key6)),
+        alwaysSet: key6 in ctx.data
       });
     }
     if (ctx.common.async) {
@@ -18182,9 +18262,9 @@ var ZodMap = class extends ZodType {
     }
     const keyType = this._def.keyType;
     const valueType = this._def.valueType;
-    const pairs = [...ctx.data.entries()].map(([key5, value], index) => {
+    const pairs = [...ctx.data.entries()].map(([key6, value], index) => {
       return {
-        key: keyType._parse(new ParseInputLazyPath(ctx, key5, ctx.path, [index, "key"])),
+        key: keyType._parse(new ParseInputLazyPath(ctx, key6, ctx.path, [index, "key"])),
         value: valueType._parse(new ParseInputLazyPath(ctx, value, ctx.path, [index, "value"]))
       };
     });
@@ -18192,30 +18272,30 @@ var ZodMap = class extends ZodType {
       const finalMap = /* @__PURE__ */ new Map();
       return Promise.resolve().then(async () => {
         for (const pair of pairs) {
-          const key5 = await pair.key;
+          const key6 = await pair.key;
           const value = await pair.value;
-          if (key5.status === "aborted" || value.status === "aborted") {
+          if (key6.status === "aborted" || value.status === "aborted") {
             return INVALID;
           }
-          if (key5.status === "dirty" || value.status === "dirty") {
+          if (key6.status === "dirty" || value.status === "dirty") {
             status.dirty();
           }
-          finalMap.set(key5.value, value.value);
+          finalMap.set(key6.value, value.value);
         }
         return { status: status.value, value: finalMap };
       });
     } else {
       const finalMap = /* @__PURE__ */ new Map();
       for (const pair of pairs) {
-        const key5 = pair.key;
+        const key6 = pair.key;
         const value = pair.value;
-        if (key5.status === "aborted" || value.status === "aborted") {
+        if (key6.status === "aborted" || value.status === "aborted") {
           return INVALID;
         }
-        if (key5.status === "dirty" || value.status === "dirty") {
+        if (key6.status === "dirty" || value.status === "dirty") {
           status.dirty();
         }
-        finalMap.set(key5.value, value.value);
+        finalMap.set(key6.value, value.value);
       }
       return { status: status.value, value: finalMap };
     }
@@ -19257,19 +19337,19 @@ function floatSafeRemainder2(val, step) {
   const stepInt = Number.parseInt(step.toFixed(decCount).replace(".", ""));
   return valInt % stepInt / 10 ** decCount;
 }
-function defineLazy(object5, key5, getter) {
+function defineLazy(object5, key6, getter) {
   const set = false;
-  Object.defineProperty(object5, key5, {
+  Object.defineProperty(object5, key6, {
     get() {
       if (!set) {
         const value = getter();
-        object5[key5] = value;
+        object5[key6] = value;
         return value;
       }
       throw new Error("cached value already set");
     },
     set(v) {
-      Object.defineProperty(object5, key5, {
+      Object.defineProperty(object5, key6, {
         value: v
         // configurable: true,
       });
@@ -19285,14 +19365,14 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path38) {
-  if (!path38)
+function getElementAtPath(obj, path40) {
+  if (!path40)
     return obj;
-  return path38.reduce((acc, key5) => acc?.[key5], obj);
+  return path40.reduce((acc, key6) => acc?.[key6], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
-  const promises = keys.map((key5) => promisesObj[key5]);
+  const promises = keys.map((key6) => promisesObj[key6]);
   return Promise.all(promises).then((results) => {
     const resolvedObj = {};
     for (let i = 0; i < keys.length; i++) {
@@ -19345,8 +19425,8 @@ function isPlainObject(o) {
 }
 function numKeys(data) {
   let keyCount = 0;
-  for (const key5 in data) {
-    if (Object.prototype.hasOwnProperty.call(data, key5)) {
+  for (const key6 in data) {
+    if (Object.prototype.hasOwnProperty.call(data, key6)) {
       keyCount++;
     }
   }
@@ -19482,13 +19562,13 @@ var BIGINT_FORMAT_RANGES = {
 function pick(schema, mask) {
   const newShape = {};
   const currDef = schema._zod.def;
-  for (const key5 in mask) {
-    if (!(key5 in currDef.shape)) {
-      throw new Error(`Unrecognized key: "${key5}"`);
+  for (const key6 in mask) {
+    if (!(key6 in currDef.shape)) {
+      throw new Error(`Unrecognized key: "${key6}"`);
     }
-    if (!mask[key5])
+    if (!mask[key6])
       continue;
-    newShape[key5] = currDef.shape[key5];
+    newShape[key6] = currDef.shape[key6];
   }
   return clone(schema, {
     ...schema._zod.def,
@@ -19499,13 +19579,13 @@ function pick(schema, mask) {
 function omit(schema, mask) {
   const newShape = { ...schema._zod.def.shape };
   const currDef = schema._zod.def;
-  for (const key5 in mask) {
-    if (!(key5 in currDef.shape)) {
-      throw new Error(`Unrecognized key: "${key5}"`);
+  for (const key6 in mask) {
+    if (!(key6 in currDef.shape)) {
+      throw new Error(`Unrecognized key: "${key6}"`);
     }
-    if (!mask[key5])
+    if (!mask[key6])
       continue;
-    delete newShape[key5];
+    delete newShape[key6];
   }
   return clone(schema, {
     ...schema._zod.def,
@@ -19546,23 +19626,23 @@ function partial(Class2, schema, mask) {
   const oldShape = schema._zod.def.shape;
   const shape = { ...oldShape };
   if (mask) {
-    for (const key5 in mask) {
-      if (!(key5 in oldShape)) {
-        throw new Error(`Unrecognized key: "${key5}"`);
+    for (const key6 in mask) {
+      if (!(key6 in oldShape)) {
+        throw new Error(`Unrecognized key: "${key6}"`);
       }
-      if (!mask[key5])
+      if (!mask[key6])
         continue;
-      shape[key5] = Class2 ? new Class2({
+      shape[key6] = Class2 ? new Class2({
         type: "optional",
-        innerType: oldShape[key5]
-      }) : oldShape[key5];
+        innerType: oldShape[key6]
+      }) : oldShape[key6];
     }
   } else {
-    for (const key5 in oldShape) {
-      shape[key5] = Class2 ? new Class2({
+    for (const key6 in oldShape) {
+      shape[key6] = Class2 ? new Class2({
         type: "optional",
-        innerType: oldShape[key5]
-      }) : oldShape[key5];
+        innerType: oldShape[key6]
+      }) : oldShape[key6];
     }
   }
   return clone(schema, {
@@ -19575,22 +19655,22 @@ function required(Class2, schema, mask) {
   const oldShape = schema._zod.def.shape;
   const shape = { ...oldShape };
   if (mask) {
-    for (const key5 in mask) {
-      if (!(key5 in shape)) {
-        throw new Error(`Unrecognized key: "${key5}"`);
+    for (const key6 in mask) {
+      if (!(key6 in shape)) {
+        throw new Error(`Unrecognized key: "${key6}"`);
       }
-      if (!mask[key5])
+      if (!mask[key6])
         continue;
-      shape[key5] = new Class2({
+      shape[key6] = new Class2({
         type: "nonoptional",
-        innerType: oldShape[key5]
+        innerType: oldShape[key6]
       });
     }
   } else {
-    for (const key5 in oldShape) {
-      shape[key5] = new Class2({
+    for (const key6 in oldShape) {
+      shape[key6] = new Class2({
         type: "nonoptional",
-        innerType: oldShape[key5]
+        innerType: oldShape[key6]
       });
     }
   }
@@ -19608,11 +19688,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path38, issues) {
+function prefixIssues(path40, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path38);
+    iss.path.unshift(path40);
     return iss;
   });
 }
@@ -20788,28 +20868,28 @@ var $ZodArray = /* @__PURE__ */ $constructor("$ZodArray", (inst, def) => {
     return payload;
   };
 });
-function handleObjectResult(result, final, key5) {
+function handleObjectResult(result, final, key6) {
   if (result.issues.length) {
-    final.issues.push(...prefixIssues(key5, result.issues));
+    final.issues.push(...prefixIssues(key6, result.issues));
   }
-  final.value[key5] = result.value;
+  final.value[key6] = result.value;
 }
-function handleOptionalObjectResult(result, final, key5, input) {
+function handleOptionalObjectResult(result, final, key6, input) {
   if (result.issues.length) {
-    if (input[key5] === void 0) {
-      if (key5 in input) {
-        final.value[key5] = void 0;
+    if (input[key6] === void 0) {
+      if (key6 in input) {
+        final.value[key6] = void 0;
       } else {
-        final.value[key5] = result.value;
+        final.value[key6] = result.value;
       }
     } else {
-      final.issues.push(...prefixIssues(key5, result.issues));
+      final.issues.push(...prefixIssues(key6, result.issues));
     }
   } else if (result.value === void 0) {
-    if (key5 in input)
-      final.value[key5] = void 0;
+    if (key6 in input)
+      final.value[key6] = void 0;
   } else {
-    final.value[key5] = result.value;
+    final.value[key6] = result.value;
   }
 }
 var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
@@ -20833,12 +20913,12 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   defineLazy(inst._zod, "propValues", () => {
     const shape = def.shape;
     const propValues = {};
-    for (const key5 in shape) {
-      const field = shape[key5]._zod;
+    for (const key6 in shape) {
+      const field = shape[key6]._zod;
       if (field.values) {
-        propValues[key5] ?? (propValues[key5] = /* @__PURE__ */ new Set());
+        propValues[key6] ?? (propValues[key6] = /* @__PURE__ */ new Set());
         for (const v of field.values)
-          propValues[key5].add(v);
+          propValues[key6].add(v);
       }
     }
     return propValues;
@@ -20846,22 +20926,22 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   const generateFastpass = (shape) => {
     const doc = new Doc(["shape", "payload", "ctx"]);
     const normalized3 = _normalized.value;
-    const parseStr = (key5) => {
-      const k = esc(key5);
+    const parseStr = (key6) => {
+      const k = esc(key6);
       return `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
     };
     doc.write(`const input = payload.value;`);
     const ids = /* @__PURE__ */ Object.create(null);
     let counter = 0;
-    for (const key5 of normalized3.keys) {
-      ids[key5] = `key_${counter++}`;
+    for (const key6 of normalized3.keys) {
+      ids[key6] = `key_${counter++}`;
     }
     doc.write(`const newResult = {}`);
-    for (const key5 of normalized3.keys) {
-      if (normalized3.optionalKeys.has(key5)) {
-        const id2 = ids[key5];
-        doc.write(`const ${id2} = ${parseStr(key5)};`);
-        const k = esc(key5);
+    for (const key6 of normalized3.keys) {
+      if (normalized3.optionalKeys.has(key6)) {
+        const id2 = ids[key6];
+        doc.write(`const ${id2} = ${parseStr(key6)};`);
+        const k = esc(key6);
         doc.write(`
         if (${id2}.issues.length) {
           if (input[${k}] === undefined) {
@@ -20883,14 +20963,14 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
         }
         `);
       } else {
-        const id2 = ids[key5];
-        doc.write(`const ${id2} = ${parseStr(key5)};`);
+        const id2 = ids[key6];
+        doc.write(`const ${id2} = ${parseStr(key6)};`);
         doc.write(`
           if (${id2}.issues.length) payload.issues = payload.issues.concat(${id2}.issues.map(iss => ({
             ...iss,
-            path: iss.path ? [${esc(key5)}, ...iss.path] : [${esc(key5)}]
+            path: iss.path ? [${esc(key6)}, ...iss.path] : [${esc(key6)}]
           })));`);
-        doc.write(`newResult[${esc(key5)}] = ${id2}.value`);
+        doc.write(`newResult[${esc(key6)}] = ${id2}.value`);
       }
     }
     doc.write(`payload.value = newResult;`);
@@ -20925,16 +21005,16 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
     } else {
       payload.value = {};
       const shape = value.shape;
-      for (const key5 of value.keys) {
-        const el = shape[key5];
-        const r = el._zod.run({ value: input[key5], issues: [] }, ctx);
+      for (const key6 of value.keys) {
+        const el = shape[key6];
+        const r = el._zod.run({ value: input[key6], issues: [] }, ctx);
         const isOptional = el._zod.optin === "optional" && el._zod.optout === "optional";
         if (r instanceof Promise) {
-          proms.push(r.then((r2) => isOptional ? handleOptionalObjectResult(r2, payload, key5, input) : handleObjectResult(r2, payload, key5)));
+          proms.push(r.then((r2) => isOptional ? handleOptionalObjectResult(r2, payload, key6, input) : handleObjectResult(r2, payload, key6)));
         } else if (isOptional) {
-          handleOptionalObjectResult(r, payload, key5, input);
+          handleOptionalObjectResult(r, payload, key6, input);
         } else {
-          handleObjectResult(r, payload, key5);
+          handleObjectResult(r, payload, key6);
         }
       }
     }
@@ -20945,18 +21025,18 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
     const keySet = value.keySet;
     const _catchall = catchall._zod;
     const t = _catchall.def.type;
-    for (const key5 of Object.keys(input)) {
-      if (keySet.has(key5))
+    for (const key6 of Object.keys(input)) {
+      if (keySet.has(key6))
         continue;
       if (t === "never") {
-        unrecognized.push(key5);
+        unrecognized.push(key6);
         continue;
       }
-      const r = _catchall.run({ value: input[key5], issues: [] }, ctx);
+      const r = _catchall.run({ value: input[key6], issues: [] }, ctx);
       if (r instanceof Promise) {
-        proms.push(r.then((r2) => handleObjectResult(r2, payload, key5)));
+        proms.push(r.then((r2) => handleObjectResult(r2, payload, key6)));
       } else {
-        handleObjectResult(r, payload, key5);
+        handleObjectResult(r, payload, key6);
       }
     }
     if (unrecognized.length) {
@@ -21118,17 +21198,17 @@ function mergeValues2(a, b) {
   }
   if (isPlainObject(a) && isPlainObject(b)) {
     const bKeys = Object.keys(b);
-    const sharedKeys = Object.keys(a).filter((key5) => bKeys.indexOf(key5) !== -1);
+    const sharedKeys = Object.keys(a).filter((key6) => bKeys.indexOf(key6) !== -1);
     const newObj = { ...a, ...b };
-    for (const key5 of sharedKeys) {
-      const sharedValue = mergeValues2(a[key5], b[key5]);
+    for (const key6 of sharedKeys) {
+      const sharedValue = mergeValues2(a[key6], b[key6]);
       if (!sharedValue.valid) {
         return {
           valid: false,
-          mergeErrorPath: [key5, ...sharedValue.mergeErrorPath]
+          mergeErrorPath: [key6, ...sharedValue.mergeErrorPath]
         };
       }
-      newObj[key5] = sharedValue.data;
+      newObj[key6] = sharedValue.data;
     }
     return { valid: true, data: newObj };
   }
@@ -21186,29 +21266,29 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
     if (def.keyType._zod.values) {
       const values = def.keyType._zod.values;
       payload.value = {};
-      for (const key5 of values) {
-        if (typeof key5 === "string" || typeof key5 === "number" || typeof key5 === "symbol") {
-          const result = def.valueType._zod.run({ value: input[key5], issues: [] }, ctx);
+      for (const key6 of values) {
+        if (typeof key6 === "string" || typeof key6 === "number" || typeof key6 === "symbol") {
+          const result = def.valueType._zod.run({ value: input[key6], issues: [] }, ctx);
           if (result instanceof Promise) {
             proms.push(result.then((result2) => {
               if (result2.issues.length) {
-                payload.issues.push(...prefixIssues(key5, result2.issues));
+                payload.issues.push(...prefixIssues(key6, result2.issues));
               }
-              payload.value[key5] = result2.value;
+              payload.value[key6] = result2.value;
             }));
           } else {
             if (result.issues.length) {
-              payload.issues.push(...prefixIssues(key5, result.issues));
+              payload.issues.push(...prefixIssues(key6, result.issues));
             }
-            payload.value[key5] = result.value;
+            payload.value[key6] = result.value;
           }
         }
       }
       let unrecognized;
-      for (const key5 in input) {
-        if (!values.has(key5)) {
+      for (const key6 in input) {
+        if (!values.has(key6)) {
           unrecognized = unrecognized ?? [];
-          unrecognized.push(key5);
+          unrecognized.push(key6);
         }
       }
       if (unrecognized && unrecognized.length > 0) {
@@ -21221,10 +21301,10 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
       }
     } else {
       payload.value = {};
-      for (const key5 of Reflect.ownKeys(input)) {
-        if (key5 === "__proto__")
+      for (const key6 of Reflect.ownKeys(input)) {
+        if (key6 === "__proto__")
           continue;
-        const keyResult = def.keyType._zod.run({ value: key5, issues: [] }, ctx);
+        const keyResult = def.keyType._zod.run({ value: key6, issues: [] }, ctx);
         if (keyResult instanceof Promise) {
           throw new Error("Async schemas not supported in object keys currently");
         }
@@ -21233,24 +21313,24 @@ var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
             origin: "record",
             code: "invalid_key",
             issues: keyResult.issues.map((iss) => finalizeIssue(iss, ctx, config())),
-            input: key5,
-            path: [key5],
+            input: key6,
+            path: [key6],
             inst
           });
           payload.value[keyResult.value] = keyResult.value;
           continue;
         }
-        const result = def.valueType._zod.run({ value: input[key5], issues: [] }, ctx);
+        const result = def.valueType._zod.run({ value: input[key6], issues: [] }, ctx);
         if (result instanceof Promise) {
           proms.push(result.then((result2) => {
             if (result2.issues.length) {
-              payload.issues.push(...prefixIssues(key5, result2.issues));
+              payload.issues.push(...prefixIssues(key6, result2.issues));
             }
             payload.value[keyResult.value] = result2.value;
           }));
         } else {
           if (result.issues.length) {
-            payload.issues.push(...prefixIssues(key5, result.issues));
+            payload.issues.push(...prefixIssues(key6, result.issues));
           }
           payload.value[keyResult.value] = result.value;
         }
@@ -22307,15 +22387,15 @@ var JSONSchemaGenerator = class {
             json.type = "object";
             json.properties = {};
             const shape = def.shape;
-            for (const key5 in shape) {
-              json.properties[key5] = this.process(shape[key5], {
+            for (const key6 in shape) {
+              json.properties[key6] = this.process(shape[key6], {
                 ...params,
-                path: [...params.path, "properties", key5]
+                path: [...params.path, "properties", key6]
               });
             }
             const allKeys = new Set(Object.keys(shape));
-            const requiredKeys = new Set([...allKeys].filter((key5) => {
-              const v = def.shape[key5]._zod;
+            const requiredKeys = new Set([...allKeys].filter((key6) => {
+              const v = def.shape[key6]._zod;
               if (this.io === "input") {
                 return v.optin === void 0;
               } else {
@@ -22649,8 +22729,8 @@ var JSONSchemaGenerator = class {
       if (defId)
         seen.defId = defId;
       const schema2 = seen.schema;
-      for (const key5 in schema2) {
-        delete schema2[key5];
+      for (const key6 in schema2) {
+        delete schema2[key6];
       }
       schema2.$ref = ref;
     };
@@ -22777,8 +22857,8 @@ function toJSONSchema(input, _params) {
       defs
     };
     for (const entry of input._idmap.entries()) {
-      const [key5, schema] = entry;
-      schemas[key5] = gen2.emit(schema, {
+      const [key6, schema] = entry;
+      schemas[key6] = gen2.emit(schema, {
         ..._params,
         external
       });
@@ -22825,8 +22905,8 @@ function isTransforming(_schema, _ctx) {
       return isTransforming(def.element, ctx);
     }
     case "object": {
-      for (const key5 in def.shape) {
-        if (isTransforming(def.shape[key5], ctx))
+      for (const key6 in def.shape) {
+        if (isTransforming(def.shape[key6], ctx))
           return true;
       }
       return false;
@@ -23025,11 +23105,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path38) {
-  if (path38.length === 0) {
+function getDotPath(path40) {
+  if (path40.length === 0) {
     return "object root";
   }
-  return path38.reduce((acc, seg, index) => {
+  return path40.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -25388,19 +25468,19 @@ var getRefs = (options) => {
 };
 
 // node_modules/zod-to-json-schema/dist/esm/errorMessages.js
-function addErrorMessage(res, key5, errorMessage, refs) {
+function addErrorMessage(res, key6, errorMessage, refs) {
   if (!refs?.errorMessages)
     return;
   if (errorMessage) {
     res.errorMessage = {
       ...res.errorMessage,
-      [key5]: errorMessage
+      [key6]: errorMessage
     };
   }
 }
-function setResponseValueAndErrors(res, key5, value, errorMessage, refs) {
-  res[key5] = value;
-  addErrorMessage(res, key5, errorMessage, refs);
+function setResponseValueAndErrors(res, key6, value, errorMessage, refs) {
+  res[key6] = value;
+  addErrorMessage(res, key6, errorMessage, refs);
 }
 
 // node_modules/zod-to-json-schema/dist/esm/getRelativePath.js
@@ -25992,11 +26072,11 @@ function parseRecordDef(def, refs) {
     return {
       type: "object",
       required: def.keyType._def.values,
-      properties: def.keyType._def.values.reduce((acc, key5) => ({
+      properties: def.keyType._def.values.reduce((acc, key6) => ({
         ...acc,
-        [key5]: parseDef(def.valueType._def, {
+        [key6]: parseDef(def.valueType._def, {
           ...refs,
-          currentPath: [...refs.currentPath, "properties", key5]
+          currentPath: [...refs.currentPath, "properties", key6]
         }) ?? parseAnyDef(refs)
       }), {}),
       additionalProperties: refs.rejectedAdditionalProperties
@@ -26063,10 +26143,10 @@ function parseMapDef(def, refs) {
 // node_modules/zod-to-json-schema/dist/esm/parsers/nativeEnum.js
 function parseNativeEnumDef(def) {
   const object5 = def.values;
-  const actualKeys = Object.keys(def.values).filter((key5) => {
-    return typeof object5[object5[key5]] !== "number";
+  const actualKeys = Object.keys(def.values).filter((key6) => {
+    return typeof object5[object5[key6]] !== "number";
   });
-  const actualValues = actualKeys.map((key5) => object5[key5]);
+  const actualValues = actualKeys.map((key6) => object5[key6]);
   const parsedTypes = Array.from(new Set(actualValues.map((values) => typeof values)));
   return {
     type: parsedTypes.length === 1 ? parsedTypes[0] === "string" ? "string" : "number" : ["string", "number"],
@@ -27597,8 +27677,8 @@ function isPlainObject2(value) {
 }
 function mergeCapabilities(base, additional) {
   const result = { ...base };
-  for (const key5 in additional) {
-    const k = key5;
+  for (const key6 in additional) {
+    const k = key6;
     const addValue = additional[k];
     if (addValue === void 0)
       continue;
@@ -29287,9 +29367,9 @@ var StdioServerTransport = class {
 
 // src/server.ts
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-import os7 from "node:os";
-import path37 from "node:path";
-import { randomUUID as randomUUID12 } from "node:crypto";
+import os8 from "node:os";
+import path39 from "node:path";
+import { randomUUID as randomUUID13 } from "node:crypto";
 
 // src/bookkeeping-finalization.ts
 init_authority();
@@ -29490,9 +29570,9 @@ var BookkeepingFinalizationStore = class {
     if (options.policy && digest7(options.policy) !== record3.policy_sha256) throw new Error("bookkeeping finalization captured policy does not match signed request");
   }
   async attempt(id2, session, action3) {
-    const leaseId = hash6(`bookkeeping-operation\0${id2}`), key5 = `${path23.resolve(this.dataRoot)}\0${leaseId}`, token = randomUUID4();
-    if (attemptOperations.has(key5)) throw new Error("bookkeeping finalization operation is already active");
-    attemptOperations.add(key5);
+    const leaseId = hash6(`bookkeeping-operation\0${id2}`), key6 = `${path23.resolve(this.dataRoot)}\0${leaseId}`, token = randomUUID4();
+    if (attemptOperations.has(key6)) throw new Error("bookkeeping finalization operation is already active");
+    attemptOperations.add(key6);
     try {
       let existing;
       try {
@@ -29524,7 +29604,7 @@ var BookkeepingFinalizationStore = class {
         await releaseAuthorizedLeaseAtGeneration(this.dataRoot, leaseId, id2, token, selected.revision, generation(leaseId, selected));
       }
     } finally {
-      attemptOperations.delete(key5);
+      attemptOperations.delete(key6);
     }
   }
   leasePayload(record3, spec) {
@@ -29806,12 +29886,18 @@ async function assertExpectedBinding(worktree, expected) {
   return actual;
 }
 
+// src/external-retirement.ts
+import { createHash as createHash26, randomUUID as randomUUID11 } from "node:crypto";
+import { lstat as lstat19, readdir as readdir18, realpath as realpath14 } from "node:fs/promises";
+import os6 from "node:os";
+import path32 from "node:path";
+
 // src/merge-workflow.ts
 init_authority();
 import { createHash as createHash25, randomBytes as randomBytes2, randomUUID as randomUUID10 } from "node:crypto";
 import os5 from "node:os";
 import { lstat as lstat18, mkdtemp as mkdtemp6, readFile as readFile16, readdir as readdir17, realpath as realpath13, rm as rm5 } from "node:fs/promises";
-import path30 from "node:path";
+import path31 from "node:path";
 import { setTimeout as delay2 } from "node:timers/promises";
 init_lifecycle();
 init_workspace();
@@ -29850,7 +29936,7 @@ var sha256 = /^[a-f0-9]{64}$/;
 var unsafeName = /[\x00-\x1f<>:"|?*]|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
 var exec4 = promisify5(execFile5);
 var childEnvironment = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([key5]) => !/^GIT_/i.test(key5))),
+  ...Object.fromEntries(Object.entries(process.env).filter(([key6]) => !/^GIT_/i.test(key6))),
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
   GIT_OPTIONAL_LOCKS: "0",
@@ -30132,14 +30218,14 @@ async function publishReferenceArchive(request2) {
   const controlRoots = request2.controlRoots.map((root) => absolute2(root, "Captain control root"));
   const projectKey = namespace(request2.projectKey);
   const feature = namespace(request2.feature);
-  const identity2 = namespace(request2.identity);
+  const identity3 = namespace(request2.identity);
   const projectArchive = path24.join(archiveRoot, projectKey);
   const stageRoot = path24.join(archiveRoot, ".captain-reference-staging", projectKey);
-  const archivePath = path24.join(projectArchive, feature, identity2);
+  const archivePath = path24.join(projectArchive, feature, identity3);
   const manifestPath = path24.join(archivePath, "manifest.json");
   const ownerFile = path24.join(projectArchive, ".captain-reference-owner.json");
   const owner = serialize({ schema_version: 1, projectKey, projectRoot, commonGitDir });
-  const manifest = serialize({ schema_version: 1, projectKey, sourceWorktree, feature, identity: identity2, provenance, artifacts });
+  const manifest = serialize({ schema_version: 1, projectKey, sourceWorktree, feature, identity: identity3, provenance, artifacts });
   const manifestSha256 = digest8(manifest);
   const manifestPin = Buffer.from(manifestSha256 + "\n");
   const manifestPinPath = path24.join(archivePath, "manifest.sha256");
@@ -30576,9 +30662,9 @@ var WorktreeCompaction = class {
       for (const file of plan.files) {
         const held = await optionalStat(path25.join(quarantine, rawHash(file.path)));
         if (!held) continue;
-        const identity2 = held.isFile() && held.nlink === 1n && held.dev.toString() === file.dev && held.ino.toString() === file.ino && held.size === BigInt(file.bytes) && held.mtimeNs.toString() === file.mtimeNs;
-        if (!identity2) complete = false;
-        items.push({ path: file.path, bytes: identity2 ? file.bytes : 0, disposition: "retained", reason: "interrupted compaction custody" });
+        const identity3 = held.isFile() && held.nlink === 1n && held.dev.toString() === file.dev && held.ino.toString() === file.ino && held.size === BigInt(file.bytes) && held.mtimeNs.toString() === file.mtimeNs;
+        if (!identity3) complete = false;
+        items.push({ path: file.path, bytes: identity3 ? file.bytes : 0, disposition: "retained", reason: "interrupted compaction custody" });
       }
     }
     const retainedBytes = items.filter((item) => item.disposition === "retained").reduce((total, item) => total + item.bytes, 0);
@@ -30647,15 +30733,15 @@ var WorktreeCompaction = class {
       await putAuthorizedOnceExact(this.dataRoot, custodyBucket, id2, { schema: 1, plan: id2, directory: await directoryIdentity2(directory2) });
     }
     if (!await optionalStat(directory2)) throw new Error(`Signed compaction quarantine is missing: ${directory2}`);
-    const identity2 = await directoryIdentity2(directory2);
-    if (custody && digest9(custody) !== digest9({ schema: 1, plan: id2, directory: identity2 })) {
+    const identity3 = await directoryIdentity2(directory2);
+    if (custody && digest9(custody) !== digest9({ schema: 1, plan: id2, directory: identity3 })) {
       throw new Error(`Signed compaction quarantine changed: ${directory2}`);
     }
     const allowed = new Set(plan.files.map((file) => rawHash(file.path)));
     for (const file of await readdir15(directory2)) {
       if (!allowed.has(file)) throw new Error(`Compaction quarantine has an unexpected entry: ${file}`);
     }
-    return { directory: directory2, identity: identity2 };
+    return { directory: directory2, identity: identity3 };
   }
   archiveRequest(owner, files, request2) {
     if (!same2(owner.registration.common_git_dir, request2.commonGitDir) || !same2(owner.registration.worktree_path, request2.sourceWorktree) || !request2.artifacts.length || request2.artifacts.some((artifact) => !files.some((file) => file.path === artifact.relative && file.sha256 === artifact.sha256 && file.bytes === artifact.bytes))) {
@@ -30784,7 +30870,7 @@ var WorktreeCompaction = class {
           plannedBytes += candidate.bytes;
         }
         const plan = { schema: 1, owner, nonce: randomUUID6().replaceAll("-", ""), files };
-        const reference = options.referenceArchive ?? await options.referenceFor?.(files.map(({ path: path38, sha256: sha2563, bytes }) => ({ path: path38, sha256: sha2563, bytes })));
+        const reference = options.referenceArchive ?? await options.referenceFor?.(files.map(({ path: path40, sha256: sha2563, bytes }) => ({ path: path40, sha256: sha2563, bytes })));
         if (reference) plan.referenceArchive = this.archiveRequest(owner, files, reference);
         const id2 = digest9(plan);
         await this.verifyOwner(binding3, owner, assertOwner);
@@ -30802,11 +30888,12 @@ import { createHash as createHash22, randomUUID as randomUUID7 } from "node:cryp
 init_authority();
 init_worktree_storage();
 function ordinaryStorageMutationId(registration) {
-  const identity2 = storageRegistrationId(registration.common_git_dir, registration.worktree_path);
-  return createHash22("sha256").update(`ordinary-storage-mutation\0${identity2}`).digest("hex");
+  const identity3 = storageRegistrationId(registration.common_git_dir, registration.worktree_path);
+  return createHash22("sha256").update(`ordinary-storage-mutation\0${identity3}`).digest("hex");
 }
 
 // src/worktree-cleanup.ts
+var dirtyRetirementSourceReason = "Source worktree must be clean before retirement. Local changes were detected.";
 var digest10 = (value) => createHash23("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 var same3 = (a, b) => process.platform === "win32" ? path26.resolve(a).toLowerCase() === path26.resolve(b).toLowerCase() : path26.resolve(a) === path26.resolve(b);
 var within2 = (root, child) => {
@@ -30851,13 +30938,61 @@ async function readOptional(root, bucket3, id2) {
     throw error2;
   }
 }
-async function readWorktreeCleanupCompletion(dataRoot, registration, head) {
+async function readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval) {
   const id2 = cleanupId(registration, head), completion = await readOptional(dataRoot, "worktree-cleanup-completions", id2);
   if (!completion) return void 0;
   const plan = await readAuthorized(dataRoot, "worktree-cleanup-plans", id2);
   if (completion.schema_version !== 1 || completion.cleanup_id !== id2 || completion.worktree !== registration.worktree_path || completion.head !== head || completion.plan_sha256 !== digest10(plan) || plan.cleanup_id !== id2 || digest10(plan.registration) !== digest10(registration) || plan.head !== head) throw new Error("signed worktree cleanup receipt binding is invalid");
+  if (externalApproval) await assertApprovedPlan(plan, externalApproval);
   await validateArchive(dataRoot, plan);
   return completion;
+}
+async function assertApprovedPlan(plan, approval) {
+  const { target, evidence } = approval;
+  if (!same3(plan.target_worktree, target.topLevel) || !same3(plan.target_common_git_dir, target.commonGitDir) || plan.target_branch !== target.branch || digest10(plan.evidence) !== digest10(evidence) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(plan.target_head)) {
+    throw new Error("Cleanup journal differs from the approved external destination or evidence.");
+  }
+  await git(["--no-lazy-fetch", "merge-base", "--is-ancestor", target.head, plan.target_head], target.topLevel);
+}
+function externalRetirementBucket(commonGitDir) {
+  const scope = process.platform === "win32" ? path26.resolve(commonGitDir).toLowerCase() : path26.resolve(commonGitDir);
+  return `external-retirements-${digest10(JSON.stringify(scope))}`;
+}
+async function assertExternalEvidencePreserved(dataRoot, plan, target) {
+  const bucket3 = externalRetirementBucket(plan.registration.common_git_dir);
+  const names2 = await readdir16(path26.join(dataRoot, bucket3)).catch((error2) => {
+    if (missing3(error2)) return [];
+    throw error2;
+  });
+  for (const name of names2) {
+    const id2 = /^([a-f0-9]{64})\.json$/.exec(name)?.[1];
+    if (!id2) continue;
+    const record3 = await readAuthorizedReadOnly(dataRoot, bucket3, id2);
+    if (digest10(record3.registration) !== digest10(plan.registration) || record3.source.head !== plan.head) continue;
+    try {
+      if (record3.schema_version !== 1 || record3.operation_id !== id2 || record3.operation !== "external-registered-worktree-retirement" || !same3(record3.approval.target.gitDir, target.gitDir)) throw new Error("External retirement destination binding differs.");
+      await assertApprovedPlan(plan, record3.approval);
+    } catch (error2) {
+      throw new Error(`Signed external retirement ${id2} requires its exact destination and evidence before this checkout can be removed.`, { cause: error2 });
+    }
+  }
+}
+async function readExternalCleanupDisposition(dataRoot, registration, head, target, evidencePaths) {
+  const cleanup = await readWorktreeCleanupCompletion(dataRoot, registration, head);
+  if (!cleanup) return;
+  const plan = await readAuthorized(dataRoot, "worktree-cleanup-plans", cleanup.cleanup_id);
+  if (digest10(plan) !== cleanup.plan_sha256) throw new Error("Verified cleanup archive plan changed during external reconciliation.");
+  await assertApprovedPlan(plan, { target, evidence: plan.evidence });
+  for (const requested of evidencePaths) {
+    const name = relativeFile2(requested.replace(/\/$/, ""));
+    if (!plan.evidence.some((file) => file.relative === name || file.relative.startsWith(name + "/"))) {
+      throw new Error(`Existing cleanup archive does not contain the approved evidence: ${name}`);
+    }
+  }
+  if (await exists2(registration.worktree_path) || await exists2(registration.git_dir) || (await registeredTrees(target.topLevel)).some((tree2) => same3(tree2.path, registration.worktree_path))) {
+    throw new Error("The exact externally completed checkout or its administration directory still exists.");
+  }
+  return { cleanup, evidence: plan.evidence };
 }
 async function validateArchive(dataRoot, plan) {
   for (const item of plan.evidence) {
@@ -30933,8 +31068,14 @@ async function collectEvidence(root, requested) {
 function evidenceManifest(files) {
   return files.map(([relative2, content]) => ({ relative: relative2, sha256: digest10(content), bytes: content.length }));
 }
-async function archiveEvidence(dataRoot, id2, root, requested) {
+async function captureWorktreeCleanupEvidence(root, requested) {
+  return evidenceManifest(await collectEvidence(root, requested));
+}
+async function archiveEvidence(dataRoot, id2, root, requested, approved, assertEvidence) {
   const files = await collectEvidence(root, requested);
+  const manifest = evidenceManifest(files);
+  if (approved && digest10(manifest) !== digest10(approved)) throw new Error("Source evidence changed after external retirement was authorized.");
+  await assertEvidence?.(manifest);
   for (const [relative2, content] of files) {
     const full = path26.join(evidenceDirectory(dataRoot, id2), relative2);
     await safeAncestors2(full);
@@ -30943,7 +31084,7 @@ async function archiveEvidence(dataRoot, id2, root, requested) {
       if (!(await readFile14(full)).equals(content)) throw new Error("retained proof conflicts with an existing cleanup attempt");
     } else await writeFile8(full, content, { flag: "wx", mode: 384 });
   }
-  return evidenceManifest(files);
+  return manifest;
 }
 async function registeredTrees(root) {
   return (await git(["worktree", "list", "--porcelain"], root)).split(/\r?\n\r?\n/).map((block) => ({
@@ -31048,7 +31189,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
   const target = await assertWorktreeBinding(targetWorktree);
   const compaction = new WorktreeCompaction(dataRoot);
   for (const candidate of candidates) {
-    const registration = candidate.registration, root = registration.worktree_path, head = candidate.head, id2 = cleanupId(registration, head);
+    const { registration, head, externalApproval } = candidate, root = registration.worktree_path, id2 = cleanupId(registration, head);
     const held = [];
     try {
       if (candidate.retentionReason) throw new Error(candidate.retentionReason);
@@ -31100,7 +31241,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
       if ((await compaction.pendingOwners(registration.common_git_dir)).some((owner) => same3(owner.worktreePath, root))) {
         throw new Error("Pending retained-storage compaction must be resolved before retiring this worktree. Retry its lifecycle recovery.");
       }
-      const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head);
+      const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
       if (prior) {
         if (await exists2(root) || (await registeredTrees(targetWorktree)).some((tree2) => same3(tree2.path, root))) throw new Error("a checkout reappeared after cleanup; preserve its replacement identity");
         result.removed_worktrees.push(root);
@@ -31109,13 +31250,14 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
         continue;
       }
       const plan = await readOptional(dataRoot, "worktree-cleanup-plans", id2);
+      if (plan && externalApproval) await assertApprovedPlan(plan, externalApproval);
       if (!await exists2(root)) {
         if (!plan || digest10(plan.registration) !== digest10(registration) || plan.head !== head || !same3(plan.target_worktree, targetWorktree) || (await registeredTrees(targetWorktree)).some((tree2) => same3(tree2.path, root))) throw new Error("missing worktree has no completed exact removal journal");
         await validateArchive(dataRoot, plan);
         const completion = { schema_version: 1, cleanup_id: id2, plan_sha256: digest10(plan), worktree: root, head };
         await assertFences();
         await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id2, completion);
-        await readWorktreeCleanupCompletion(dataRoot, registration, head);
+        await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
         result.removed_worktrees.push(root);
         (result.removed_heads ??= {})[root] = head;
         result.evidence_root = path26.join(dataRoot, "worktree-evidence");
@@ -31124,7 +31266,8 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
       const validate = async () => {
         await assertFences();
         await completedOwners(dataRoot, root, registration.intent_id, registration.common_git_dir);
-        await assertWorktreeBinding(root, registration.branch, registration.common_git_dir, head, true, registration.git_dir);
+        await assertWorktreeBinding(root, registration.branch, registration.common_git_dir, head, false, registration.git_dir);
+        if (await git(["status", "--porcelain"], root)) throw new Error(dirtyRetirementSourceReason);
         for (const marker of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer", "index.lock"]) {
           if (await exists2(path26.join(registration.git_dir, marker))) throw new Error(`worktree has an unfinished Git operation or lock: ${marker}`);
         }
@@ -31145,9 +31288,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
         await validateArchive(dataRoot, removal);
       } else {
         await assertFences();
-        const evidence = await archiveEvidence(dataRoot, id2, root, evidencePaths);
-        await assertFences();
-        removal = await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-plans", id2, {
+        const planFor = (evidence2) => ({
           schema_version: 1,
           cleanup_id: id2,
           registration,
@@ -31156,8 +31297,18 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
           target_branch: target.branch,
           target_common_git_dir: target.commonGitDir,
           target_head: target.head,
-          evidence
+          evidence: evidence2
         });
+        const evidence = await archiveEvidence(
+          dataRoot,
+          id2,
+          root,
+          evidencePaths,
+          externalApproval?.evidence,
+          (manifest) => assertExternalEvidencePreserved(dataRoot, planFor(manifest), target)
+        );
+        await assertFences();
+        removal = await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-plans", id2, planFor(evidence));
       }
       const pinnedRemoval = removal;
       await removeVerifiedWorktree(registration, head, async () => {
@@ -31169,11 +31320,12 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
         }
         await safeAncestors2(root);
         await assertFences();
+        await assertExternalEvidencePreserved(dataRoot, pinnedRemoval, target);
       });
       if (await exists2(root) || (await registeredTrees(targetWorktree)).some((tree2) => same3(tree2.path, root))) throw new Error("Git did not complete the exact worktree removal");
       await assertFences();
       await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id2, { schema_version: 1, cleanup_id: id2, plan_sha256: digest10(removal), worktree: root, head });
-      await readWorktreeCleanupCompletion(dataRoot, registration, head);
+      await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
       result.removed_worktrees.push(root);
       (result.removed_heads ??= {})[root] = head;
       result.evidence_root = path26.join(dataRoot, "worktree-evidence");
@@ -31278,15 +31430,15 @@ async function restoreMergeStrays(worktree, stash) {
   await assertNoGitConversion(worktree, paths);
   const tracked = records2(await gitRaw(["--literal-pathspecs", "ls-files", "-z", "--", ...paths], worktree));
   if (tracked.length) throw new Error("The integrated checkout tracks " + tracked.map((relative2) => JSON.stringify(relative2)).join(", "));
-  const present = [];
+  const present2 = [];
   for (const file of stash.files) {
     const blob2 = await worktreeBlob(worktree, file.path);
     if (!blob2) continue;
     if (blob2 !== file.blob) throw new Error("The checkout already contains " + JSON.stringify(file.path));
-    present.push(file.path);
+    present2.push(file.path);
   }
-  if (present.length === stash.files.length) return;
-  if (present.length) throw new Error("The checkout already contains part of this stash: " + present.map((relative2) => JSON.stringify(relative2)).join(", "));
+  if (present2.length === stash.files.length) return;
+  if (present2.length) throw new Error("The checkout already contains part of this stash: " + present2.map((relative2) => JSON.stringify(relative2)).join(", "));
   await git([...stashConfig, "stash", "apply", oid3], worktree);
   for (const file of stash.files) {
     if (await worktreeBlob(worktree, file.path) !== file.blob) throw new Error("Could not verify restored file " + JSON.stringify(file.path));
@@ -31339,12 +31491,12 @@ async function captureMergeLeaseGeneration(dataRoot, leaseId, owner, token) {
     throw new Error("merge lease authority changed while recording its generation");
   return { leaseId, revision: lease.revision, generation: binding(leaseId, lease.revision, lease.payload) };
 }
-function closedGenerationState(generation3, lease) {
-  if (!lease || lease.revision === null || lease.revision < generation3.revision) throw new Error("completed merge lease generation history is missing or regressed");
-  const samePayload = binding(generation3.leaseId, generation3.revision, lease.payload) === generation3.generation;
-  if (lease.state === "held" && lease.revision === generation3.revision && samePayload) return "held";
-  if (lease.state === "released" && lease.revision === generation3.revision + 1 && samePayload) return "released";
-  if (lease.revision > generation3.revision + 1) return "replacement";
+function closedGenerationState(generation4, lease) {
+  if (!lease || lease.revision === null || lease.revision < generation4.revision) throw new Error("completed merge lease generation history is missing or regressed");
+  const samePayload = binding(generation4.leaseId, generation4.revision, lease.payload) === generation4.generation;
+  if (lease.state === "held" && lease.revision === generation4.revision && samePayload) return "held";
+  if (lease.state === "released" && lease.revision === generation4.revision + 1 && samePayload) return "released";
+  if (lease.revision > generation4.revision + 1) return "replacement";
   throw new Error("completed merge lease generation differs from its signed receipt");
 }
 async function recordMergeLeaseClosure(dataRoot, token, receipt) {
@@ -31589,9 +31741,9 @@ function createGitHubHostTransport(invoke2 = runGhApi) {
   }
   async function verifyRepository(repository) {
     assertRepository(repository);
-    const identity2 = object4(await api("GET", "/user"), "GitHub authentication did not identify a user");
+    const identity3 = object4(await api("GET", "/user"), "GitHub authentication did not identify a user");
     assert2(
-      typeof identity2.id === "number" && Number.isSafeInteger(identity2.id) && identity2.id > 0,
+      typeof identity3.id === "number" && Number.isSafeInteger(identity3.id) && identity3.id > 0,
       "GitHub authentication did not identify a user"
     );
     const endpoint = "/repos/" + repository.fullName;
@@ -31627,6 +31779,17 @@ function createGitHubHostTransport(invoke2 = runGhApi) {
   return {
     readPullRequest,
     readTopicHead,
+    async readCommitTree(repository, oid3) {
+      assert2(oidPattern.test(oid3), "GitHub commit verification requires an exact object ID");
+      const endpoint = await verifyRepository(repository);
+      const commit2 = object4(await api("GET", `${endpoint}/git/commits/${oid3}`), "Invalid hosted Git commit");
+      const tree2 = object4(commit2.tree, "Hosted Git commit has no tree");
+      assert2(
+        commit2.sha === oid3 && typeof tree2.sha === "string" && oidPattern.test(tree2.sha),
+        "Hosted Git commit tree differs from the exact requested commit"
+      );
+      return tree2.sha;
+    },
     async assertRequiredChecks(repository, head, checks) {
       const endpoint = await verifyRepository(repository);
       assert2(oidPattern.test(head) && checks.length > 0, "Hosted verification requires exact configured checks at the approved HEAD");
@@ -31706,7 +31869,7 @@ import { promisify as promisify6 } from "node:util";
 var exec5 = promisify6(execFile6);
 var oidPattern2 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 var gitEnvironment = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([key5]) => !/^GIT_/i.test(key5))),
+  ...Object.fromEntries(Object.entries(process.env).filter(([key6]) => !/^GIT_/i.test(key6))),
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
   GIT_OPTIONAL_LOCKS: "0",
@@ -31844,8 +32007,8 @@ function validatedSelection(selection) {
 async function retireTopicRef(location, supplied, authorize, observe, remove) {
   const selection = validatedSelection(supplied);
   const { ref, expectedHead } = selection;
-  const identity2 = { location, ...selection };
-  const blocked = (reason, values) => ({ ...identity2, state: "blocked", reason, ...values });
+  const identity3 = { location, ...selection };
+  const blocked = (reason, values) => ({ ...identity3, state: "blocked", reason, ...values });
   if (/^refs\/heads\/(?:main|dev)$/i.test(ref)) return blocked("protected-ref");
   const authorityBlock = async () => {
     let authority;
@@ -31871,7 +32034,7 @@ async function retireTopicRef(location, supplied, authorize, observe, remove) {
     const current = await verifiedObservation();
     if (!current) return blocked("ref-unverified");
     if (current.blocker) return blocked(current.blocker);
-    if (current.head === null) return { ...identity2, state: "already-absent" };
+    if (current.head === null) return { ...identity3, state: "already-absent" };
     if (current.head !== expectedHead) return blocked("head-changed", { observedHead: current.head });
   };
   const initial = await preflight();
@@ -31888,7 +32051,7 @@ async function retireTopicRef(location, supplied, authorize, observe, remove) {
   const after = await verifiedObservation();
   if (!after) return blocked("deletion-unverified");
   if (after.blocker) return blocked(after.blocker);
-  if (after.head === null) return { ...identity2, state: acknowledged ? "retired" : "already-absent" };
+  if (after.head === null) return { ...identity3, state: acknowledged ? "retired" : "already-absent" };
   if (after.head !== expectedHead) return blocked("head-changed", { observedHead: after.head });
   return blocked(acknowledged ? "deletion-unverified" : "deletion-refused", { observedHead: after.head });
 }
@@ -32011,10 +32174,10 @@ function parseMerge(output, status, oidLength) {
     if (!match || match[2].length !== oidLength) throw new Error("unsupported merge conflict entry");
     const name = safeRelative(match[4]);
     if (path29.posix.basename(name).toLowerCase() === ".gitattributes") throw new Error("conflicting Git attributes require manual recovery before LFS merge");
-    const key5 = process.platform === "win32" ? name.toLowerCase() : name;
-    if (folded.has(key5) && folded.get(key5) !== name || seen.has(`${key5}\0${match[3]}`)) throw new Error("case-colliding or duplicate LFS merge conflict entries");
-    folded.set(key5, name);
-    seen.add(`${key5}\0${match[3]}`);
+    const key6 = process.platform === "win32" ? name.toLowerCase() : name;
+    if (folded.has(key6) && folded.get(key6) !== name || seen.has(`${key6}\0${match[3]}`)) throw new Error("case-colliding or duplicate LFS merge conflict entries");
+    folded.set(key6, name);
+    seen.add(`${key6}\0${match[3]}`);
     stages.push({ path: name, mode: match[1], oid: match[2], stage: match[3] });
   }
   if (status === "clean" && stages.length || status === "conflicts" && !stages.length) throw new Error("isolated merge-tree status disagrees with conflict entries");
@@ -32116,6 +32279,134 @@ async function applyLfsMerge(plan, git4, authorize, checkpoint, validateInputs) 
 // src/merge-workflow.ts
 init_git_safe_status();
 init_lfs();
+
+// src/merge-prep-supersession.ts
+init_workspace();
+import path30 from "node:path";
+var exactOid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+var repositoryName = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
+function validateSupersessionArgs(args) {
+  if (!Number.isSafeInteger(args.expected_revision) || args.expected_revision < 0 || !exactOid.test(args.integrated_head) || !/^[a-f0-9]{64}$/.test(args.authorization_id) || !/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(args.integration_branch) || args.integration_branch.startsWith("refs/") || typeof args.reason !== "string" || !args.reason.trim() || args.reason.length > 4e3 || !args.retained_worktree || args.retained_worktree.includes("\0")) {
+    throw new Error("Supersession requires exact revision, retained destination, integrated commit, signed authorization and reason.");
+  }
+  const hosted = args.pull_request !== void 0 || args.repository !== void 0 || args.repository_id !== void 0;
+  if (hosted && (!Number.isSafeInteger(args.pull_request) || args.pull_request <= 0 || !args.repository || !repositoryName.test(args.repository) || args.repository_id !== void 0 && (!Number.isSafeInteger(args.repository_id) || args.repository_id <= 0))) {
+    throw new Error("Hosted supersession requires an exact GitHub repository and PR selector.");
+  }
+  const replacement = args.archived_replacement;
+  if (replacement && (!args.pull_request || !args.repository || !args.repository_id || !/^refs\/heads\/archive\/[A-Za-z0-9._/-]+$/.test(replacement.archived_ref) || !exactOid.test(replacement.archived_head) || !exactOid.test(replacement.replacement_head) || replacement.archived_head === replacement.replacement_head || typeof replacement.historical_common_git_dir !== "string" || !path30.isAbsolute(replacement.historical_common_git_dir))) {
+    throw new Error("Archived replacement requires the canonical repository ID, exact PR, archived and replacement identities, and historical Git directory.");
+  }
+}
+async function assertAncestry2(cwd, before, after, description) {
+  try {
+    await git(["merge-base", "--is-ancestor", before, after], cwd);
+  } catch (error2) {
+    throw new Error(description, { cause: error2 });
+  }
+}
+async function changedPaths(cwd, before, after) {
+  const output = await gitRaw([
+    "diff-tree",
+    "-r",
+    "--no-renames",
+    "--ignore-submodules=none",
+    "--no-ext-diff",
+    "--no-commit-id",
+    "--name-only",
+    "-z",
+    before,
+    after
+  ], cwd);
+  const paths = output.split("\0").filter(Boolean);
+  if (paths.some((file) => file.includes("\uFFFD"))) throw new Error("Prepared scope includes a path that cannot be decoded exactly.");
+  return new Set(paths);
+}
+async function verifySupersedingIntegration(args, selection, host) {
+  const { cwd, targetBranch, targetBase, sourceHead, retainedHead, historicalHost } = selection;
+  const landed = args.integrated_head;
+  const replacement = args.archived_replacement;
+  if (![targetBase, sourceHead, retainedHead, landed].every((oid3) => exactOid.test(oid3))) throw new Error("Superseding integration is missing one or more exact Git identities.");
+  if (!args.pull_request && args.integration_branch !== targetBranch) throw new Error("A different destination requires an authenticated hosted PR binding.");
+  const [actualLanded, ...parents] = (await git(["rev-list", "--parents", "-1", landed], cwd)).split(" ");
+  if (actualLanded !== landed || !exactOid.test(parents[0] ?? "")) throw new Error("Superseding integration has no exact landed commit and first parent.");
+  const landedParent = parents[0];
+  await assertAncestry2(cwd, targetBase, sourceHead, "Prepared source lost its exact historical target base.");
+  await assertAncestry2(cwd, targetBase, landedParent, "Superseding integration has an unrelated destination history.");
+  const scope = await changedPaths(cwd, targetBase, sourceHead);
+  if (!scope.size) throw new Error("Signed ready Merge Prep contains no prepared scope to supersede.");
+  if (!replacement) {
+    await assertAncestry2(cwd, landed, retainedHead, "The selected retained target does not contain the exact superseding integration.");
+    const differences = await changedPaths(cwd, sourceHead, landed);
+    if ([...scope].some((file) => differences.has(file))) throw new Error("Landed content differs from the exact signed prepared scope.");
+    const landedScope = await changedPaths(cwd, landedParent, landed);
+    if (![...scope].some((file) => landedScope.has(file)) && !parents.includes(sourceHead)) {
+      throw new Error("The selected landed commit did not integrate any of the signed prepared scope.");
+    }
+  } else if (replacement.archived_head !== sourceHead) {
+    throw new Error("Archive must explicitly retain the exact signed prepared source.");
+  }
+  const evidence = {
+    prepared_head: sourceHead,
+    prepared_target: targetBase,
+    landed_parent: landedParent,
+    destination_head: retainedHead,
+    prepared_paths: [...scope].sort()
+  };
+  if (args.pull_request && args.repository) {
+    const repository = historicalHost ?? (args.repository_id ? { id: args.repository_id, fullName: args.repository } : void 0);
+    const origin = await git(["config", "--local", "--get-all", "remote.origin.url"], cwd);
+    const originRepository = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^\s]+?)(?:\.git)?$/i.exec(origin)?.[1];
+    if (!repository || !Number.isSafeInteger(repository.id) || repository.id <= 0 || repository.fullName !== args.repository || originRepository?.toLowerCase() !== args.repository.toLowerCase() || args.repository_id !== void 0 && repository.id !== args.repository_id) {
+      throw new Error("Authenticated hosted repository differs from the selected retained repository.");
+    }
+    const target = `refs/heads/${args.integration_branch}`;
+    const pull = await host.readPullRequest(repository, args.pull_request);
+    if (pull.number !== args.pull_request || pull.state !== "closed" || !pull.merged || pull.draft || pull.landed !== landed || pull.target.ref !== target || pull.target.repository?.id !== repository.id || pull.target.repository.fullName !== repository.fullName || !exactOid.test(pull.source.head)) throw new Error("Authenticated PR result or destination differs from the exact supersession selection.");
+    const targetHead = await host.readBranchHead(repository, target);
+    if (!exactOid.test(targetHead)) throw new Error("Authenticated hosted destination has no exact current head.");
+    await assertAncestry2(cwd, landed, targetHead, "Authenticated hosted target does not retain the selected PR result.");
+    evidence.hosted = { repository, number: pull.number, target_ref: target, target_head: targetHead, source_head: pull.source.head };
+    if (replacement) {
+      if (pull.source.head !== replacement.replacement_head || pull.source.repository?.id !== repository.id || pull.source.repository.fullName !== repository.fullName) {
+        throw new Error("Authenticated PR source does not match the exact approved same-repository replacement.");
+      }
+      await git(["check-ref-format", replacement.archived_ref], cwd);
+      const archiveHead = await host.readBranchHead(repository, replacement.archived_ref);
+      if (archiveHead !== sourceHead) throw new Error("Canonical hosted archive does not retain the exact original prepared head.");
+      const localRef2 = replacement.archived_ref;
+      const trackingRef = `refs/remotes/origin/${localRef2.slice("refs/heads/".length)}`;
+      const observed = await gitRaw(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", localRef2, trackingRef], cwd);
+      for (const row of observed.trim().split(/\r?\n/).filter(Boolean)) {
+        const [ref, head, symbolic] = row.split("\0");
+        if ((ref === localRef2 || ref === trackingRef) && (head !== sourceHead || symbolic !== "")) {
+          throw new Error("Exact local archive observation changed from the authenticated hosted archive.");
+        }
+      }
+      if (!host.readCommitTree) throw new Error("Archived replacement requires authenticated hosted commit trees.");
+      const replacementTree = await host.readCommitTree(repository, replacement.replacement_head);
+      const landedTree = await host.readCommitTree(repository, landed);
+      if (!exactOid.test(replacementTree) || landedTree !== replacementTree || await git(["rev-parse", "--verify", `${landed}^{tree}`], cwd) !== landedTree) {
+        throw new Error("The exact replacement and landed trees differ or lack independently verified Git identity.");
+      }
+      const tracking = `refs/remotes/origin/${args.integration_branch}`;
+      if (await git(["rev-parse", "--verify", `${tracking}^{commit}`], cwd) !== targetHead) {
+        throw new Error("The local tracking target does not match the authenticated hosted destination.");
+      }
+      evidence.destination_head = targetHead;
+      evidence.archived_replacement = {
+        ...replacement,
+        historical_common_git_dir: path30.resolve(replacement.historical_common_git_dir),
+        retained_common_git_dir: selection.commonGitDir,
+        replacement_tree: replacementTree
+      };
+    }
+  }
+  return evidence;
+}
+
+// src/merge-workflow.ts
+init_user_authorization();
 var MergeWorkflowError = class extends Error {
   constructor(merge_id, cause) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -32125,16 +32416,16 @@ var MergeWorkflowError = class extends Error {
 };
 var hash8 = (text2) => createHash25("sha256").update(text2).digest("hex");
 var digest11 = (value) => hash8(JSON.stringify(value));
-var samePath12 = (left, right) => process.platform === "win32" ? path30.resolve(left).toLowerCase() === path30.resolve(right).toLowerCase() : path30.resolve(left) === path30.resolve(right);
+var samePath12 = (left, right) => process.platform === "win32" ? path31.resolve(left).toLowerCase() === path31.resolve(right).toLowerCase() : path31.resolve(left) === path31.resolve(right);
 var safeId4 = (id2) => {
   if (!/^[a-zA-Z0-9_-]+$/.test(id2)) throw new Error("unsafe merge id");
   return id2;
 };
 var relativePath = (value) => {
-  if (!value || value.includes("\0") || path30.isAbsolute(value) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) throw new Error("dependency input must use a safe repository-relative path");
+  if (!value || value.includes("\0") || path31.isAbsolute(value) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) throw new Error("dependency input must use a safe repository-relative path");
   return value.replaceAll("\\", "/");
 };
-var resourceId = (common, branch) => hash8(`${path30.resolve(common)}\0refs/heads/${branch}`.toLowerCase());
+var resourceId = (common, branch) => hash8(`${path31.resolve(common)}\0refs/heads/${branch}`.toLowerCase());
 var pendingLfsBack = "The signed Git LFS transition has not landed. Recover its stopped lease and continue the original Merge Back before retirement.";
 var retryableRetirementRead = (error2) => ["EBUSY", "EAGAIN", "ETIMEDOUT"].includes(error2?.code ?? "");
 function exactOpenHostedPull(pull, { repository, number: number3, sourceRef, targetRef, approvedHead }) {
@@ -32189,11 +32480,31 @@ var MergeWorkflowStore = class {
   }
   async lfsMergeCheckpoint(_phase) {
   }
+  async assertExternalSourceAvailable(source, approvedEvidence) {
+    const revisions = await directoryNames2(path31.join(this.dataRoot, "merge-revisions"));
+    const watermarks = await directoryNames2(path31.join(this.dataRoot, "merge-watermarks"));
+    for (const name of revisions) {
+      const id2 = /^([A-Za-z0-9_-]+)-0\.json$/.exec(name)?.[1];
+      if (!id2) continue;
+      const original = await readAuthorizedReadOnly(this.dataRoot, "merge-revisions", `${id2}-0`);
+      if (!samePath12(original.source_worktree, source.topLevel) || original.source_binding.branch !== source.branch || !samePath12(original.source_binding.commonGitDir, source.commonGitDir) || !samePath12(original.source_binding.gitDir, source.gitDir)) continue;
+      const current = await this.readForDiagnosis(id2, revisions, watermarks);
+      if (!current.lfs_fast_forward || this.deliveryInputs(current)?.source.head !== source.head) continue;
+      if (current.state === "integrating") throw new Error(`Signed Git LFS Merge Back ${id2} still needs this checkout to verify integration.`);
+      if (current.state !== "merged" || current.cleanup?.removed_worktrees.some((root) => samePath12(root, source.topLevel))) continue;
+      if (current.reference_policy?.required && !current.reference_archive?.result) {
+        throw new Error(`Signed Git LFS Merge Back ${id2} still requires publication of its approved reference archive.`);
+      }
+      const evidence = await captureWorktreeCleanupEvidence(source.topLevel, await this.compactEvidence(current));
+      const uncovered = evidence.find((file) => !approvedEvidence.some((approved) => digest11(approved) === digest11(file)));
+      if (uncovered) throw new Error(`Signed Git LFS Merge Back ${id2} still requires proof ${uncovered.relative} outside the external retirement approval.`);
+    }
+  }
   async diagnose(args) {
     this.session(args.session_id);
     const source = await readOnlyBinding(args.source_worktree), target = await readOnlyBinding(args.target_worktree, args.target_branch, source.commonGitDir);
     if (samePath12(source.topLevel, target.topLevel) || source.branch === target.branch) throw new Error("merge diagnosis requires distinct source and target worktree/branch bindings");
-    const revisions = await directoryNames2(path30.join(this.dataRoot, "merge-revisions")), watermarks = await directoryNames2(path30.join(this.dataRoot, "merge-watermarks"));
+    const revisions = await directoryNames2(path31.join(this.dataRoot, "merge-revisions")), watermarks = await directoryNames2(path31.join(this.dataRoot, "merge-watermarks"));
     const ids = [...new Set([...revisions, ...watermarks].map((name) => /^([A-Za-z0-9_-]+)-[0-9]+\.json$/.exec(name)?.[1]).filter((id2) => Boolean(id2)))].sort();
     const operations = [];
     for (const id2 of ids) {
@@ -32224,7 +32535,7 @@ var MergeWorkflowStore = class {
           record3 = await this.read(mergeId);
           this.match(record3, args);
         } else {
-          const sourceRoot = path30.resolve(args.source_worktree), targetRoot = path30.resolve(args.target_worktree);
+          const sourceRoot = path31.resolve(args.source_worktree), targetRoot = path31.resolve(args.target_worktree);
           if (samePath12(sourceRoot, targetRoot)) throw new Error("Merge Prep needs distinct source and target worktrees");
           const source = await assertWorktreeBinding(sourceRoot), target = await assertWorktreeBinding(targetRoot, args.target_branch, source.commonGitDir);
           if (source.branch === target.branch) throw new Error("source and target branches must differ");
@@ -32274,7 +32585,7 @@ var MergeWorkflowStore = class {
           });
         }
         durableMergeId = record3.merge_id;
-        if (record3.state === "merged") return this.output(record3);
+        if (record3.state === "merged" || record3.state === "superseded") return this.output(record3);
         if (record3.retirement_authorization) throw new Error("Merge Back has an existing signed authorization. Reconcile that attempt before changing Prep.");
         record3 = await this.finalizeSelected(record3, args.finalization, assertOperation);
         return this.resources(record3, activity, async (assertResources, sourceHasUnfinishedRun) => {
@@ -32456,6 +32767,7 @@ var MergeWorkflowStore = class {
     return this.lock(args.merge_id, args.session_id, async (assertOperation, activity) => {
       const record3 = await this.read(args.merge_id);
       this.match(record3, args);
+      if (record3.state === "superseded") throw new Error("Superseded Merge Prep cannot attach implementation evidence.");
       return this.resources(record3, activity, async (assertResources) => {
         const assertAuthority = async () => {
           await assertOperation();
@@ -32520,7 +32832,7 @@ var MergeWorkflowStore = class {
   }
   async resumeRepositoryRetirements(commonGitDir, invocationWorktree) {
     const latest = /* @__PURE__ */ new Map();
-    for (const name of await directoryNames2(path30.join(this.dataRoot, "merge-revisions"))) {
+    for (const name of await directoryNames2(path31.join(this.dataRoot, "merge-revisions"))) {
       const match = /^([A-Za-z0-9_-]+)-(\d+)\.json$/.exec(name);
       if (!match) continue;
       const id2 = match[1], revision = Number(match[2]);
@@ -32591,6 +32903,7 @@ var MergeWorkflowStore = class {
     return this.lock(args.merge_id, args.session_id, async (assertOperation, activity) => {
       let record3 = await this.read(args.merge_id);
       this.match(record3, args);
+      if (record3.state === "superseded") throw new Error("Superseded Merge Prep cannot be delivered by Merge Back.");
       if (!["ready", "integrating", "merged"].includes(record3.state) || !record3.ready_inputs) throw new Error("Merge Back requires a successful current ready Merge Prep");
       if (args.hosted || record3.retirement_authorization?.hosted) {
         return this.hostedBack(record3, args, activity, assertOperation, invocationWorktree, recoveryOnly);
@@ -32950,6 +33263,7 @@ Captain-Retirement: ${nonce}`.trimStart();
     this.session(args.session_id);
     const record3 = await this.read(safeId4(args.merge_id));
     this.match(record3, args);
+    if (record3.state === "superseded") return this.output(record3, false);
     const operation_lease = await this.operationLeaseStatus(record3);
     if (record3.state === "merged") {
       try {
@@ -32979,6 +33293,202 @@ Captain-Retirement: ${nonce}`.trimStart();
       }
     }
     return { ...this.output(record3, false), operation_lease };
+  }
+  async supersedeHistoricalPrep(args, authority) {
+    if (!authority.operator) throw new Error("Historical Merge Prep supersession requires an authenticated operator transport.");
+    this.session(args.session_id);
+    this.session(args.operator_session_id);
+    const id2 = safeId4(args.merge_id);
+    validateSupersessionArgs(args);
+    const retainedWorktree = path31.resolve(args.retained_worktree);
+    const reason = args.reason.trim();
+    const archive2 = args.archived_replacement;
+    const selection = {
+      mergeId: id2,
+      revision: args.expected_revision,
+      integratedHead: args.integrated_head,
+      ...args.pull_request && args.repository ? { pullRequest: { number: args.pull_request, repository: args.repository } } : {},
+      ...archive2 ? { archivedReplacement: {
+        archivedRef: archive2.archived_ref,
+        archivedHead: archive2.archived_head,
+        replacementHead: archive2.replacement_head,
+        historicalCommonGitDir: path31.resolve(archive2.historical_common_git_dir),
+        repositoryId: args.repository_id
+      } } : {}
+    };
+    const requestSha256 = digest11([
+      selection,
+      args.session_id,
+      args.operator_session_id,
+      args.authorization_id,
+      retainedWorktree,
+      args.integration_branch,
+      args.repository_id ?? null,
+      reason
+    ]);
+    const original = await this.read(id2);
+    this.match(original, args);
+    const replay2 = (record3) => {
+      if (record3.supersession?.request_sha256 !== requestSha256) throw new Error("Supersession replay requires the exact recorded authorization and selection.");
+      return this.output(record3, false);
+    };
+    if (original.state === "superseded") return replay2(original);
+    if (original.revision !== args.expected_revision) throw new Error("Signed Merge Prep revision changed; refresh the historical selection.");
+    if (original.state !== "ready" || !original.ready_inputs || original.ready_inputs.source.status || original.integration_inputs || original.retirement_authorization || original.prepared_merge || original.prepared_commit || original.finalization_requests || original.temporary_stashes?.some((stash) => stash.state !== "restored") || original.gates.length !== original.scopes.length || original.gates.some((gate, index) => gate.exitCode !== 0 || gate.scope !== original.scopes[index] || !original.captured_policy.commands[gate.scope] || gate.commandSha256 !== hash8(original.captured_policy.commands[gate.scope]))) {
+      throw new Error("Supersession requires an exact standalone ready Merge Prep with complete signed gates and settled evidence.");
+    }
+    const leaseId = hash8(`merge-operation\0${id2}`);
+    const released = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
+    if (!released || released.state !== "released" || released.legacy || released.revision === null) {
+      throw new Error("Historical Merge Prep must have an exact released operation lease.");
+    }
+    this.assertMergeLease(released.payload, id2, args.session_id, "integration");
+    this.assertLeaseOwnerStopped(released.payload);
+    return withReadOnlyGit(async () => {
+      const historicalCommon = original.target_binding.commonGitDir;
+      if (!samePath12(original.source_binding.commonGitDir, historicalCommon) || !samePath12(original.source_binding.topLevel, original.source_worktree) || !samePath12(original.target_binding.topLevel, original.target_worktree) || original.target_binding.branch !== original.target_branch) {
+        throw new Error("Signed historical repository or worktree binding is ambiguous.");
+      }
+      if (archive2 && !samePath12(archive2.historical_common_git_dir, historicalCommon)) {
+        throw new Error("Approved archived replacement does not bind the exact historical Git directory.");
+      }
+      const retained = await readOnlyBinding(retainedWorktree, args.integration_branch, archive2 ? void 0 : historicalCommon);
+      const common = retained.commonGitDir, differentClone = !samePath12(common, historicalCommon);
+      await primaryRepositoryRoot(retained.topLevel, common);
+      const optionalMetadata = (file) => lstat18(file).catch((error2) => {
+        if (error2.code === "ENOENT") return;
+        throw error2;
+      });
+      const assertRetiredClone = async () => {
+        if (differentClone && (await Promise.all([
+          historicalCommon,
+          original.source_worktree,
+          original.target_worktree,
+          original.source_binding.gitDir,
+          original.target_binding.gitDir
+        ].map(optionalMetadata))).some(Boolean)) {
+          throw new Error("A different retained repository requires the exact historical disposable clone and its worktrees to be absent.");
+        }
+      };
+      await assertRetiredClone();
+      const preparedAt = Date.parse(original.recorded_at ?? "");
+      const predatesPrep = (info) => !info.isSymbolicLink() && info.birthtimeMs > 0 && info.birthtimeMs <= preparedAt;
+      const commonDirectory = await lstat18(common);
+      if (!Number.isFinite(preparedAt) || preparedAt > Date.now() || !commonDirectory.isDirectory() || !differentClone && !predatesPrep(commonDirectory)) {
+        throw new Error("Retained Git repository identity cannot be tied to the historical ready revision.");
+      }
+      const physicalIdentity = async (location) => {
+        const info = await lstat18(location, { bigint: true });
+        if (!info.ino || info.isSymbolicLink()) throw new Error("Supersession requires a stable physical Git identity.");
+        return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+      };
+      const retainedIdentity = await Promise.all([common, retained.gitDir, retained.topLevel].map(physicalIdentity));
+      const sourceHead = original.ready_inputs.source.head;
+      const assertAuthorization = async () => {
+        const { receipts } = await userAuthorizationStatus(this.dataRoot, {
+          projectRoot: retained.topLevel,
+          sessionId: args.operator_session_id,
+          operation: "supersede-merge-prep",
+          targetBranch: args.integration_branch
+        });
+        const approved = receipts.filter((receipt) => receipt.supersession && digest11(receipt.supersession) === digest11(selection)).at(-1);
+        if (approved?.id !== args.authorization_id || approved.decision !== "approve" || archive2 && approved.source !== "UserPromptSubmit") {
+          throw new Error("Exact signed supersession approval from the current operator session is unavailable or revoked.");
+        }
+      };
+      const assertHistoricalBindings = async () => {
+        const worktrees = (await gitRaw(["worktree", "list", "--porcelain", "-z"], retained.topLevel)).split("\0").filter((entry) => entry.startsWith("worktree ")).map((entry) => entry.slice(9));
+        const identities = [];
+        for (const [binding3, head] of [[original.source_binding, sourceHead], [original.target_binding, original.target_binding.head]]) {
+          const existing = await lstat18(binding3.topLevel).catch((error2) => {
+            if (error2.code === "ENOENT") return;
+            throw error2;
+          });
+          const admin = await lstat18(binding3.gitDir).catch((error2) => {
+            if (error2.code === "ENOENT") return;
+            throw error2;
+          });
+          if (!existing) {
+            if (admin || worktrees.some((worktree) => samePath12(worktree, binding3.topLevel))) {
+              throw new Error("Missing historical worktree still has an ambiguous Git registration.");
+            }
+            identities.push(null);
+            continue;
+          }
+          const gitMarker = path31.join(binding3.topLevel, ".git");
+          if (!existing.isDirectory() || !admin?.isDirectory() || !predatesPrep(existing) || !predatesPrep(admin) || !predatesPrep(await lstat18(gitMarker))) {
+            throw new Error("Historical worktree identity cannot be verified or was replaced after Merge Prep.");
+          }
+          const live = await readOnlyBinding(binding3.topLevel, binding3.branch, common);
+          if (!samePath12(live.gitDir, binding3.gitDir) || !worktrees.some((worktree) => samePath12(worktree, live.topLevel)) || live.head !== (samePath12(live.topLevel, retained.topLevel) ? retained.head : head)) {
+            throw new Error("Historical worktree identity or ref changed since Merge Prep.");
+          }
+          await assertNoOperation2(live.topLevel);
+          identities.push(await Promise.all([live.topLevel, live.gitDir, gitMarker].map(physicalIdentity)));
+        }
+        const active = await new LifecycleStore(this.dataRoot, this.runner).doctor(historicalCommon);
+        if (active.activeRuns.some((owner) => [original.source_worktree, original.target_worktree].some((root) => samePath12(root, owner.worktreePath)))) {
+          throw new Error("Historical Merge Prep worktree still has an active Captain owner.");
+        }
+        const resources = /* @__PURE__ */ new Map([
+          [resourceId(historicalCommon, original.source_binding.branch), original.source_binding.branch],
+          [resourceId(historicalCommon, original.target_binding.branch), original.target_binding.branch],
+          [resourceId(common, retained.branch), retained.branch]
+        ]);
+        for (const [resource, branch] of resources) {
+          if ((await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, resource))?.state === "held") {
+            throw new Error(`Supersession refuses an active branch lease for ${branch}.`);
+          }
+        }
+        return identities;
+      };
+      await assertAuthorization();
+      const historicalIdentity = await assertHistoricalBindings();
+      const verify = () => verifySupersedingIntegration(args, {
+        cwd: retained.topLevel,
+        commonGitDir: common,
+        targetBranch: original.target_branch,
+        targetBase: original.target_binding.head,
+        sourceHead,
+        retainedHead: retained.head,
+        historicalHost: original.hosted_repository
+      }, this.host);
+      const proof = await verify();
+      return this.lock(id2, args.session_id, async (assertOperation, activity) => {
+        const current = await this.read(id2);
+        if (current.state === "superseded") return replay2(current);
+        if (digest11(current) !== digest11(original) || activity.operation.revision !== released.revision + 1) {
+          throw new Error("Signed Merge Prep revision or released lease generation changed during verification.");
+        }
+        const receipt = {
+          schema_version: 1,
+          merge_revision: current.revision,
+          merge_sha256: digest11(current),
+          request_sha256: requestSha256,
+          operator_session_id: args.operator_session_id,
+          authorization_id: args.authorization_id,
+          integrated_head: args.integrated_head,
+          integration_branch: args.integration_branch,
+          retained_worktree: retained.topLevel,
+          reason,
+          released_operation: { revision: released.revision, generation: digest11(released) },
+          ...proof
+        };
+        const terminal2 = await this.update({ ...current, state: "superseded", supersession: receipt }, async () => {
+          if (archive2 && digest11(await verify()) !== digest11(proof)) throw new Error("Archive or replacement integration proof changed before terminal publication.");
+          if (digest11(await readOnlyBinding(retained.topLevel, retained.branch, common)) !== digest11(retained) || digest11(await Promise.all([common, retained.gitDir, retained.topLevel].map(physicalIdentity))) !== digest11(retainedIdentity)) {
+            throw new Error("Retained integration target changed during supersession verification.");
+          }
+          await assertAuthorization();
+          await assertRetiredClone();
+          if (digest11(await assertHistoricalBindings()) !== digest11(historicalIdentity)) {
+            throw new Error("Historical worktree identity changed during supersession verification.");
+          }
+          await assertOperation();
+        });
+        return this.output(terminal2, false);
+      });
+    });
   }
   async assertHistoricalMerge(record3) {
     const source = this.deliveryInputs(record3)?.source;
@@ -33034,7 +33544,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       if (required2) selected.push(relative2);
       else {
         try {
-          await lstat18(path30.join(record3.source_worktree, relative2));
+          await lstat18(path31.join(record3.source_worktree, relative2));
           selected.push(relative2);
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
@@ -33048,13 +33558,13 @@ Captain-Retirement: ${nonce}`.trimStart();
     const add = async (root, head, evidencePaths = [], outputRoots = []) => {
       const registration = await readWorktreeRegistration(this.dataRoot, common, root);
       if (!registration) return;
-      const key5 = storageRegistrationId(common, root), existing = candidates.get(key5);
+      const key6 = storageRegistrationId(common, root), existing = candidates.get(key6);
       if (existing && existing.head !== head && !samePath12(root, record3.source_worktree)) existing.retentionReason = "predecessor has conflicting completed heads; preserve its ambiguous checkout";
-      if (!existing) candidates.set(key5, { registration, head, evidencePaths, outputRoots });
+      if (!existing) candidates.set(key6, { registration, head, evidencePaths, outputRoots });
     };
     await add(record3.source_worktree, this.deliveryInputs(record3).source.head, await this.compactEvidence(record3), Object.values(record3.captured_policy.outputRetention?.roots ?? {}).flat());
     if (!candidates.size) return [];
-    const names2 = await directoryNames2(path30.join(this.dataRoot, "merge-revisions"));
+    const names2 = await directoryNames2(path31.join(this.dataRoot, "merge-revisions"));
     const ids = [...new Set(names2.map((name) => /^(.*)-0\.json$/.exec(name)?.[1]).filter((id2) => Boolean(id2)))];
     const merged = [], stashWorktrees = /* @__PURE__ */ new Map();
     for (const id2 of ids) {
@@ -33063,10 +33573,10 @@ Captain-Retirement: ${nonce}`.trimStart();
       if (previous.state === "merged") merged.push(previous);
       for (const stash of previous.temporary_stashes ?? []) {
         const worktree = stash.side === "source" ? previous.source_worktree : previous.target_worktree;
-        const key5 = storageRegistrationId(common, worktree);
-        const prior = stashWorktrees.get(key5) ?? [];
+        const key6 = storageRegistrationId(common, worktree);
+        const prior = stashWorktrees.get(key6) ?? [];
         prior.push(stash);
-        stashWorktrees.set(key5, prior);
+        stashWorktrees.set(key6, prior);
       }
     }
     const lookup = await this.historicalRepository(record3);
@@ -33246,12 +33756,12 @@ Captain-Retirement: ${nonce}`.trimStart();
         const remote = await retireRemoteTopicRef(selection, authorize, {
           readHead: (ref) => this.host.readTopicHead(scope.repository, ref),
           deleteWithLease: async ({ lease: expected, refspec }) => {
-            const temp = await realpath13(os5.tmpdir()), isolated = await mkdtemp6(path30.join(temp, "captain-topic-retirement-"));
+            const temp = await realpath13(os5.tmpdir()), isolated = await mkdtemp6(path31.join(temp, "captain-topic-retirement-"));
             try {
               await git(["init", "--bare", "--template="], isolated);
               await gitForGitHub(["push", expected, `https://github.com/${scope.repository.fullName}.git`, refspec], isolated);
             } finally {
-              if (path30.dirname(isolated) === temp && path30.basename(isolated).startsWith("captain-topic-retirement-")) {
+              if (path31.dirname(isolated) === temp && path31.basename(isolated).startsWith("captain-topic-retirement-")) {
                 await rm5(isolated, { recursive: true });
               }
             }
@@ -33268,9 +33778,9 @@ Captain-Retirement: ${nonce}`.trimStart();
     if (record3.state !== "merged" || !record3.cleanup || record3.temporary_stashes?.some((stash) => stash.state !== "restored")) return;
     if (Object.values(record3.finalization_requests ?? {}).some((pending) => !record3.finalizations?.some((receipt) => receipt.finalization_id === pending.selection.finalization_id))) return;
     if (digest11(await this.read(record3.merge_id)) !== digest11(record3)) throw new Error("merge changed before recording its completed activity");
-    for (const { generation: generation3, token } of activity.deferredReleases) {
-      const current = await captureMergeLeaseGeneration(this.dataRoot, generation3.leaseId, record3.merge_id, token);
-      if (current.generation !== generation3.generation) throw new Error("merge target lease changed before recording completed activity");
+    for (const { generation: generation4, token } of activity.deferredReleases) {
+      const current = await captureMergeLeaseGeneration(this.dataRoot, generation4.leaseId, record3.merge_id, token);
+      if (current.generation !== generation4.generation) throw new Error("merge target lease changed before recording completed activity");
     }
     await assertOperation();
     await recordMergeLeaseClosure(this.dataRoot, activity.token, {
@@ -33316,6 +33826,7 @@ Captain-Retirement: ${nonce}`.trimStart();
     const record3 = await this.read(args.merge_id);
     this.match(record3, args);
     if (record3.revision !== args.expected_revision) throw new Error("signed merge revision changed; refresh status before recovery");
+    if (record3.state === "superseded") throw new Error("Superseded Merge Prep has no resumable integration lease.");
     const operation = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
     if (!operation) throw new Error("signed merge operation lease history was not found");
     const lease = operation.payload;
@@ -33456,14 +33967,14 @@ Captain-Retirement: ${nonce}`.trimStart();
   async releaseCompletedActivity(record3, receipt, operationToken) {
     const resources = [];
     let preservedReplacements = 0;
-    for (const generation3 of receipt.resources) {
-      const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, generation3.leaseId);
-      const state = closedGenerationState(generation3, lease);
+    for (const generation4 of receipt.resources) {
+      const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, generation4.leaseId);
+      const state = closedGenerationState(generation4, lease);
       if (state === "replacement") preservedReplacements++;
       if (state !== "held") continue;
       if (!lease || lease.payload.intentId !== record3.merge_id || lease.payload.sessionId !== record3.session_id || lease.payload.mergeOperationToken !== operationToken || !["integration-branch", "integration-worktree"].some((operation2) => lease.payload.operation === operation2))
         throw new Error("completed merge resource is outside its signed operation");
-      resources.push({ generation: generation3, token: lease.payload.leaseToken });
+      resources.push({ generation: generation4, token: lease.payload.leaseToken });
     }
     const latest = await this.read(record3.merge_id);
     if (digest11(latest) !== digest11(record3) || this.activeOperations.has(receipt.operation.leaseId))
@@ -33472,8 +33983,8 @@ Captain-Retirement: ${nonce}`.trimStart();
     const operation = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, receipt.operation.leaseId);
     if (!operation || operation.payload.leaseToken !== operationToken || !await this.completedActivity(latest, receipt.operation.leaseId, operation))
       throw new Error("completed merge operation generation changed; refresh status");
-    for (const { generation: generation3, token } of resources)
-      await releaseAuthorizedLeaseAtGeneration(this.dataRoot, generation3.leaseId, record3.merge_id, token, generation3.revision, generation3.generation);
+    for (const { generation: generation4, token } of resources)
+      await releaseAuthorizedLeaseAtGeneration(this.dataRoot, generation4.leaseId, record3.merge_id, token, generation4.revision, generation4.generation);
     await releaseAuthorizedLeaseAtGeneration(this.dataRoot, receipt.operation.leaseId, record3.merge_id, operationToken, receipt.operation.revision, receipt.operation.generation);
     return {
       merge_id: record3.merge_id,
@@ -33577,7 +34088,7 @@ Captain-Retirement: ${nonce}`.trimStart();
   }
   async lfsTargetManifestPolicy(record3, expected = []) {
     const target = record3.target_worktree, common = record3.target_binding.commonGitDir;
-    const canonical = path30.join(target, ".captain-sdlc", "worktrees");
+    const canonical = path31.join(target, ".captain-sdlc", "worktrees");
     const excludes = new Set(record3.captured_policy.sourceManifestExcludes ?? []);
     const worktrees = [];
     const directoryId = async (file) => {
@@ -33588,13 +34099,13 @@ Captain-Retirement: ${nonce}`.trimStart();
     for (const field of (await gitRaw(["worktree", "list", "--porcelain", "-z"], target)).split("\0")) {
       if (!field.startsWith("worktree ")) continue;
       const root = field.slice("worktree ".length);
-      if (!samePath12(path30.dirname(root), canonical)) continue;
+      if (!samePath12(path31.dirname(root), canonical)) continue;
       const registration = await readWorktreeRegistration(this.dataRoot, common, root);
       if (!registration || !samePath12(registration.worktree_path, root) || !samePath12(registration.project_root, target)) continue;
       await assertWorktreeBinding(root, registration.branch, common, void 0, false, registration.git_dir);
-      const relative2 = path30.relative(target, root).replaceAll("\\", "/");
+      const relative2 = path31.relative(target, root).replaceAll("\\", "/");
       const current = { relative: relative2, worktree_id: await directoryId(root), git_dir_id: await directoryId(registration.git_dir) };
-      const prior = expected.find((item) => samePath12(path30.join(target, item.relative), root));
+      const prior = expected.find((item) => samePath12(path31.join(target, item.relative), root));
       if (prior && digest11(prior) !== digest11(current)) throw new Error(`LFS nested registered worktree was replaced: ${relative2}`);
       worktrees.push(current);
       excludes.add(relative2);
@@ -33811,6 +34322,20 @@ Captain-Retirement: ${nonce}`.trimStart();
     if (previous.lfs_fast_forward && digest11(current.lfs_fast_forward ?? null) !== digest11(previous.lfs_fast_forward)) {
       throw new Error("Signed Git LFS fast-forward plan changed between merge revisions.");
     }
+    if (previous.state === "superseded") throw new Error("Signed superseded Merge Prep was advanced after its terminal receipt.");
+    if (current.state === "superseded") {
+      const { revision, previous_sha256, recorded_at, state, supersession, ...historical } = current;
+      const { revision: priorRevision, previous_sha256: priorHash, recorded_at: priorTime, state: priorState, ...prior } = previous;
+      if (priorState !== "ready" || !supersession || supersession.schema_version !== 1 || supersession.merge_revision !== priorRevision || supersession.merge_sha256 !== digest11(previous) || supersession.prepared_head !== previous.ready_inputs?.source.head || digest11(historical) !== digest11(prior)) {
+        throw new Error("Signed supersession receipt does not preserve its exact historical ready Merge Prep.");
+      }
+      const archive2 = supersession.archived_replacement;
+      if (archive2 && (archive2.archived_head !== supersession.prepared_head || archive2.replacement_head === archive2.archived_head || archive2.replacement_head !== supersession.hosted?.source_head || !samePath12(archive2.historical_common_git_dir, previous.target_binding.commonGitDir))) {
+        throw new Error("Signed archived replacement does not bind the preserved ready head and distinct hosted replacement.");
+      }
+    } else if (current.supersession) {
+      throw new Error("Signed supersession evidence appears outside a terminal transition.");
+    }
     if (previous.retirement_authorization && digest11(current.retirement_authorization ?? null) !== digest11(previous.retirement_authorization)) {
       throw new Error("Signed retirement authorization changed between merge revisions.");
     }
@@ -33820,7 +34345,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       }
       this.assertRetirementAuthorization(current);
     }
-    const identity2 = (r) => [
+    const identity3 = (r) => [
       r.session_id,
       r.source_worktree,
       r.target_worktree,
@@ -33838,7 +34363,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       r.hosted_pruning,
       r.reference_policy
     ];
-    if (digest11(identity2(current)) !== digest11(identity2(previous))) throw new Error("signed merge identity or policy changed between revisions");
+    if (digest11(identity3(current)) !== digest11(identity3(previous))) throw new Error("signed merge identity or policy changed between revisions");
     if (current.target_binding.head !== previous.target_binding.head) {
       const oldExtensions = previous.bookkeeping_extensions ?? [], newExtensions = current.bookkeeping_extensions ?? [];
       const extension = newExtensions.at(-1);
@@ -33864,7 +34389,7 @@ Captain-Retirement: ${nonce}`.trimStart();
         if (!activity) await releaseAuthorizedLease(this.dataRoot, leaseId, id2, leaseToken);
         else {
           try {
-            for (const { generation: generation3, token } of activity.deferredReleases) await this.releaseOwnGeneration(generation3, id2, token);
+            for (const { generation: generation4, token } of activity.deferredReleases) await this.releaseOwnGeneration(generation4, id2, token);
           } finally {
             await this.releaseOwnGeneration(activity.operation, id2, leaseToken);
           }
@@ -33874,10 +34399,10 @@ Captain-Retirement: ${nonce}`.trimStart();
       this.activeOperations.delete(leaseId);
     }
   }
-  async releaseOwnGeneration(generation3, owner, token) {
-    const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, generation3.leaseId);
-    if (closedGenerationState(generation3, lease) === "held")
-      await releaseAuthorizedLeaseAtGeneration(this.dataRoot, generation3.leaseId, owner, token, generation3.revision, generation3.generation);
+  async releaseOwnGeneration(generation4, owner, token) {
+    const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, generation4.leaseId);
+    if (closedGenerationState(generation4, lease) === "held")
+      await releaseAuthorizedLeaseAtGeneration(this.dataRoot, generation4.leaseId, owner, token, generation4.revision, generation4.generation);
   }
   async resources(record3, activity, action3, retainTargetThroughCleanup = false) {
     const held = [];
@@ -33979,7 +34504,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       if (revisions[index] !== index) throw new Error("signed merge revision chain is not contiguous");
       const current = await readAuthorizedReadOnly(this.dataRoot, "merge-revisions", `${id2}-${index}`);
       if (current.schema_version !== 1 || current.merge_id !== id2 || current.revision !== index || (previous ? current.previous_sha256 !== digest11(previous) : current.previous_sha256 !== void 0)) throw new Error("signed merge revision binding is invalid");
-      if (typeof current.session_id !== "string" || !current.session_id.trim() || typeof current.source_worktree !== "string" || typeof current.target_worktree !== "string" || typeof current.target_branch !== "string" || !["preparing", "needs_resolution", "needs_commit", "verifying", "failed", "ready", "integrating", "merged"].includes(current.state)) throw new Error("signed merge identity/state is invalid");
+      if (typeof current.session_id !== "string" || !current.session_id.trim() || typeof current.source_worktree !== "string" || typeof current.target_worktree !== "string" || typeof current.target_branch !== "string" || !["preparing", "needs_resolution", "needs_commit", "verifying", "failed", "ready", "integrating", "merged", "superseded"].includes(current.state)) throw new Error("signed merge identity/state is invalid");
       if (previous) this.assertRecordContinuity(current, previous);
       if (!watermarkNames.includes(`${id2}-${index}.json`)) throw new Error("signed merge watermark is missing");
       const watermark = await readAuthorizedReadOnly(this.dataRoot, "merge-watermarks", `${id2}-${index}`);
@@ -33994,7 +34519,7 @@ Captain-Retirement: ${nonce}`.trimStart();
   }
   async read(id2) {
     safeId4(id2);
-    const expression = new RegExp(`^${id2}-([0-9]+)\\.json$`), names2 = await readdir17(path30.join(this.dataRoot, "merge-revisions")), revisions = names2.map((name) => expression.exec(name)).filter(Boolean).map((match) => Number(match[1])).sort((a, b) => a - b);
+    const expression = new RegExp(`^${id2}-([0-9]+)\\.json$`), names2 = await readdir17(path31.join(this.dataRoot, "merge-revisions")), revisions = names2.map((name) => expression.exec(name)).filter(Boolean).map((match) => Number(match[1])).sort((a, b) => a - b);
     if (!revisions.length) throw new Error("signed merge workflow was not found");
     let previous;
     for (let index = 0; index < revisions.length; index++) {
@@ -34005,7 +34530,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       await this.watermark(current);
       previous = current;
     }
-    const watermarkNames = await readdir17(path30.join(this.dataRoot, "merge-watermarks"));
+    const watermarkNames = await readdir17(path31.join(this.dataRoot, "merge-watermarks"));
     if (watermarkNames.some((name) => {
       const match = expression.exec(name);
       return match && Number(match[1]) > previous.revision;
@@ -34023,14 +34548,14 @@ async function directoryNames2(directory2) {
   }
 }
 async function readOnlyBinding(worktree, expectedBranch, expectedCommonGitDir) {
-  const owned = path30.resolve(worktree), real = await realpath13(owned);
+  const owned = path31.resolve(worktree), real = await realpath13(owned);
   if (!samePath12(real, owned)) throw new Error("worktree path resolves through a reparse point");
   const readGit3 = (args) => git(["--no-optional-locks", ...args], owned);
-  const topLevel = path30.resolve(await readGit3(["rev-parse", "--show-toplevel"]));
+  const topLevel = path31.resolve(await readGit3(["rev-parse", "--show-toplevel"]));
   if (!samePath12(topLevel, owned)) throw new Error("Git top-level does not match the requested worktree");
   const branch = await readGit3(["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (!branch || expectedBranch !== void 0 && branch !== expectedBranch) throw new Error("worktree symbolic target branch binding diverged");
-  const commonGitDir = path30.resolve(await readGit3(["rev-parse", "--path-format=absolute", "--git-common-dir"])), gitDir = path30.resolve(await readGit3(["rev-parse", "--path-format=absolute", "--git-dir"]));
+  const commonGitDir = path31.resolve(await readGit3(["rev-parse", "--path-format=absolute", "--git-common-dir"])), gitDir = path31.resolve(await readGit3(["rev-parse", "--path-format=absolute", "--git-dir"]));
   if (expectedCommonGitDir && !samePath12(commonGitDir, expectedCommonGitDir)) throw new Error("worktree common Git repository binding diverged");
   const head = await readGit3(["rev-parse", "--verify", "HEAD^{commit}"]);
   if (head !== await readGit3(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])) throw new Error("worktree branch ref binding diverged");
@@ -34079,9 +34604,9 @@ function excluded(relative2, policy) {
 async function metadataInputs(cwd, policy, volatilePaths) {
   const files = (await git(["ls-files", "--others", "-z", "--", ":(icase,glob)**/*.meta"], cwd)).split("\0").filter((relative2) => relative2.toLowerCase().endsWith(".meta") && !excluded(relative2, policy) && !volatilePaths.has(relative2.toLowerCase())).sort(), values = [];
   for (const relative2 of files) {
-    const info = await lstat18(path30.join(cwd, relative2));
+    const info = await lstat18(path31.join(cwd, relative2));
     if (info.isSymbolicLink() || !info.isFile()) throw new Error(`dependency metadata must be a regular file: ${relative2}`);
-    values.push(`${relative2}:${hash8(await readFile16(path30.join(cwd, relative2)))}`);
+    values.push(`${relative2}:${hash8(await readFile16(path31.join(cwd, relative2)))}`);
   }
   return digest11(values);
 }
@@ -34095,7 +34620,7 @@ async function contentDigest(root, volatile = [], sharedPackage = false) {
     if (info.isDirectory()) {
       for (const entry of (await readdir17(full, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
         if (entry.name === ".git" || sharedPackage && !relative2 && generated3.has(entry.name.toLowerCase())) continue;
-        await walk(path30.join(full, entry.name), relative2 ? `${relative2}/${entry.name}` : entry.name);
+        await walk(path31.join(full, entry.name), relative2 ? `${relative2}/${entry.name}` : entry.name);
       }
     } else if (info.isFile()) values.push(`${relative2}:${hash8(await readFile16(full))}`);
     else throw new Error(`dependency input is not a regular file or directory: ${full}`);
@@ -34109,9 +34634,9 @@ async function captureInputs(cwd, policy, targetHead) {
   const dependencies = [], volatilePaths = /* @__PURE__ */ new Set(), lockText = await committedFile(cwd, source.head, ".captain-sdlc/dependency-lock.json"), lock = lockText ? JSON.parse(lockText) : void 0;
   if (lock?.inputs !== void 0 && !Array.isArray(lock.inputs)) throw new Error("dependency lock inputs must be an array");
   for (const input of lock?.inputs ?? []) {
-    const relative2 = relativePath(input.path), full = path30.resolve(cwd, relative2), volatile = (input.volatile_paths ?? []).map((item) => relativePath(item));
+    const relative2 = relativePath(input.path), full = path31.resolve(cwd, relative2), volatile = (input.volatile_paths ?? []).map((item) => relativePath(item));
     for (const item of volatile) volatilePaths.add(`${relative2}/${item}`.toLowerCase());
-    if (!samePath12(full, path30.join(cwd, relative2)) || path30.relative(cwd, full).startsWith("..")) throw new Error("locked dependency escapes source worktree");
+    if (!samePath12(full, path31.join(cwd, relative2)) || path31.relative(cwd, full).startsWith("..")) throw new Error("locked dependency escapes source worktree");
     if (!samePath12(full, await realpath13(full))) throw new Error(`locked dependency crosses a reparse point: ${relative2}`);
     dependencies.push({ kind: "locked-input", path: relative2, ...await contentDigest(full, volatile) });
   }
@@ -34122,7 +34647,7 @@ async function captureInputs(cwd, policy, targetHead) {
       if (typeof spec !== "string" || !spec.startsWith("file:")) continue;
       const supplied = spec.slice(5);
       if (!supplied || supplied.includes("\0")) throw new Error(`local dependency path is invalid: ${name}`);
-      const full = path30.resolve(path30.join(cwd, "Packages"), supplied), canonical = await realpath13(full);
+      const full = path31.resolve(path31.join(cwd, "Packages"), supplied), canonical = await realpath13(full);
       if (!samePath12(full, canonical)) throw new Error(`local dependency path crosses a reparse point: ${name}`);
       const info = await lstat18(full);
       let gitState;
@@ -34131,7 +34656,7 @@ async function captureInputs(cwd, policy, targetHead) {
       let ownGit = false;
       if (info.isDirectory()) {
         try {
-          await lstat18(path30.join(full, ".git"));
+          await lstat18(path31.join(full, ".git"));
           ownGit = true;
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
@@ -34155,7 +34680,7 @@ async function captureInputs(cwd, policy, targetHead) {
       if (error2.code !== 1) throw error2;
     }
     const changed2 = new Set((await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", targetHead, source.head, "--"], cwd)).split("\0").filter(Boolean));
-    const attrsChanged = [...changed2].some((name) => path30.posix.basename(name).toLowerCase() === ".gitattributes");
+    const attrsChanged = [...changed2].some((name) => path31.posix.basename(name).toLowerCase() === ".gitattributes");
     const selected = (await listIndexedLfs(cwd, git)).filter((item) => item.size > 0 && (attrsChanged || changed2.has(item.path)));
     const unique = /* @__PURE__ */ new Map();
     for (const item of selected) {
@@ -34164,13 +34689,331 @@ async function captureInputs(cwd, policy, targetHead) {
       unique.set(item.oid, { oid: item.oid, size: item.size });
     }
     lfsObjects = [...unique.values()].sort((a, b) => a.oid.localeCompare(b.oid));
-    const root = path30.join(source.commonGitDir, "lfs", "objects");
+    const root = path31.join(source.commonGitDir, "lfs", "objects");
     for (let i = 0; i < lfsObjects.length; i += 4) await Promise.all(lfsObjects.slice(i, i + 4).map((item) => verifyLfsObject(root, item)));
   }
   const result = { source, metadata: await metadataInputs(cwd, policy, volatilePaths), dependencies, ...lfsObjects.length ? { lfs_objects: lfsObjects } : {} };
   const after = await sourceState(cwd, policy);
   if (digest11(after) !== digest11(source)) throw new Error("source changed during merge input capture");
   return result;
+}
+
+// src/external-retirement.ts
+init_authority();
+init_user_authorization();
+init_worktree_storage();
+init_workspace();
+var digest12 = (value) => createHash26("sha256").update(JSON.stringify(value)).digest("hex");
+var key5 = (value) => process.platform === "win32" ? path32.resolve(value).toLowerCase() : path32.resolve(value);
+var fullOid2 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+var signedId = /^[a-f0-9]{64}$/;
+var completionBucket2 = "external-retirement-completions";
+var claimId = (record3) => `external-retirement-${record3.operation_id}`;
+var generation2 = (leaseId, revision, payload) => digest12({ leaseId, revision, state: "held", payload });
+var missing4 = (error2) => error2?.code === "ENOENT";
+var wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function optionalRecord2(dataRoot, namespace2, id2) {
+  try {
+    return await readAuthorizedReadOnly(dataRoot, namespace2, id2);
+  } catch (error2) {
+    if (missing4(error2)) return void 0;
+    throw error2;
+  }
+}
+async function present(directory2) {
+  try {
+    await lstat19(directory2);
+    return true;
+  } catch (error2) {
+    if (missing4(error2)) return false;
+    throw error2;
+  }
+}
+async function identity2(directory2) {
+  const info = await lstat19(directory2, { bigint: true });
+  if (!info.isDirectory() || info.isSymbolicLink() || !info.ino || key5(await realpath14(directory2)) !== key5(directory2)) {
+    throw new Error(`External retirement requires a real directory identity: ${directory2}`);
+  }
+  return { device: String(info.dev), inode: String(info.ino), created: String(info.birthtimeNs) };
+}
+async function captureCheckout(binding3) {
+  return { ...binding3, checkout: await identity2(binding3.topLevel), administration: await identity2(binding3.gitDir) };
+}
+async function assertAncestry3(cwd, older, newer, failure) {
+  try {
+    await git(["--no-lazy-fetch", "merge-base", "--is-ancestor", older, newer], cwd);
+  } catch (error2) {
+    if (error2.code === 1) throw new Error(failure);
+    throw error2;
+  }
+}
+async function assertDestination(record3, live) {
+  const pin = record3.destination;
+  const target = live ?? await assertWorktreeBinding(pin.topLevel, pin.branch, record3.common_git_dir, void 0, false, pin.gitDir);
+  if (key5(target.topLevel) !== key5(pin.topLevel) || target.branch !== pin.branch || key5(target.commonGitDir) !== key5(record3.common_git_dir) || key5(target.gitDir) !== key5(pin.gitDir) || digest12(await identity2(target.topLevel)) !== digest12(pin.checkout) || digest12(await identity2(target.gitDir)) !== digest12(pin.administration)) throw new Error("External retirement destination identity changed.");
+  await assertAncestry3(target.topLevel, record3.approval.target.head, target.head, "Retained destination no longer descends from the approved integration.");
+  return target;
+}
+function contains2(root, candidate) {
+  const relative2 = path32.relative(key5(root), key5(candidate));
+  return !relative2 || !path32.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(`..${path32.sep}`);
+}
+async function assertOriginalApproval(dataRoot, selection, id2) {
+  if (!signedId.test(id2)) throw new Error("Enrolled external retirement requires an exact signed human approval receipt ID.");
+  const { receipts } = await userAuthorizationStatus(dataRoot, {
+    projectRoot: selection.target_worktree,
+    operation: "external-worktree-retirement",
+    targetBranch: selection.target_branch,
+    externalRetirement: selection
+  });
+  const approved = receipts.find((receipt) => receipt.id === id2 && receipt.decision === "approve");
+  if (!approved) throw new Error("No captured human approval binds this exact repository, source, destination, heads and evidence.");
+  if (receipts.some((receipt) => receipt.decision === "revoke" && (receipt.sessionId === approved.sessionId && receipt.turnId === approved.turnId ? receipt.instructionIndex > approved.instructionIndex : receipt.recordedAt >= approved.recordedAt))) {
+    throw new Error("The exact external retirement approval was revoked.");
+  }
+}
+async function publishCompletion(dataRoot, record3, cleanup) {
+  await putAuthorizedOnceExact(dataRoot, completionBucket2, record3.operation_id, {
+    schema_version: 1,
+    operation_id: record3.operation_id,
+    obligation_sha256: digest12(record3),
+    cleanup
+  });
+}
+async function recordExternalRetirement(dataRoot, request2) {
+  return withReadOnlyGit(async () => {
+    const evidencePaths = [...request2.evidence_paths ?? []].sort();
+    if (!request2.target_branch || !fullOid2.test(request2.source_head) || !fullOid2.test(request2.integrated_head) || evidencePaths.length > 32) throw new Error("External retirement requires exact heads, destination, and explicit original authorization.");
+    const target = await assertWorktreeBinding(path32.resolve(request2.target_worktree), request2.target_branch);
+    const projectRoot = await primaryRepositoryRoot(target.topLevel, target.commonGitDir);
+    const sourcePath2 = path32.resolve(request2.source_worktree);
+    const registration = await readWorktreeRegistration(dataRoot, target.commonGitDir, sourcePath2);
+    if (!registration || key5(registration.project_root) !== key5(projectRoot)) throw new Error("External retirement requires the existing exact signed worktree registration.");
+    if (contains2(sourcePath2, target.topLevel) || contains2(sourcePath2, dataRoot) || key5(sourcePath2) === key5(projectRoot) || registration.branch === target.branch) {
+      throw new Error("External retirement requires a distinct registered source and retained destination outside the source.");
+    }
+    let authorization;
+    if (request2.authorization_id !== void 0) {
+      await assertOriginalApproval(dataRoot, request2, request2.authorization_id);
+      authorization = { kind: "signed-user-receipt", id: request2.authorization_id };
+    } else {
+      const statement = request2.user_authorization.trim();
+      if (!statement || statement.length > 4096) throw new Error("Ordinary external retirement requires explicit original local operator direction.");
+      authorization = { kind: "ordinary-operator", statement };
+    }
+    await assertAncestry3(target.topLevel, request2.source_head, request2.integrated_head, "The pinned destination does not contain the exact source integration.");
+    await assertAncestry3(target.topLevel, request2.integrated_head, target.head, "The live destination does not descend from the approved integration.");
+    const operationId = digest12({
+      common: key5(target.commonGitDir),
+      registration: storageRegistrationId(target.commonGitDir, sourcePath2),
+      sourceHead: request2.source_head,
+      approval: request2.authorization_id ?? null
+    });
+    const targetPin = { ...target, head: request2.integrated_head };
+    const existing = await optionalRecord2(dataRoot, externalRetirementBucket(target.commonGitDir), operationId);
+    if (existing && (digest12(existing.authorization) !== digest12(authorization) || digest12(existing.evidence_paths) !== digest12(evidencePaths) || digest12(existing.approval.target) !== digest12(targetPin))) throw new Error("External retirement already has different signed authorization, destination or evidence.");
+    if (existing && await checkCompletion(dataRoot, existing)) return { operation_id: operationId, state: "complete" };
+    const sourcePresent = await present(sourcePath2);
+    const disposition = sourcePresent ? void 0 : await readExternalCleanupDisposition(dataRoot, registration, request2.source_head, targetPin, evidencePaths);
+    if (!sourcePresent && !disposition) throw new Error("Missing source has no independently verified exact cleanup disposition.");
+    const source = sourcePresent ? await assertWorktreeBinding(sourcePath2, registration.branch, target.commonGitDir, request2.source_head, false, registration.git_dir) : { branch: registration.branch, commonGitDir: target.commonGitDir, gitDir: registration.git_dir, topLevel: registration.worktree_path, head: request2.source_head };
+    const evidence = disposition?.evidence ?? await captureWorktreeCleanupEvidence(sourcePath2, evidencePaths);
+    const obligation = {
+      schema_version: 1,
+      operation_id: operationId,
+      operation: "external-registered-worktree-retirement",
+      common_git_dir: target.commonGitDir,
+      repository: await identity2(target.commonGitDir),
+      project_root: projectRoot,
+      registration,
+      source: sourcePresent ? await captureCheckout(source) : source,
+      destination: await captureCheckout(targetPin),
+      approval: { target: targetPin, evidence },
+      authorization,
+      evidence_paths: evidencePaths,
+      steps: ["archive-approved-evidence", "retire-registered-worktree"]
+    };
+    const authenticated = disposition ? existing ?? obligation : obligation;
+    await assertDestination(authenticated);
+    if (sourcePresent && digest12(await captureCheckout(await assertWorktreeBinding(
+      sourcePath2,
+      registration.branch,
+      target.commonGitDir,
+      request2.source_head,
+      false,
+      registration.git_dir
+    ))) !== digest12(obligation.source) || digest12(await identity2(target.commonGitDir)) !== digest12(authenticated.repository)) {
+      throw new Error("External retirement checkout or repository identity changed during authorization.");
+    }
+    if (disposition && digest12(disposition.evidence) !== digest12(authenticated.approval.evidence)) throw new Error("Completed cleanup archive differs from the signed external obligation.");
+    await putAuthorizedOnceExact(dataRoot, externalRetirementBucket(target.commonGitDir), operationId, authenticated);
+    if (disposition) {
+      await publishCompletion(dataRoot, authenticated, disposition.cleanup);
+      return { operation_id: operationId, state: "complete" };
+    }
+    return { operation_id: operationId, state: "pending" };
+  });
+}
+async function checkCompletion(dataRoot, record3) {
+  const completed = await optionalRecord2(dataRoot, completionBucket2, record3.operation_id);
+  if (!completed) return false;
+  const cleanup = await readWorktreeCleanupCompletion(dataRoot, record3.registration, record3.source.head);
+  const expected = { schema_version: 1, operation_id: record3.operation_id, obligation_sha256: digest12(record3), cleanup };
+  if (!cleanup || digest12(completed) !== digest12(expected)) throw new Error("External retirement completion conflicts with its original obligation or archive.");
+  return true;
+}
+async function releaseStoppedClaim(dataRoot, record3) {
+  const id2 = claimId(record3);
+  const previous = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, id2);
+  if (!previous || previous.state !== "held") return true;
+  const { payload, revision } = previous;
+  if (previous.legacy || revision === null || payload.intentId !== record3.operation_id || payload.operation !== "external-retirement" || payload.obligationSha256 !== digest12(record3) || payload.ownerHost !== os6.hostname() || !Number.isSafeInteger(payload.ownerPid) || payload.ownerPid <= 0) return false;
+  try {
+    process.kill(payload.ownerPid, 0);
+    return false;
+  } catch (error2) {
+    if (error2.code !== "ESRCH") return false;
+  }
+  await releaseAuthorizedLeaseAtGeneration(dataRoot, id2, payload.intentId, payload.leaseToken, revision, generation2(id2, revision, payload));
+  return true;
+}
+async function withClaim(dataRoot, record3, work) {
+  const id2 = claimId(record3);
+  if (!await releaseStoppedClaim(dataRoot, record3)) throw new Error("The external retirement claim has an active or unverified owner.");
+  const payload = {
+    intentId: record3.operation_id,
+    leaseToken: randomUUID11(),
+    operation: "external-retirement",
+    obligationSha256: digest12(record3),
+    ownerHost: os6.hostname(),
+    ownerPid: process.pid
+  };
+  await acquireAuthorizedLease(dataRoot, id2, payload);
+  let revision;
+  try {
+    const snapshot3 = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, id2);
+    if (snapshot3?.state !== "held" || snapshot3.revision === null || digest12(snapshot3.payload) !== digest12(payload)) {
+      throw new Error("The exact external retirement claim was not established.");
+    }
+    revision = snapshot3.revision;
+    return await work(async () => {
+      const current = await readAuthorizedLeaseSnapshotReadOnly(dataRoot, id2);
+      if (current?.state !== "held" || current.revision !== revision || digest12(current.payload) !== digest12(payload)) {
+        throw new Error("The external retirement claim changed.");
+      }
+    });
+  } finally {
+    if (revision === void 0) await releaseAuthorizedLease(dataRoot, id2, payload.intentId, payload.leaseToken);
+    else await releaseAuthorizedLeaseAtGeneration(dataRoot, id2, payload.intentId, payload.leaseToken, revision, generation2(id2, revision, payload));
+  }
+}
+async function replay(dataRoot, record3, assertClaim) {
+  const { registration, source, operation_id: operationId } = record3;
+  const managed = new MergeWorkflowStore(dataRoot);
+  const assertAuthority = async () => {
+    await assertClaim();
+    const current = await readAuthorizedReadOnly(dataRoot, externalRetirementBucket(record3.common_git_dir), operationId);
+    if (digest12(current) !== digest12(record3) || digest12(await identity2(record3.common_git_dir)) !== digest12(record3.repository)) {
+      throw new Error("The external authorization or canonical repository identity changed.");
+    }
+    const target = await assertDestination(record3);
+    if (record3.authorization.kind === "signed-user-receipt") {
+      await assertOriginalApproval(dataRoot, {
+        source_worktree: source.topLevel,
+        source_head: source.head,
+        target_worktree: target.topLevel,
+        target_branch: target.branch,
+        integrated_head: record3.approval.target.head,
+        evidence_paths: record3.evidence_paths
+      }, record3.authorization.id);
+    }
+    if (await present(source.topLevel)) {
+      const live = await assertWorktreeBinding(source.topLevel, source.branch, record3.common_git_dir, source.head, false, source.gitDir);
+      if (digest12(await captureCheckout(live)) !== digest12(source)) throw new Error("External retirement source identity changed.");
+      await managed.assertExternalSourceAvailable(live, record3.approval.evidence);
+    } else if ("checkout" in source) {
+      const head = await git(["--no-lazy-fetch", "rev-parse", "--verify", `refs/heads/${source.branch}^{commit}`], target.topLevel).catch(() => void 0);
+      if (head !== source.head) throw new Error("The recorded source ref is absent or advanced before the retirement receipt.");
+    }
+  };
+  await assertAuthority();
+  if (!("checkout" in source)) {
+    const disposition = await readExternalCleanupDisposition(dataRoot, registration, source.head, record3.approval.target, record3.evidence_paths);
+    if (!disposition || digest12(disposition.evidence) !== digest12(record3.approval.evidence)) throw new Error("Previously completed external disposition is no longer authenticated.");
+    await assertClaim();
+    await publishCompletion(dataRoot, record3, disposition.cleanup);
+    return void 0;
+  }
+  if (!await present(source.topLevel) && (await present(source.gitDir) || !await readWorktreeCleanupRecovery(dataRoot, registration, source.head, await assertDestination(record3)))) {
+    throw new Error("Missing source has no exact authorized removal journal or verified external disposition.");
+  }
+  const result = await cleanupRegisteredWorktrees(dataRoot, record3.destination.topLevel, [{
+    registration,
+    head: source.head,
+    evidencePaths: record3.evidence_paths,
+    externalApproval: record3.approval
+  }], assertAuthority, async (_candidate, target) => {
+    await assertDestination(record3, target);
+  });
+  if (result.retained_worktrees.length) throw new Error(result.retained_worktrees[0].reason);
+  const cleanup = await readWorktreeCleanupCompletion(dataRoot, registration, source.head, record3.approval);
+  if (!cleanup || await present(source.topLevel) || await present(source.gitDir)) throw new Error("Exact external cleanup completion is unverified.");
+  await assertClaim();
+  await publishCompletion(dataRoot, record3, cleanup);
+  return result.evidence_root;
+}
+async function resumeExternalRetirements(dataRoot, invocation, commonGitDir, selectedTask) {
+  return withReadOnlyGit(async () => {
+    const namespace2 = externalRetirementBucket(commonGitDir);
+    let names2;
+    try {
+      names2 = await readdir18(path32.join(dataRoot, namespace2));
+    } catch (error2) {
+      if (missing4(error2)) return [];
+      throw error2;
+    }
+    const projectRoot = await primaryRepositoryRoot(invocation, commonGitDir);
+    const results = [];
+    for (const name of names2.sort()) {
+      const id2 = name.slice(0, -5);
+      if (!name.endsWith(".json") || !signedId.test(id2)) continue;
+      try {
+        const record3 = await readAuthorizedReadOnly(dataRoot, namespace2, id2);
+        if (record3.schema_version !== 1 || record3.operation_id !== id2 || record3.operation !== "external-registered-worktree-retirement" || key5(record3.common_git_dir) !== key5(commonGitDir) || key5(record3.project_root) !== key5(projectRoot)) {
+          throw new Error("Signed external retirement belongs to another repository or operation.");
+        }
+        if (await checkCompletion(dataRoot, record3)) {
+          await releaseStoppedClaim(dataRoot, record3);
+          continue;
+        }
+        if (contains2(record3.source.topLevel, invocation) || contains2(record3.source.topLevel, process.cwd()) || record3.registration.intent_id === selectedTask) throw new Error("The pending source is the invoking or selected task checkout.");
+        for (const delay3 of [0, 50, 150]) {
+          if (delay3) await wait(delay3);
+          if (await checkCompletion(dataRoot, record3)) break;
+          try {
+            await withClaim(dataRoot, record3, async (assertClaim) => {
+              if (await checkCompletion(dataRoot, record3)) return;
+              const evidenceRoot = await replay(dataRoot, record3, assertClaim);
+              results.push({ operation_id: id2, state: "complete", evidence_root: evidenceRoot });
+            });
+            break;
+          } catch (error2) {
+            if (await checkCompletion(dataRoot, record3)) break;
+            if (delay3 === 150 || !missing4(error2) && !/claim has an active|cleanup lease owner is active|already leased by another Captain operation/i.test(error2.message)) throw error2;
+          }
+        }
+      } catch (error2) {
+        const reason = error2.message;
+        results.push({
+          operation_id: id2,
+          state: "blocked",
+          reason,
+          next_action: reason === dirtyRetirementSourceReason ? "Preserve or reconcile the source changes, then retry retirement from the retained checkout." : "Resolve the recorded blocker before retrying from the retained checkout."
+        });
+      }
+    }
+    return results;
+  });
 }
 
 // src/server.ts
@@ -34207,10 +35050,10 @@ init_workspace();
 init_intent_display();
 init_lifecycle();
 init_run_validation();
-import { createHash as createHash26, randomUUID as randomUUID11 } from "node:crypto";
-import { lstat as lstat19, readdir as readdir18, realpath as realpath14 } from "node:fs/promises";
-import os6 from "node:os";
-import path31 from "node:path";
+import { createHash as createHash27, randomUUID as randomUUID12 } from "node:crypto";
+import { lstat as lstat20, readdir as readdir19, realpath as realpath15 } from "node:fs/promises";
+import os7 from "node:os";
+import path33 from "node:path";
 init_begin_diagnostic_adapter();
 var FailedBeginVerificationError = class extends Error {
   constructor(details) {
@@ -34218,17 +35061,17 @@ var FailedBeginVerificationError = class extends Error {
     this.details = details;
   }
 };
-var hash9 = (value) => createHash26("sha256").update(value).digest("hex");
-var digest12 = (value) => hash9(JSON.stringify(value));
-var samePath13 = (a, b) => path31.resolve(a).toLowerCase() === path31.resolve(b).toLowerCase();
+var hash9 = (value) => createHash27("sha256").update(value).digest("hex");
+var digest13 = (value) => hash9(JSON.stringify(value));
+var samePath13 = (a, b) => path33.resolve(a).toLowerCase() === path33.resolve(b).toLowerCase();
 var safeId5 = (id2) => {
   if (!/^[A-Za-z0-9_-]+$/.test(id2)) throw new Error("unsafe lease recovery id");
   return id2;
 };
-var branchLeaseResourceId = (commonGitDir, fullRef) => hash9(`${path31.resolve(commonGitDir)}\0${fullRef}`.toLowerCase());
+var branchLeaseResourceId = (commonGitDir, fullRef) => hash9(`${path33.resolve(commonGitDir)}\0${fullRef}`.toLowerCase());
 var resourceId2 = (binding3) => branchLeaseResourceId(binding3.commonGitDir, `refs/heads/${binding3.branch}`);
-var generation2 = (id2, revision, payload) => digest12({ leaseId: id2, revision, state: "held", payload });
-var branchLeaseGeneration = (id2, snapshot3) => snapshot3.state === "held" ? generation2(id2, snapshot3.revision, snapshot3.payload) : void 0;
+var generation3 = (id2, revision, payload) => digest13({ leaseId: id2, revision, state: "held", payload });
+var branchLeaseGeneration = (id2, snapshot3) => snapshot3.state === "held" ? generation3(id2, snapshot3.revision, snapshot3.payload) : void 0;
 var gateId = (intent) => `begin-attempt-${hash9(intent)}`;
 var signedBuckets = [
   "intents",
@@ -34281,7 +35124,7 @@ var BranchLeaseRecoveryStore = class {
     if (!lease || lease.legacy || lease.revision === null) return { read_only: true, eligible: false, reason: "no_revisioned_begin_reservation", verified_pre_workspace: false, original_session_match: "unknown", lease: summary };
     const journal = await this.failedJournal(lease.payload.intentId);
     if (journal && (journal.session_id !== args.session_id || !samePath13(journal.project_root, args.project_root) || !samePath13(journal.target_worktree, args.target_worktree) || journal.target_branch !== args.target_branch)) return { read_only: true, eligible: false, reason: "operator_selection_owned_elsewhere", verified_pre_workspace: false, original_session_match: "unknown", lease: summary };
-    const selection = journal ? request(journal) : { ...args, old_intent_id: lease.payload.intentId, expected_lease_revision: lease.revision, resource_generation: generation2(id2, lease.revision, lease.payload), expected_head: binding3.head };
+    const selection = journal ? request(journal) : { ...args, old_intent_id: lease.payload.intentId, expected_lease_revision: lease.revision, resource_generation: generation3(id2, lease.revision, lease.payload), expected_head: binding3.head };
     if (!selectionMatches(binding3, id2, lease, selection, Boolean(journal))) return { read_only: true, eligible: false, reason: "generation_changed", verified_pre_workspace: false, original_session_match: "unknown", lease: summary };
     const completed = await optionalRead(this.dataRoot, "failed-begin-operator-results", lease.payload.intentId);
     if (completed) {
@@ -34300,7 +35143,7 @@ var BranchLeaseRecoveryStore = class {
   async repossessFailedBegin(input) {
     const args = normalizeRequest(input), binding3 = await readBinding(args), id2 = resourceId2(binding3);
     const prior = await this.failedJournal(args.old_intent_id);
-    if (prior && (digest12(request(prior)) !== digest12(args) || digest12(prior.binding) !== digest12(binding3))) throw new Error("operator revocation selection or worktree binding changed");
+    if (prior && (digest13(request(prior)) !== digest13(args) || digest13(prior.binding) !== digest13(binding3))) throw new Error("operator revocation selection or worktree binding changed");
     const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, id2);
     if (!lease || !selectionMatches(binding3, id2, lease, args, Boolean(prior))) throw new Error("operator revocation owner or generation changed");
     let verified;
@@ -34311,17 +35154,17 @@ var BranchLeaseRecoveryStore = class {
     }
     const completed = await optionalRead(this.dataRoot, "failed-begin-operator-results", args.old_intent_id);
     if (completed) {
-      if (!prior || completed.recovery_id !== prior.recovery_id || digest12(request(completed)) !== digest12(args) || lease.state !== "released" || completed.released_lease_revision !== lease.revision) throw new Error("signed operator revocation result binding changed");
+      if (!prior || completed.recovery_id !== prior.recovery_id || digest13(request(completed)) !== digest13(args) || lease.state !== "released" || completed.released_lease_revision !== lease.revision) throw new Error("signed operator revocation result binding changed");
       return completed;
     }
-    const recoveryId = digest12({ kind: "failed_begin_operator_revocation", ...args });
+    const recoveryId = digest13({ kind: "failed_begin_operator_revocation", ...args });
     const journal = prior ?? { schema_version: 1, kind: "failed_begin_operator_selection", ...args, recovery_id: recoveryId, lease_id: id2, binding: binding3, graph_sha256: verified.graphHash };
     if (journal.graph_sha256 !== verified.graphHash) throw new Error("signed original Begin graph changed");
     await putAuthorizedOnceExact(this.dataRoot, "failed-begin-operator-selections", args.old_intent_id, journal);
     return this.withGuard(args, recoveryId, async (guard) => {
       await this.hooks?.afterGuard?.();
       const currentBinding = await readBinding(args), currentLease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, id2);
-      if (!currentLease || digest12(currentBinding) !== digest12(binding3) || !selectionMatches(currentBinding, id2, currentLease, args, true)) throw new Error("operator revocation branch binding or generation changed");
+      if (!currentLease || digest13(currentBinding) !== digest13(binding3) || !selectionMatches(currentBinding, id2, currentLease, args, true)) throw new Error("operator revocation branch binding or generation changed");
       let checked;
       try {
         checked = await this.verifiedFailedBegin(currentBinding, id2, currentLease, args, journal, guard);
@@ -34333,18 +35176,18 @@ var BranchLeaseRecoveryStore = class {
         throw new Error("operator revocation cannot run a gate");
       });
       const existing = await lifecycle.beginCancellationFor(args.old_intent_id);
-      if (existing && digest12(existing) !== digest12(checked.cancellation)) throw new Error("a different cancellation owns the original Begin");
+      if (existing && digest13(existing) !== digest13(checked.cancellation)) throw new Error("a different cancellation owns the original Begin");
       await lifecycle.recordBeginCancellation(checked.cancellation);
       await this.hooks?.afterTombstone?.();
       const finalBinding = await readBinding(args), finalLease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, id2);
-      if (!finalLease || digest12(finalBinding) !== digest12(binding3) || !selectionMatches(finalBinding, id2, finalLease, args, true)) throw new Error("operator revocation branch binding or generation changed");
+      if (!finalLease || digest13(finalBinding) !== digest13(binding3) || !selectionMatches(finalBinding, id2, finalLease, args, true)) throw new Error("operator revocation branch binding or generation changed");
       let finalChecked;
       try {
         finalChecked = await this.verifiedFailedBegin(finalBinding, id2, finalLease, args, journal, guard);
       } catch {
         throw new Error("operator revocation refused: original Begin progressed or its evidence changed");
       }
-      if (finalChecked.graphHash !== journal.graph_sha256 || digest12(finalChecked.cancellation) !== digest12(checked.cancellation)) throw new Error("signed original Begin graph changed");
+      if (finalChecked.graphHash !== journal.graph_sha256 || digest13(finalChecked.cancellation) !== digest13(checked.cancellation)) throw new Error("signed original Begin graph changed");
       await this.assertGuard(guard);
       await releaseAuthorizedLeaseAtGeneration(this.dataRoot, id2, args.old_intent_id, finalLease.payload.leaseToken, args.expected_lease_revision, args.resource_generation);
       await this.hooks?.afterRelease?.();
@@ -34355,7 +35198,7 @@ var BranchLeaseRecoveryStore = class {
   }
   async failedJournal(intent) {
     const journal = await optionalRead(this.dataRoot, "failed-begin-operator-selections", safeId5(intent));
-    if (journal && (journal.schema_version !== 1 || journal.kind !== "failed_begin_operator_selection" || journal.old_intent_id !== intent || journal.recovery_id !== digest12({ kind: "failed_begin_operator_revocation", ...request(journal) }) || !/^[0-9a-f]{64}$/.test(journal.graph_sha256))) throw new Error("signed operator revocation journal is invalid");
+    if (journal && (journal.schema_version !== 1 || journal.kind !== "failed_begin_operator_selection" || journal.old_intent_id !== intent || journal.recovery_id !== digest13({ kind: "failed_begin_operator_revocation", ...request(journal) }) || !/^[0-9a-f]{64}$/.test(journal.graph_sha256))) throw new Error("signed operator revocation journal is invalid");
     if (!journal && await optionalRead(this.dataRoot, "failed-begin-operator-results", intent)) throw new Error("signed operator revocation journal tail regressed");
     return journal;
   }
@@ -34368,7 +35211,7 @@ var BranchLeaseRecoveryStore = class {
     try {
       evidence = await lifecycle.readBeginCancellationEvidence(selection.old_intent_id);
     } catch (error2) {
-      const bucket3 = typeof error2.path === "string" ? path31.basename(path31.dirname(error2.path)) : void 0;
+      const bucket3 = typeof error2.path === "string" ? path33.basename(path33.dirname(error2.path)) : void 0;
       throw new FailedBeginVerificationError({ refusal_code: "original_checkpoint_read_failed", error_class: error2.code === "ENOENT" ? "missing_checkpoint" : "untrusted_checkpoint", ...bucket3 && signedBuckets.includes(bucket3) ? { checkpoint_bucket: bucket3 } : {} });
     }
     const intent = evidence.intent, operation = evidence.operation;
@@ -34390,7 +35233,7 @@ var BranchLeaseRecoveryStore = class {
       original_lease_id_matches: evidence.lease.leaseId === id2,
       original_lease_token_matches: evidence.lease.leaseToken === lease.payload.leaseToken
     };
-    if (Object.entries(resourceFlags).some(([key5, value]) => key5 !== "original_oid_matches_current_head" && !value) || typeof intent.sessionId !== "string" || typeof intent.projectRoot !== "string") throw new FailedBeginVerificationError({ refusal_code: "original_resource_binding_mismatch", original_session_match: relation, resource_binding_matches: false, ...resourceFlags });
+    if (Object.entries(resourceFlags).some(([key6, value]) => key6 !== "original_oid_matches_current_head" && !value) || typeof intent.sessionId !== "string" || typeof intent.projectRoot !== "string") throw new FailedBeginVerificationError({ refusal_code: "original_resource_binding_mismatch", original_session_match: relation, resource_binding_matches: false, ...resourceFlags });
     const original = { intent_id: selection.old_intent_id, session_id: intent.sessionId, project_root: intent.projectRoot, target_worktree: binding3.topLevel, target_branch: binding3.branch, expected_lease_revision: selection.expected_lease_revision, resource_generation: selection.resource_generation };
     const diagnosis = await createBeginDiagnosticAdapter(this.dataRoot)(original);
     const later = diagnosis.later_state;
@@ -34438,13 +35281,13 @@ var BranchLeaseRecoveryStore = class {
     if (activeCandidates.length) throw new FailedBeginVerificationError({ ...inventoryState, refusal_code: "active_target_lifecycle_owner" });
     if (await hasTaskWorkspaceFootprint(binding3, selection.old_intent_id)) throw new FailedBeginVerificationError({ ...inventoryState, refusal_code: "retained_task_workspace_at_primary_or_registered_ref" });
     const guardLease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, gateId(selection.old_intent_id));
-    if (guardLease?.state === "held" && !(ownGuard && guardLease.revision === ownGuard.revision && digest12(guardLease.payload) === digest12(ownGuard.payload)) && !(journal && this.recoverableGuard(guardLease, journal))) throw new FailedBeginVerificationError({ ...inventoryState, refusal_code: "active_or_ambiguous_begin_attempt" });
+    if (guardLease?.state === "held" && !(ownGuard && guardLease.revision === ownGuard.revision && digest13(guardLease.payload) === digest13(ownGuard.payload)) && !(journal && this.recoverableGuard(guardLease, journal))) throw new FailedBeginVerificationError({ ...inventoryState, refusal_code: "active_or_ambiguous_begin_attempt" });
     for (const held of leases) {
       if (held.id === id2 || held.id === gateId(selection.old_intent_id)) continue;
-      if (held.snapshot.state === "held" && (applies(held.snapshot.payload, binding3) || contains2(held.snapshot.payload, selection.old_intent_id) || contains2(held.snapshot.payload, operation.operationToken))) throw new FailedBeginVerificationError({ ...inventoryState, refusal_code: "active_target_or_original_operation_lease" });
+      if (held.snapshot.state === "held" && (applies(held.snapshot.payload, binding3) || contains3(held.snapshot.payload, selection.old_intent_id) || contains3(held.snapshot.payload, operation.operationToken))) throw new FailedBeginVerificationError({ ...inventoryState, refusal_code: "active_target_or_original_operation_lease" });
     }
     const cancellation = verifiedFailedBeginCancellationMarker(original, evidence);
-    return { cancellation, originalSession: intent.sessionId, publicState: inventoryState, graphHash: digest12({ intent: evidence.intent, operation: evidence.operation, repository: evidence.repository, lease: evidence.lease, consumed: evidence.consumed }) };
+    return { cancellation, originalSession: intent.sessionId, publicState: inventoryState, graphHash: digest13({ intent: evidence.intent, operation: evidence.operation, repository: evidence.repository, lease: evidence.lease, consumed: evidence.consumed }) };
   }
   async sessionActivity(binding3, evidence) {
     const original = evidence.intent, operation = evidence.operation;
@@ -34455,8 +35298,8 @@ var BranchLeaseRecoveryStore = class {
     const run = owner && typeof owner.runId === "string" ? entries3.find((entry) => !entry.historical && ["runs", "run-revisions"].includes(entry.bucket) && entry.value.intentId === owner.intentId && entry.value.runId === owner.runId) : void 0;
     const r = run?.value, activation = r?.activationToken ?? r?.operationToken;
     const verified = Boolean(r && isSupportedRunSchema(r) && sessionLease && !sessionLease.legacy && Number.isSafeInteger(sessionLease.revision) && typeof activation === "string" && activation && r.sessionId === original.sessionId && owner?.sessionId === original.sessionId && owner?.operation === "session-active" && owner?.operationToken === activation && owner?.leaseToken === activation && typeof r.phase === "string" && ["tdd_red", "implement", "prove", "hitl", "complete"].includes(r.phase) && ["running", "paused", "green", "red"].includes(r.status));
-    const terminalShape = Boolean(projection && digest12(Object.keys(projection).sort()) === digest12(["complete", "intentId", "operationToken"]) && projection.intentId === "none" && projection.complete === true && typeof projection.operationToken === "string");
-    const ownerShape = Boolean(projection && projection.schemaVersion === 1 && digest12(Object.keys(projection).sort()) === digest12(["intentId", "leaseId", "leaseToken", "operationToken", "runId", "schemaVersion", "sessionId"]) && typeof projection.intentId === "string" && typeof projection.operationToken === "string");
+    const terminalShape = Boolean(projection && digest13(Object.keys(projection).sort()) === digest13(["complete", "intentId", "operationToken"]) && projection.intentId === "none" && projection.complete === true && typeof projection.operationToken === "string");
+    const ownerShape = Boolean(projection && projection.schemaVersion === 1 && digest13(Object.keys(projection).sort()) === digest13(["intentId", "leaseId", "leaseToken", "operationToken", "runId", "schemaVersion", "sessionId"]) && typeof projection.intentId === "string" && typeof projection.operationToken === "string");
     return {
       active_projection_present: Boolean(projection),
       projection_shape_recognized: terminalShape || ownerShape,
@@ -34491,9 +35334,9 @@ var BranchLeaseRecoveryStore = class {
       }
       const p = lease?.payload, matches2 = Boolean(shape && p?.intentId === v.merge_id && p?.sessionId === v.session_id && p?.operation === operation);
       let owner = "unknown";
-      if (p) owner = p.ownerPid === void 0 && p.ownerHost === void 0 ? "legacy" : typeof p.ownerHost !== "string" || !Number.isSafeInteger(p.ownerPid) || p.ownerPid <= 0 ? "unknown" : p.ownerHost.toLowerCase() !== os6.hostname().toLowerCase() ? "foreign_host" : stopped(p.ownerPid) ? "stopped" : "live";
+      if (p) owner = p.ownerPid === void 0 && p.ownerHost === void 0 ? "legacy" : typeof p.ownerHost !== "string" || !Number.isSafeInteger(p.ownerPid) || p.ownerPid <= 0 ? "unknown" : p.ownerHost.toLowerCase() !== os7.hostname().toLowerCase() ? "foreign_host" : stopped(p.ownerPid) ? "stopped" : "live";
       const mergeOwner = p?.intentId === v.merge_id, originalOwner = p?.intentId === evidence.intent.intentId, integration = ["integration", "integration-branch", "integration-worktree"].includes(String(p?.operation));
-      const legacyShape = Boolean(p && expected && owner === "legacy" && Object.keys(p).every((key5) => ["intentId", "leaseToken", "operationToken", "commonGitDir", "targetBranch", "targetOid"].includes(key5)) && typeof p.intentId === "string" && /^[A-Za-z0-9_-]+$/.test(p.intentId) && typeof p.leaseToken === "string" && p.leaseToken && (p.operationToken === void 0 || typeof p.operationToken === "string" && /^[A-Za-z0-9_-]+$/.test(p.operationToken)) && typeof p.commonGitDir === "string" && typeof p.targetBranch === "string" && typeof p.targetOid === "string" && /^[0-9a-f]{40,64}$/i.test(p.targetOid));
+      const legacyShape = Boolean(p && expected && owner === "legacy" && Object.keys(p).every((key6) => ["intentId", "leaseToken", "operationToken", "commonGitDir", "targetBranch", "targetOid"].includes(key6)) && typeof p.intentId === "string" && /^[A-Za-z0-9_-]+$/.test(p.intentId) && typeof p.leaseToken === "string" && p.leaseToken && (p.operationToken === void 0 || typeof p.operationToken === "string" && /^[A-Za-z0-9_-]+$/.test(p.operationToken)) && typeof p.commonGitDir === "string" && typeof p.targetBranch === "string" && typeof p.targetOid === "string" && /^[0-9a-f]{40,64}$/i.test(p.targetOid));
       let legacyBinding = Boolean(legacyShape && typeof expected.commonGitDir === "string" && typeof expected.branch === "string" && samePath13(p.commonGitDir, expected.commonGitDir) && p.targetBranch === expected.branch);
       if (legacyBinding) {
         try {
@@ -34514,11 +35357,11 @@ var BranchLeaseRecoveryStore = class {
         held_integration_resource: lease?.state === "held" && integration,
         legacy_branch_reservation_shape_recognized: legacyShape,
         legacy_branch_binding_verified: legacyBinding,
-        distinct_nonintegration_legacy_owner: Boolean(lease?.state === "held" && legacyBinding && !mergeOwner && !originalOwner && !contains2(p, evidence.operation.operationToken) && !contains2(p, evidence.operation.runId)),
+        distinct_nonintegration_legacy_owner: Boolean(lease?.state === "held" && legacyBinding && !mergeOwner && !originalOwner && !contains3(p, evidence.operation.operationToken) && !contains3(p, evidence.operation.runId)),
         owner_state: owner
       };
     };
-    const resource = (saved) => saved && typeof saved.commonGitDir === "string" && typeof saved.branch === "string" ? hash9(`${path31.resolve(saved.commonGitDir)}\0refs/heads/${saved.branch}`.toLowerCase()) : void 0;
+    const resource = (saved) => saved && typeof saved.commonGitDir === "string" && typeof saved.branch === "string" ? hash9(`${path33.resolve(saved.commonGitDir)}\0refs/heads/${saved.branch}`.toLowerCase()) : void 0;
     const [sourceBinding2, targetBinding, operationLease, sourceResource, targetResource] = await Promise.all([
       savedMergeBindingDiagnostic(v.source_worktree, v.source_binding, binding3),
       savedMergeBindingDiagnostic(v.target_worktree, v.target_binding, binding3),
@@ -34563,7 +35406,7 @@ var BranchLeaseRecoveryStore = class {
       correlated_worktree_resource_reads_verified: worktreeResources.every((resource2) => resource2.read_verified),
       held_correlated_worktree_resource: worktreeResources.some((resource2) => resource2.state === "held"),
       held_this_merge_worktree_resource: worktreeResources.some((resource2) => resource2.held_by_this_merge),
-      held_merge_reference_resource: Boolean(shape && leases.some((lease) => lease.snapshot.state === "held" && (lease.id === v.merge_id || contains2(lease.snapshot.payload, v.merge_id))))
+      held_merge_reference_resource: Boolean(shape && leases.some((lease) => lease.snapshot.state === "held" && (lease.id === v.merge_id || contains3(lease.snapshot.payload, v.merge_id))))
     };
   }
   async mergeFinalizationDiagnostic(v, leases) {
@@ -34572,7 +35415,7 @@ var BranchLeaseRecoveryStore = class {
     const embedded = v.finalizations === void 0 ? [] : v.finalizations;
     if (!requests || typeof requests !== "object" || Array.isArray(requests) || !Array.isArray(embedded) || Object.keys(requests).some((side) => !["source", "target"].includes(side))) return refused;
     const receipts = /* @__PURE__ */ new Map(), worktreeIds = /* @__PURE__ */ new Set();
-    const request2 = (value) => ({ worktree: path31.resolve(value.worktree), session_id: value.session_id, task_id: value.task_id, paths: [...value.paths].sort(), subject: value.subject, disposition: value.disposition });
+    const request2 = (value) => ({ worktree: path33.resolve(value.worktree), session_id: value.session_id, task_id: value.task_id, paths: [...value.paths].sort(), subject: value.subject, disposition: value.disposition });
     try {
       for (const item of embedded) {
         if (!item || typeof item.finalization_id !== "string" || !/^[A-Za-z0-9_-]+$/.test(item.finalization_id) || receipts.has(item.finalization_id) || typeof item.worktree !== "string") return refused;
@@ -34580,18 +35423,18 @@ var BranchLeaseRecoveryStore = class {
         if (sides.length !== 1) return refused;
         const saved = v[sides[0] + "_binding"];
         const receipt = await new BookkeepingFinalizationStore(this.dataRoot).status({ finalization_id: item.finalization_id, session_id: v.session_id, worktree: item.worktree });
-        if (digest12(item) !== digest12(receipt) || !Array.isArray(receipt.paths) || !receipt.paths.length || receipt.paths.some((p) => typeof p !== "string") || new Set(receipt.paths).size !== receipt.paths.length || !["commit", "stash"].includes(receipt.disposition) || receipt.request_sha256 !== digest12(request2(receipt)) || receipt.policy_sha256 !== digest12(v.captured_policy) || receipt.before.branch !== saved.branch || !["topLevel", "commonGitDir", "gitDir"].every((key5) => samePath13(receipt.before[key5], saved[key5])) || receipt.state !== (receipt.disposition === "stash" ? "stashed" : "committed")) return refused;
+        if (digest13(item) !== digest13(receipt) || !Array.isArray(receipt.paths) || !receipt.paths.length || receipt.paths.some((p) => typeof p !== "string") || new Set(receipt.paths).size !== receipt.paths.length || !["commit", "stash"].includes(receipt.disposition) || receipt.request_sha256 !== digest13(request2(receipt)) || receipt.policy_sha256 !== digest13(v.captured_policy) || receipt.before.branch !== saved.branch || !["topLevel", "commonGitDir", "gitDir"].every((key6) => samePath13(receipt.before[key6], saved[key6])) || receipt.state !== (receipt.disposition === "stash" ? "stashed" : "committed")) return refused;
         receipts.set(receipt.finalization_id, receipt);
-        worktreeIds.add(hash9(("bookkeeping-worktree\0" + path31.resolve(saved.commonGitDir) + "\0" + path31.resolve(saved.gitDir)).toLowerCase()));
+        worktreeIds.add(hash9(("bookkeeping-worktree\0" + path33.resolve(saved.commonGitDir) + "\0" + path33.resolve(saved.gitDir)).toLowerCase()));
       }
       const currentIds = /* @__PURE__ */ new Set();
       for (const [side, pending] of Object.entries(requests)) {
         const selection = pending?.selection, receipt = receipts.get(selection?.finalization_id), worktree = v[side + "_worktree"];
-        if (!selection || !receipt || currentIds.has(selection.finalization_id) || !Array.isArray(selection.paths) || !selection.paths.length || selection.paths.some((p) => typeof p !== "string") || !samePath13(receipt.worktree, worktree) || receipt.before.head !== pending.expected_head || receipt.request_sha256 !== digest12(request2({ ...selection, worktree, session_id: v.session_id }))) return refused;
+        if (!selection || !receipt || currentIds.has(selection.finalization_id) || !Array.isArray(selection.paths) || !selection.paths.length || selection.paths.some((p) => typeof p !== "string") || !samePath13(receipt.worktree, worktree) || receipt.before.head !== pending.expected_head || receipt.request_sha256 !== digest13(request2({ ...selection, worktree, session_id: v.session_id }))) return refused;
         currentIds.add(selection.finalization_id);
       }
       const ids = [...receipts.keys()];
-      const held = leases.some((lease) => lease.snapshot.state === "held" && (worktreeIds.has(lease.id) || ids.some((id2) => lease.id === hash9("bookkeeping-operation\0" + id2) || contains2(lease.snapshot.payload, id2))));
+      const held = leases.some((lease) => lease.snapshot.state === "held" && (worktreeIds.has(lease.id) || ids.some((id2) => lease.id === hash9("bookkeeping-operation\0" + id2) || contains3(lease.snapshot.payload, id2))));
       return { finalization_requests_terminal_verified: true, held_finalization_resource: held };
     } catch {
       return refused;
@@ -34606,19 +35449,19 @@ var BranchLeaseRecoveryStore = class {
       intent_id: safeId5(lease.payload.intentId),
       revision: lease.revision,
       legacy_storage: lease.legacy,
-      payload_fields: Object.keys(lease.payload).filter((key5) => !["intentId", "leaseToken"].includes(key5) && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key5)).sort()
+      payload_fields: Object.keys(lease.payload).filter((key6) => !["intentId", "leaseToken"].includes(key6) && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key6)).sort()
     };
     const marker = await this.marker(lease.payload.intentId);
     const pending = marker ?? await this.journal(lease.payload.intentId);
     if (pending && (!samePath13(pending.project_root, args.project_root) || !samePath13(pending.target_worktree, args.target_worktree) || pending.target_branch !== args.target_branch || pending.session_id !== args.session_id)) {
       return { read_only: true, captain_green: false, eligible: false, reason: "repossession_owned_by_other_selection", lease: summary };
     }
-    if (pending && (digest12(pending.binding) !== digest12(binding3) || !selectionMatches(binding3, id2, lease, pending, Boolean(marker)))) return { read_only: true, captain_green: false, eligible: false, reason: "generation_changed", lease: summary };
+    if (pending && (digest13(pending.binding) !== digest13(binding3) || !selectionMatches(binding3, id2, lease, pending, Boolean(marker)))) return { read_only: true, captain_green: false, eligible: false, reason: "generation_changed", lease: summary };
     if (lease.state !== "held" && (!marker || await optionalRead(this.dataRoot, "branch-lease-repossession-results", lease.payload.intentId))) return { read_only: true, captain_green: false, eligible: false, reason: "lease_not_held", lease: summary };
     const reason = await this.inspect(binding3, id2, lease, pending);
     const result = pending && await optionalRead(this.dataRoot, "branch-lease-repossession-results", lease.payload.intentId);
     if (result && (lease.state !== "released" || lease.revision !== result.released_lease_revision)) throw new Error("signed lease repossession result conflicts with regressed branch lease tail");
-    const selection = pending ? request(pending) : { ...args, old_intent_id: lease.payload.intentId, expected_lease_revision: lease.revision, resource_generation: generation2(id2, lease.revision, lease.payload), expected_head: binding3.head };
+    const selection = pending ? request(pending) : { ...args, old_intent_id: lease.payload.intentId, expected_lease_revision: lease.revision, resource_generation: generation3(id2, lease.revision, lease.payload), expected_head: binding3.head };
     return {
       read_only: true,
       captain_green: false,
@@ -34634,34 +35477,34 @@ var BranchLeaseRecoveryStore = class {
     if (binding3.head !== args.expected_head) throw new Error("lease recovery target HEAD binding changed");
     const existing = await this.marker(args.old_intent_id);
     const pending = existing ?? await this.journal(args.old_intent_id);
-    if (pending && digest12(request(pending)) !== digest12(args)) throw new Error("signed lease repossession selection changed");
-    if (pending && digest12(pending.binding) !== digest12(binding3)) throw new Error("lease repossession worktree Git binding changed");
+    if (pending && digest13(request(pending)) !== digest13(args)) throw new Error("signed lease repossession selection changed");
+    if (pending && digest13(pending.binding) !== digest13(binding3)) throw new Error("lease repossession worktree Git binding changed");
     let lease = await this.readLease(id2);
     if (!lease || !selectionMatches(binding3, id2, lease, args, Boolean(existing))) throw new Error("branch lease owner or generation selector changed");
     const result = await optionalRead(this.dataRoot, "branch-lease-repossession-results", args.old_intent_id);
     if (result) {
-      if (!existing || result.schema_version !== 1 || result.state !== "released" || digest12(request(result)) !== digest12(args) || result.recovery_id !== existing.recovery_id || lease.state !== "released" || result.released_lease_revision !== lease.revision) throw new Error("signed lease repossession result binding is invalid");
+      if (!existing || result.schema_version !== 1 || result.state !== "released" || digest13(request(result)) !== digest13(args) || result.recovery_id !== existing.recovery_id || lease.state !== "released" || result.released_lease_revision !== lease.revision) throw new Error("signed lease repossession result binding is invalid");
       return result;
     }
     const reason = await this.inspect(binding3, id2, lease, pending);
     if (reason) throw new Error(`branch lease repossession refused: ${reason}`);
-    const recoveryId = digest12({ kind: "orphan_branch_lease_repossessed", ...args });
+    const recoveryId = digest13({ kind: "orphan_branch_lease_repossessed", ...args });
     const journal = { schema_version: 1, kind: "orphan_branch_lease_selection", ...args, recovery_id: recoveryId, lease_id: id2, binding: binding3 };
     await putAuthorizedOnceExact(this.dataRoot, "branch-lease-repossession-selections", args.old_intent_id, journal);
     return this.withGuard(args, recoveryId, async (guard) => {
       await this.hooks?.afterGuard?.();
       lease = await this.readLease(id2);
       const currentBinding = await readBinding(args);
-      if (digest12(currentBinding) !== digest12(binding3)) throw new Error("lease repossession worktree Git binding changed");
+      if (digest13(currentBinding) !== digest13(binding3)) throw new Error("lease repossession worktree Git binding changed");
       if (!lease || !selectionMatches(currentBinding, id2, lease, args, Boolean(existing))) throw new Error("branch lease owner or generation selector changed");
       const before = await this.inspect(currentBinding, id2, lease, pending ?? journal, guard);
       if (before) throw new Error(`branch lease repossession refused: ${before}`);
       const marker = existing ?? { schema_version: 1, kind: "orphan_branch_lease_repossessed", ...args, recovery_id: recoveryId, lease_id: id2, binding: currentBinding };
       await putAuthorizedOnceExact(this.dataRoot, "branch-lease-repossessions", args.old_intent_id, marker);
-      await putAuthorizedOnceExact(this.dataRoot, "branch-lease-repossession-watermarks", args.old_intent_id, { schema_version: 1, old_intent_id: args.old_intent_id, recovery_id: recoveryId, marker_sha256: digest12(marker) });
+      await putAuthorizedOnceExact(this.dataRoot, "branch-lease-repossession-watermarks", args.old_intent_id, { schema_version: 1, old_intent_id: args.old_intent_id, recovery_id: recoveryId, marker_sha256: digest13(marker) });
       await this.hooks?.afterTombstone?.();
       const finalBinding = await readBinding(args), finalLease = await this.readLease(id2);
-      if (digest12(finalBinding) !== digest12(marker.binding)) throw new Error("lease repossession worktree Git binding changed");
+      if (digest13(finalBinding) !== digest13(marker.binding)) throw new Error("lease repossession worktree Git binding changed");
       if (!finalLease || !selectionMatches(finalBinding, id2, finalLease, args, true)) throw new Error("branch lease owner or generation selector changed");
       const finalReason = await this.inspect(finalBinding, id2, finalLease, marker, guard);
       if (finalReason) throw new Error(`branch lease repossession refused: ${finalReason}`);
@@ -34676,7 +35519,7 @@ var BranchLeaseRecoveryStore = class {
   }
   async journal(intent) {
     const journal = await optionalRead(this.dataRoot, "branch-lease-repossession-selections", safeId5(intent));
-    if (journal && (journal.schema_version !== 1 || journal.kind !== "orphan_branch_lease_selection" || journal.old_intent_id !== intent || journal.recovery_id !== digest12({ kind: "orphan_branch_lease_repossessed", ...request(journal) }))) throw new Error("signed lease repossession selection journal is invalid");
+    if (journal && (journal.schema_version !== 1 || journal.kind !== "orphan_branch_lease_selection" || journal.old_intent_id !== intent || journal.recovery_id !== digest13({ kind: "orphan_branch_lease_repossessed", ...request(journal) }))) throw new Error("signed lease repossession selection journal is invalid");
     return journal;
   }
   async readLease(id2) {
@@ -34691,8 +35534,8 @@ var BranchLeaseRecoveryStore = class {
   }
   async provenance(args, binding3, lease) {
     const entries3 = await inventory(this.dataRoot), owner = lease.payload;
-    const intentMatches = (entry) => entry.id === owner.intentId || contains2(entry.value, owner.intentId);
-    const operationMatches = (entry) => typeof owner.operationToken === "string" && (entry.id === owner.operationToken || contains2(entry.value, owner.operationToken));
+    const intentMatches = (entry) => entry.id === owner.intentId || contains3(entry.value, owner.intentId);
+    const operationMatches = (entry) => typeof owner.operationToken === "string" && (entry.id === owner.operationToken || contains3(entry.value, owner.operationToken));
     const matching = entries3.filter((entry) => intentMatches(entry) || operationMatches(entry));
     const intent = matching.find((entry) => entry.bucket === "intents" && entry.id === owner.intentId && entry.value.intentId === owner.intentId)?.value;
     const operation = matching.find((entry) => entry.bucket === "begin-operations" && entry.id === owner.intentId && entry.value.intentId === owner.intentId)?.value;
@@ -34701,7 +35544,7 @@ var BranchLeaseRecoveryStore = class {
     let recordedRootMatches = false;
     if (typeof intent?.projectRoot === "string") {
       try {
-        recordedRootMatches = samePath13(await realpath14(intent.projectRoot), intent.projectRoot) && samePath13(await readGit(intent.projectRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), binding3.commonGitDir);
+        recordedRootMatches = samePath13(await realpath15(intent.projectRoot), intent.projectRoot) && samePath13(await readGit(intent.projectRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), binding3.commonGitDir);
       } catch {
       }
     }
@@ -34712,7 +35555,7 @@ var BranchLeaseRecoveryStore = class {
       operation_reference: matching.some(operationMatches),
       session_match: sessionMatch,
       recorded_root_matches_repository: recordedRootMatches,
-      ...exactCaller ? { next_tool: "captain_begin_diagnose", args: { intent_id: owner.intentId, session_id: args.session_id, project_root: path31.resolve(intent.projectRoot), target_worktree: path31.resolve(intent.projectRoot), target_branch: binding3.branch } } : {}
+      ...exactCaller ? { next_tool: "captain_begin_diagnose", args: { intent_id: owner.intentId, session_id: args.session_id, project_root: path33.resolve(intent.projectRoot), target_worktree: path33.resolve(intent.projectRoot), target_branch: binding3.branch } } : {}
     };
   }
   async marker(intent) {
@@ -34722,14 +35565,14 @@ var BranchLeaseRecoveryStore = class {
       if (mark || await optionalRead(this.dataRoot, "branch-lease-repossession-results", intent)) throw new Error("lease repossession marker tail regressed behind signed watermark");
       return void 0;
     }
-    if (marker.schema_version !== 1 || marker.kind !== "orphan_branch_lease_repossessed" || marker.old_intent_id !== intent || marker.recovery_id !== digest12({ kind: marker.kind, ...request(marker) })) throw new Error("signed lease repossession marker is invalid");
-    if (mark && (mark.schema_version !== 1 || mark.old_intent_id !== intent || mark.recovery_id !== marker.recovery_id || mark.marker_sha256 !== digest12(marker))) throw new Error("signed lease repossession watermark is invalid");
+    if (marker.schema_version !== 1 || marker.kind !== "orphan_branch_lease_repossessed" || marker.old_intent_id !== intent || marker.recovery_id !== digest13({ kind: marker.kind, ...request(marker) })) throw new Error("signed lease repossession marker is invalid");
+    if (mark && (mark.schema_version !== 1 || mark.old_intent_id !== intent || mark.recovery_id !== marker.recovery_id || mark.marker_sha256 !== digest13(marker))) throw new Error("signed lease repossession watermark is invalid");
     return marker;
   }
   async inspect(binding3, selectedId, lease, marker, ownGuard) {
     const owner = lease.payload;
     if (!/^intent-[A-Za-z0-9_-]+$/.test(owner.intentId)) return "nonlegacy_resource_owner";
-    if (Object.keys(owner).some((key5) => !["intentId", "leaseToken", "operationToken", "commonGitDir", "targetBranch", "targetOid"].includes(key5))) return "owner_metadata_present";
+    if (Object.keys(owner).some((key6) => !["intentId", "leaseToken", "operationToken", "commonGitDir", "targetBranch", "targetOid"].includes(key6))) return "owner_metadata_present";
     if (typeof owner.leaseToken !== "string" || !owner.leaseToken) throw new Error("signed branch lease token is invalid");
     if (owner.operationToken !== void 0 && (typeof owner.operationToken !== "string" || owner.operationToken.length > 256 || !/^[A-Za-z0-9_-]+$/.test(owner.operationToken))) return "lease_binding_mismatch";
     if (lease.legacy && (typeof owner.commonGitDir !== "string" || typeof owner.targetBranch !== "string" || typeof owner.targetOid !== "string")) return "unbound_legacy_storage";
@@ -34745,18 +35588,18 @@ var BranchLeaseRecoveryStore = class {
     }
     const entries3 = await inventory(this.dataRoot);
     const selectors = [owner.intentId, ...typeof owner.operationToken === "string" ? [owner.operationToken] : []];
-    if (entries3.some((entry) => selectors.some((selector) => entry.id === selector || contains2(entry.value, selector)))) return "surviving_authority";
+    if (entries3.some((entry) => selectors.some((selector) => entry.id === selector || contains3(entry.value, selector)))) return "surviving_authority";
     if (entries3.some((entry) => ownerApplies(entry, binding3) && isActive(entry))) return "active_worktree_owner";
-    const names2 = [...await directoryNames3(path31.join(this.dataRoot, "lease-revisions")), ...await directoryNames3(path31.join(this.dataRoot, "lease-watermarks"))];
+    const names2 = [...await directoryNames3(path33.join(this.dataRoot, "lease-revisions")), ...await directoryNames3(path33.join(this.dataRoot, "lease-watermarks"))];
     const ids = new Set(names2.map((name) => /^(.+)-[0-9]+\.json$/.exec(name)?.[1]).filter((id2) => Boolean(id2)));
-    for (const name of await directoryNames3(path31.join(this.dataRoot, "leases"))) if (name.endsWith(".json")) ids.add(name.slice(0, -5));
+    for (const name of await directoryNames3(path33.join(this.dataRoot, "leases"))) if (name.endsWith(".json")) ids.add(name.slice(0, -5));
     for (const id2 of ids) {
       if (id2 === selectedId) continue;
       const current = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, safeId5(id2));
       if (!current || current.state !== "held") continue;
-      if (ownGuard && id2 === ownGuard.id && current.revision === ownGuard.revision && digest12(current.payload) === digest12(ownGuard.payload)) continue;
+      if (ownGuard && id2 === ownGuard.id && current.revision === ownGuard.revision && digest13(current.payload) === digest13(ownGuard.payload)) continue;
       if (marker && id2 === gateId(owner.intentId) && this.recoverableGuard(current, marker)) continue;
-      if (selectors.some((selector) => contains2(current.payload, selector))) return "surviving_authority";
+      if (selectors.some((selector) => contains3(current.payload, selector))) return "surviving_authority";
       if (applies(current.payload, binding3)) return "active_worktree_owner";
     }
     if (await hasTaskWorkspaceFootprint(binding3, owner.intentId)) return "surviving_task_workspace";
@@ -34765,20 +35608,20 @@ var BranchLeaseRecoveryStore = class {
   recoverableGuard(lease, marker) {
     const p = lease.payload;
     const operation = marker.kind === "failed_begin_operator_selection" ? "failed-begin-repossession-attempt" : "branch-repossession-attempt";
-    return !lease.legacy && lease.revision !== null && p.intentId === marker.old_intent_id && p.operation === operation && p.sessionId === marker.session_id && p.recoveryId === marker.recovery_id && p.resourceGeneration === marker.resource_generation && p.ownerHost === os6.hostname() && stopped(p.ownerPid);
+    return !lease.legacy && lease.revision !== null && p.intentId === marker.old_intent_id && p.operation === operation && p.sessionId === marker.session_id && p.recoveryId === marker.recovery_id && p.resourceGeneration === marker.resource_generation && p.ownerHost === os7.hostname() && stopped(p.ownerPid);
   }
   async withGuard(args, recoveryId, action3, selected) {
     const id2 = gateId(args.old_intent_id), previous = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, id2);
     if (previous?.state === "held") {
       const marker = selected ?? await this.marker(args.old_intent_id) ?? await this.journal(args.old_intent_id);
       if (!marker || marker.recovery_id !== recoveryId || !this.recoverableGuard(previous, marker) || previous.revision === null) throw new Error("lease repossession Begin attempt owner is active or ambiguous");
-      await releaseAuthorizedLeaseAtGeneration(this.dataRoot, id2, args.old_intent_id, previous.payload.leaseToken, previous.revision, generation2(id2, previous.revision, previous.payload));
+      await releaseAuthorizedLeaseAtGeneration(this.dataRoot, id2, args.old_intent_id, previous.payload.leaseToken, previous.revision, generation3(id2, previous.revision, previous.payload));
     }
-    const payload = { intentId: args.old_intent_id, leaseToken: randomUUID11(), operation: selected ? "failed-begin-repossession-attempt" : "branch-repossession-attempt", sessionId: args.session_id, recoveryId, resourceGeneration: args.resource_generation, ownerHost: os6.hostname(), ownerPid: process.pid };
+    const payload = { intentId: args.old_intent_id, leaseToken: randomUUID12(), operation: selected ? "failed-begin-repossession-attempt" : "branch-repossession-attempt", sessionId: args.session_id, recoveryId, resourceGeneration: args.resource_generation, ownerHost: os7.hostname(), ownerPid: process.pid };
     await acquireAuthorizedLease(this.dataRoot, id2, payload);
     const snapshot3 = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, id2);
-    if (!snapshot3 || snapshot3.state !== "held" || snapshot3.revision === null || digest12(snapshot3.payload) !== digest12(payload)) throw new Error("lease repossession Begin attempt generation changed");
-    const guard = { id: id2, payload, revision: snapshot3.revision, generation: generation2(id2, snapshot3.revision, payload) };
+    if (!snapshot3 || snapshot3.state !== "held" || snapshot3.revision === null || digest13(snapshot3.payload) !== digest13(payload)) throw new Error("lease repossession Begin attempt generation changed");
+    const guard = { id: id2, payload, revision: snapshot3.revision, generation: generation3(id2, snapshot3.revision, payload) };
     try {
       return await action3(guard);
     } finally {
@@ -34787,7 +35630,7 @@ var BranchLeaseRecoveryStore = class {
   }
   async assertGuard(guard) {
     const current = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, guard.id);
-    if (!current || current.state !== "held" || current.revision !== guard.revision || digest12(current.payload) !== digest12(guard.payload)) throw new Error("lease repossession Begin attempt generation changed");
+    if (!current || current.state !== "held" || current.revision !== guard.revision || digest13(current.payload) !== digest13(guard.payload)) throw new Error("lease repossession Begin attempt generation changed");
   }
 };
 function request(args) {
@@ -34795,7 +35638,7 @@ function request(args) {
 }
 function normalizeDiagnostic(args) {
   for (const [name, value] of Object.entries(args)) if (typeof value !== "string" || !value.trim() || value.length > 4096) throw new Error(`lease recovery ${name} is invalid`);
-  return { project_root: path31.resolve(args.project_root), target_worktree: path31.resolve(args.target_worktree), target_branch: args.target_branch, session_id: args.session_id };
+  return { project_root: path33.resolve(args.project_root), target_worktree: path33.resolve(args.target_worktree), target_branch: args.target_branch, session_id: args.session_id };
 }
 function normalizeRequest(args) {
   const base = normalizeDiagnostic({ project_root: args.project_root, target_worktree: args.target_worktree, target_branch: args.target_branch, session_id: args.session_id });
@@ -34806,15 +35649,15 @@ function normalizeRequest(args) {
 }
 function selectionMatches(binding3, id2, lease, args, allowReleased) {
   if (binding3.head !== args.expected_head || resourceId2(binding3) !== id2 || lease.payload.intentId !== args.old_intent_id) return false;
-  if (generation2(id2, args.expected_lease_revision, lease.payload) !== args.resource_generation) return false;
+  if (generation3(id2, args.expected_lease_revision, lease.payload) !== args.resource_generation) return false;
   if (args.expected_lease_revision === null) return lease.legacy && lease.state === "held" || allowReleased && !lease.legacy && (lease.revision === 0 && lease.state === "held" || lease.revision === 1 && lease.state === "released");
   return !lease.legacy && (lease.revision === args.expected_lease_revision && lease.state === "held" || allowReleased && lease.revision === args.expected_lease_revision + 1 && lease.state === "released");
 }
 var readGit = (cwd, args) => git(["--no-optional-locks", ...args], cwd);
 async function readBinding(args) {
-  const root = path31.resolve(args.project_root), target = path31.resolve(args.target_worktree);
-  for (const location of [root, target]) if (!samePath13(await realpath14(location), location) || !samePath13(await readGit(location, ["rev-parse", "--show-toplevel"]), location)) throw new Error("lease recovery worktree path binding is invalid");
-  const commonGitDir = path31.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+  const root = path33.resolve(args.project_root), target = path33.resolve(args.target_worktree);
+  for (const location of [root, target]) if (!samePath13(await realpath15(location), location) || !samePath13(await readGit(location, ["rev-parse", "--show-toplevel"]), location)) throw new Error("lease recovery worktree path binding is invalid");
+  const commonGitDir = path33.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
   if (!samePath13(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-dir"]), commonGitDir)) throw new Error("lease recovery project_root must be the primary repository checkout");
   if (!samePath13(await readGit(target, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), commonGitDir)) throw new Error("lease recovery target belongs to another Git repository");
   const branch = await readGit(target, ["symbolic-ref", "--quiet", "--short", "HEAD"]), head = await readGit(target, ["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -34822,17 +35665,17 @@ async function readBinding(args) {
   for (const name of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock"]) {
     const file = await readGit(target, ["rev-parse", "--path-format=absolute", "--git-path", name]);
     try {
-      await lstat19(file);
+      await lstat20(file);
       throw new Error(`lease recovery refuses unfinished Git operation ${name}`);
     } catch (error2) {
       if (error2.code !== "ENOENT") throw error2;
     }
   }
-  return { projectRoot: root, branch, head, commonGitDir, gitDir: path31.resolve(await readGit(target, ["rev-parse", "--path-format=absolute", "--git-dir"])), topLevel: target };
+  return { projectRoot: root, branch, head, commonGitDir, gitDir: path33.resolve(await readGit(target, ["rev-parse", "--path-format=absolute", "--git-dir"])), topLevel: target };
 }
 async function directoryNames3(directory2) {
   try {
-    return await readdir18(directory2);
+    return await readdir19(directory2);
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
     return [];
@@ -34843,9 +35686,9 @@ async function hasTaskWorkspaceFootprint(binding3, intentId) {
   const named = new RegExp(`^refs/heads/captain/.+-${intentBranchDisambiguator(intentId)}(?:-(?:[2-9]|[1-9][0-9]))?$`);
   if (refs.includes(`refs/heads/captain/${safeId5(intentId)}`) || refs.some((ref) => named.test(ref))) return true;
   const worktrees = await readGit(binding3.topLevel, ["worktree", "list", "--porcelain"]);
-  if (worktrees.split(/\r?\n/).some((line) => line.startsWith("worktree ") && path31.basename(line.slice(9)) === intentId)) return true;
+  if (worktrees.split(/\r?\n/).some((line) => line.startsWith("worktree ") && path33.basename(line.slice(9)) === intentId)) return true;
   try {
-    await lstat19(path31.join(binding3.projectRoot, ".captain-sdlc", "worktrees", intentId));
+    await lstat20(path33.join(binding3.projectRoot, ".captain-sdlc", "worktrees", intentId));
     return true;
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
@@ -34860,9 +35703,9 @@ async function optionalRead(root, bucket3, id2) {
     return void 0;
   }
 }
-function contains2(value, selector) {
+function contains3(value, selector) {
   if (value === selector) return true;
-  return Boolean(value && typeof value === "object" && Object.values(value).some((child) => contains2(child, selector)));
+  return Boolean(value && typeof value === "object" && Object.values(value).some((child) => contains3(child, selector)));
 }
 function applies(value, binding3) {
   if ([value.worktree, value.worktreePath, value.source_worktree, value.target_worktree, value.topLevel].some((location) => typeof location === "string" && samePath13(location, binding3.topLevel))) return true;
@@ -34879,8 +35722,8 @@ function ownerApplies(entry, binding3) {
 function targetOwnerDiagnostic(entry, entries3, binding3, evidence) {
   const v = entry.value;
   const references = ["intentId", "runId", "operationToken"];
-  const supplied = references.filter((key5) => typeof v[key5] === "string");
-  const correlated = entries3.filter((candidate) => !candidate.historical && ["runs", "run-revisions"].includes(candidate.bucket) && isSupportedRunSchema(candidate.value) && supplied.length && supplied.every((key5) => key5 === "operationToken" ? [candidate.value.operationToken, candidate.value.activationToken].includes(v[key5]) : candidate.value[key5] === v[key5]) && (typeof v.sessionId !== "string" || candidate.value.sessionId === v.sessionId));
+  const supplied = references.filter((key6) => typeof v[key6] === "string");
+  const correlated = entries3.filter((candidate) => !candidate.historical && ["runs", "run-revisions"].includes(candidate.bucket) && isSupportedRunSchema(candidate.value) && supplied.length && supplied.every((key6) => key6 === "operationToken" ? [candidate.value.operationToken, candidate.value.activationToken].includes(v[key6]) : candidate.value[key6] === v[key6]) && (typeof v.sessionId !== "string" || candidate.value.sessionId === v.sessionId));
   const run = correlated.length === 1 ? correlated[0] : void 0;
   const verified = Boolean(run && ["tdd_red", "implement", "prove", "hitl", "complete"].includes(run.value.phase) && ["running", "paused", "green", "red"].includes(run.value.status));
   const commonMatches = typeof v.commonGitDir === "string" && samePath13(v.commonGitDir, binding3.commonGitDir);
@@ -34892,9 +35735,9 @@ function targetOwnerDiagnostic(entry, entries3, binding3, evidence) {
     common_git_matches: commonMatches,
     planned_target_branch_matches: [v.targetBranch, v.target_branch].includes(binding3.branch),
     nested_actual_target_binding_matches: [v.before, v.source_binding, v.target_binding].some((child) => child && typeof child === "object" && applies(child, binding3)),
-    original_intent_reference: entry.id === evidence.intent.intentId || contains2(v, evidence.intent.intentId),
-    original_operation_reference: entry.id === evidence.operation.operationToken || contains2(v, evidence.operation.operationToken),
-    original_run_reference: entry.id === evidence.operation.runId || contains2(v, evidence.operation.runId),
+    original_intent_reference: entry.id === evidence.intent.intentId || contains3(v, evidence.intent.intentId),
+    original_operation_reference: entry.id === evidence.operation.operationToken || contains3(v, evidence.operation.operationToken),
+    original_run_reference: entry.id === evidence.operation.runId || contains3(v, evidence.operation.runId),
     correlated_latest_run_verified: verified,
     correlated_run_phase: verified ? run.value.phase : "unknown",
     correlated_run_status: verified ? run.value.status : "unknown",
@@ -34902,7 +35745,7 @@ function targetOwnerDiagnostic(entry, entries3, binding3, evidence) {
   };
 }
 async function savedMergeBindingDiagnostic(location, saved, selected) {
-  const shape = typeof location === "string" && saved && ["topLevel", "branch", "commonGitDir", "gitDir", "head"].every((key5) => typeof saved[key5] === "string" && saved[key5]) && /^[0-9a-f]{40,64}$/i.test(saved.head);
+  const shape = typeof location === "string" && saved && ["topLevel", "branch", "commonGitDir", "gitDir", "head"].every((key6) => typeof saved[key6] === "string" && saved[key6]) && /^[0-9a-f]{40,64}$/i.test(saved.head);
   const basic = {
     read_verified: false,
     schema_recognized: Boolean(shape),
@@ -34915,14 +35758,14 @@ async function savedMergeBindingDiagnostic(location, saved, selected) {
   };
   if (!shape) return basic;
   try {
-    const root = await realpath14(location), top = path31.resolve(await readGit(root, ["rev-parse", "--show-toplevel"])), common = path31.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])), gitDir = path31.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-dir"]));
+    const root = await realpath15(location), top = path33.resolve(await readGit(root, ["rev-parse", "--show-toplevel"])), common = path33.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])), gitDir = path33.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-dir"]));
     const branch = await readGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]), head = await readGit(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
     const exists3 = await readGit(root, ["rev-parse", "--verify", `${saved.head}^{commit}`]) === saved.head;
     let pending = false;
     for (const name of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock"]) {
       const file = await readGit(root, ["rev-parse", "--path-format=absolute", "--git-path", name]);
       try {
-        await lstat19(file);
+        await lstat20(file);
         pending = true;
       } catch (error2) {
         if (error2.code !== "ENOENT") throw error2;
@@ -34971,7 +35814,7 @@ function stopped(pid) {
   }
 }
 async function leaseInventory(root) {
-  const [revisions, watermarks, projections] = await Promise.all(["lease-revisions", "lease-watermarks", "leases"].map((bucket3) => directoryNames3(path31.join(root, bucket3))));
+  const [revisions, watermarks, projections] = await Promise.all(["lease-revisions", "lease-watermarks", "leases"].map((bucket3) => directoryNames3(path33.join(root, bucket3))));
   const ids = new Set([...revisions, ...watermarks].map((name) => /^(.+)-[0-9]+\.json$/.exec(name)?.[1]).filter((id2) => Boolean(id2)));
   for (const name of projections) if (name.endsWith(".json")) ids.add(name.slice(0, -5));
   const snapshots = await Promise.all([...ids].map(async (id2) => ({ id: safeId5(id2), snapshot: await readAuthorizedLeaseSnapshotReadOnly(root, safeId5(id2)) })));
@@ -34982,7 +35825,7 @@ async function inventory(root, buckets = signedBuckets, validateRunRevision = as
   for (const bucket3 of buckets) {
     const map = /* @__PURE__ */ new Map();
     byBucket.set(bucket3, map);
-    for (const name of await directoryNames3(path31.join(root, bucket3))) {
+    for (const name of await directoryNames3(path33.join(root, bucket3))) {
       if (!name.endsWith(".json")) continue;
       const id2 = safeId5(name.slice(0, -5)), value = await readAuthorizedReadOnly(root, bucket3, id2);
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("signed lease recovery authority record is invalid");
@@ -35005,7 +35848,7 @@ async function inventory(root, buckets = signedBuckets, validateRunRevision = as
       let previous;
       for (const revision of numbers) {
         const entry = revisions.get(`${id2}-${revision}`), current = entry.value, mark = marks.get(`${id2}-${revision}`)?.value;
-        if (!mark || current[idField] !== id2 || current.revision !== revision || current[previousField] !== (previous ? digest12(previous) : void 0) || mark[idField] !== id2 || mark.revision !== revision || mark[hashField] !== digest12(current)) throw new Error("signed ownership revision chain or watermark is invalid");
+        if (!mark || current[idField] !== id2 || current.revision !== revision || current[previousField] !== (previous ? digest13(previous) : void 0) || mark[idField] !== id2 || mark.revision !== revision || mark[hashField] !== digest13(current)) throw new Error("signed ownership revision chain or watermark is invalid");
         if (kind === "run") validateRunRevision(previous, current);
         if (revision < numbers.length - 1) obsolete.add(entry);
         previous = current;
@@ -35040,21 +35883,21 @@ var readAuthorityInventory = (root) => inventory(root, [
 var readLeaseInventory = leaseInventory;
 
 // src/target-diagnostics.ts
-import path33 from "node:path";
-import { createHash as createHash28 } from "node:crypto";
+import path35 from "node:path";
+import { createHash as createHash29 } from "node:crypto";
 init_intent_display();
 init_lifecycle();
 
 // src/target-dirt.ts
 init_bookkeeping();
 init_workspace();
-import { createHash as createHash27 } from "node:crypto";
-import { lstat as lstat20, open as open7 } from "node:fs/promises";
-import path32 from "node:path";
+import { createHash as createHash28 } from "node:crypto";
+import { lstat as lstat21, open as open7 } from "node:fs/promises";
+import path34 from "node:path";
 var notebook = ".captain-sdlc/notebook/";
 var maxNotebookBytes = 1024 * 1024;
 var operationMarkers = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer", "index.lock"];
-var sha2562 = (bytes) => createHash27("sha256").update(bytes).digest("hex");
+var sha2562 = (bytes) => createHash28("sha256").update(bytes).digest("hex");
 function changes2(raw) {
   return raw.split("\0").filter(Boolean).map((row) => {
     const [index_status, worktree_status] = row;
@@ -35072,7 +35915,7 @@ function changes2(raw) {
 async function gitOperations(gitDir) {
   const indicators = await Promise.all(operationMarkers.map(async (marker) => {
     try {
-      await lstat20(path32.join(gitDir, marker));
+      await lstat21(path34.join(gitDir, marker));
       return { marker, state: "present" };
     } catch (error2) {
       return { marker, state: error2.code === "ENOENT" ? "absent" : "inaccessible" };
@@ -35158,7 +36001,7 @@ async function inspectBoundDirt(binding3) {
     const current = await Promise.all(notebookChanges.map((change) => snapshot2(binding3, change.path)));
     changed_during_inspection = JSON.stringify(snapshots) !== JSON.stringify(current);
   }
-  const expected_files = notebook_changes.map(({ path: path38, index_oid, working_sha256 }) => ({ path: path38, index_oid, working_sha256 }));
+  const expected_files = notebook_changes.map(({ path: path40, index_oid, working_sha256 }) => ({ path: path40, index_oid, working_sha256 }));
   const requirements = [];
   if (dirty.length !== notebookChanges.length) requirements.push("Resolve the other changed paths separately and inspect again.");
   if (finalStatus.uninspected.length) requirements.push("Verify paths with Git index flags or submodule content before deciding.");
@@ -35207,9 +36050,9 @@ async function workingFile(root, relative2) {
   if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[\\:\ufffd]/.test(segment))) return unsupported;
   try {
     for (let offset = 1; offset < segments.length; offset++) {
-      if (!(await lstat20(path32.join(root, ...segments.slice(0, offset)))).isDirectory()) return unsupported;
+      if (!(await lstat21(path34.join(root, ...segments.slice(0, offset)))).isDirectory()) return unsupported;
     }
-    const target = path32.join(root, ...segments), before = await lstat20(target);
+    const target = path34.join(root, ...segments), before = await lstat21(target);
     if (!before.isFile() || before.size > maxNotebookBytes) return unsupported;
     const file = await open7(target, "r");
     try {
@@ -35265,19 +36108,19 @@ function changedObservations(before, after) {
   const oldKeys = new Set(before.map((value) => value.key)), newKeys = new Set(after.map((value) => value.key));
   return [...before.filter((value) => !newKeys.has(value.key)), ...after.filter((value) => !oldKeys.has(value.key))];
 }
-function fields2(events, key5) {
-  return [...new Set(events.map((event) => event[key5]).filter((value) => value !== void 0))].sort();
+function fields2(events, key6) {
+  return [...new Set(events.map((event) => event[key6]).filter((value) => value !== void 0))].sort();
 }
 
 // src/target-diagnostics.ts
 init_workspace();
-var samePath14 = (a, b) => typeof a === "string" && (process.platform === "win32" ? path33.resolve(a).toLowerCase() === path33.resolve(b).toLowerCase() : path33.resolve(a) === path33.resolve(b));
+var samePath14 = (a, b) => typeof a === "string" && (process.platform === "win32" ? path35.resolve(a).toLowerCase() === path35.resolve(b).toLowerCase() : path35.resolve(a) === path35.resolve(b));
 var safeId6 = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 var action2 = (tool, args, guidance3) => ({ tool, arguments: args, guidance: guidance3 });
 var validTime = (time3) => typeof time3 === "string" && /^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d\.\d{3}Z$/.test(time3) ? time3 : null;
 function restrictHolderEvidence(value) {
   const { holder_id, ...summary } = value;
-  const holder_key = safeId6(holder_id) ? createHash28("sha256").update(holder_id).digest("hex").slice(0, 12) : void 0;
+  const holder_key = safeId6(holder_id) ? createHash29("sha256").update(holder_id).digest("hex").slice(0, 12) : void 0;
   return { ...summary, ...holder_key ? { holder_key } : {} };
 }
 async function verifyRef(worktree, fullRef) {
@@ -35292,7 +36135,7 @@ function ownerRecords(entries3, lease) {
 function errorClass(error2) {
   const e = error2;
   if (e.code === "EACCES" || e.code === "EPERM") return "access_denied";
-  if (e.code === "ENOENT" && path33.basename(e.path ?? "") === "authority.key") return "store_unavailable";
+  if (e.code === "ENOENT" && path35.basename(e.path ?? "") === "authority.key") return "store_unavailable";
   if (e.code === "ENOENT") return "record_changed";
   return "unverified_authority";
 }
@@ -35510,18 +36353,18 @@ init_intent_display();
 
 // src/repository-audit.ts
 init_authority();
-import { createHash as createHash29 } from "node:crypto";
-import { lstat as lstat21, realpath as realpath15 } from "node:fs/promises";
-import path34 from "node:path";
+import { createHash as createHash30 } from "node:crypto";
+import { lstat as lstat22, realpath as realpath16 } from "node:fs/promises";
+import path36 from "node:path";
 init_intent_display();
 init_lifecycle();
 init_workspace();
-var hash10 = (input) => createHash29("sha256").update(input).digest("hex");
-var digest13 = (value) => hash10(JSON.stringify(value));
-var samePath15 = (a, b) => process.platform === "win32" ? path34.resolve(a).toLowerCase() === path34.resolve(b).toLowerCase() : path34.resolve(a) === path34.resolve(b);
+var hash10 = (input) => createHash30("sha256").update(input).digest("hex");
+var digest14 = (value) => hash10(JSON.stringify(value));
+var samePath15 = (a, b) => process.platform === "win32" ? path36.resolve(a).toLowerCase() === path36.resolve(b).toLowerCase() : path36.resolve(a) === path36.resolve(b);
 var oid2 = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
 var id = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]+$/.test(value);
-var absolute3 = (value) => typeof value === "string" && path34.isAbsolute(value) && !value.includes("\0");
+var absolute3 = (value) => typeof value === "string" && path36.isAbsolute(value) && !value.includes("\0");
 var strings = (values) => values.filter((value) => typeof value === "string");
 var localRef = (branch) => branch.startsWith("refs/heads/") ? branch : "refs/heads/" + branch;
 var validDate = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value);
@@ -35546,10 +36389,10 @@ var fields3 = (value) => value.split("\0").filter(Boolean);
 var absent = (error2) => error2?.code === "ENOENT";
 var exitOne = (error2) => error2?.code === 1;
 async function repositoryIdentity2(checkout) {
-  const canonical = await realpath15(path34.resolve(checkout));
-  const topLevel = path34.resolve((await readGit2(canonical, "rev-parse", "--show-toplevel")).trim());
+  const canonical = await realpath16(path36.resolve(checkout));
+  const topLevel = path36.resolve((await readGit2(canonical, "rev-parse", "--show-toplevel")).trim());
   if (!samePath15(canonical, topLevel)) throw new Error("Audit checkout must name a Git worktree root");
-  const common = await realpath15((await readGit2(topLevel, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim());
+  const common = await realpath16((await readGit2(topLevel, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim());
   return { checkout: topLevel, common_git_dir: common };
 }
 function decodeWorktreeList(raw) {
@@ -35594,7 +36437,7 @@ async function inspectWorktree(entry, common) {
   const result = { ...entry, inspection: "verified", staged: [], unstaged: [], untracked: [], ignored: [], operations: [] };
   try {
     const actual = await repositoryIdentity2(entry.checkout);
-    const gitDir = path34.resolve((await readGit2(entry.checkout, "rev-parse", "--path-format=absolute", "--git-dir")).trim());
+    const gitDir = path36.resolve((await readGit2(entry.checkout, "rev-parse", "--path-format=absolute", "--git-dir")).trim());
     result.git_dir = gitDir;
     if (!samePath15(entry.checkout, actual.checkout) || !samePath15(actual.common_git_dir, common)) return { ...result, inspection: "changed" };
     const [observedHead, observedRef] = await Promise.all([
@@ -35621,7 +36464,7 @@ async function inspectWorktree(entry, common) {
     }
     for (const item of gitOperations2) {
       try {
-        await lstat21(path34.join(gitDir, item));
+        await lstat22(path36.join(gitDir, item));
         result.operations.push(item);
       } catch (error2) {
         if (!absent(error2)) throw error2;
@@ -35685,7 +36528,7 @@ async function readCaptainInventory(dataRoot, probeResource) {
   };
 }
 function authorityFingerprint(authority) {
-  const fingerprint2 = createHash29("sha256");
+  const fingerprint2 = createHash30("sha256");
   for (const record3 of authority.entries) fingerprint2.update(JSON.stringify(record3)).update("\0");
   fingerprint2.update("\0");
   for (const lease of authority.leases) fingerprint2.update(JSON.stringify(lease)).update("\0");
@@ -35789,7 +36632,7 @@ async function verifiedCancellation(context, intentId, marker) {
       expected_lease_revision: marker.expectedLeaseRevision,
       resource_generation: marker.resourceGeneration
     }, evidence);
-    if (digest13(marker) !== digest13(verified)) return false;
+    if (digest14(marker) !== digest14(verified)) return false;
     if (!samePath15(evidence.repository.commonGitDir, context.repository.common_git_dir)) return false;
     const lease = context.leases.find((item) => item.id === verified.leaseId)?.snapshot;
     const expected = verified.expectedLeaseRevision;
@@ -35873,7 +36716,7 @@ async function intentRows(context, tasks, registrations, resources, operations) 
     const taskMerges = matchingOperations.filter((operation) => operation.merge_id && operation.state !== "merged");
     const retained_stashes = matchingOperations.filter((operation) => run && id(operation.finalization_id) && operation.state === "stashed" && operation.task_id === run.taskId && operation.session_id === run.sessionId && oid2(operation.stash_oid) && state.stashes.includes(operation.stash_oid)).map((operation) => ({ oid: operation.stash_oid, finalization_id: operation.finalization_id }));
     const holdings = resources.filter((resource) => resource.owner_id === intentId);
-    const possibleFootprint = state.refs.some((ref) => [begin?.generatedBranch, intent?.generatedBranch, "captain/" + intentId].some((expected) => typeof expected === "string" && ref.ref === localRef(expected))) || state.worktrees.some((tree2) => path34.basename(tree2.checkout) === intentId);
+    const possibleFootprint = state.refs.some((ref) => [begin?.generatedBranch, intent?.generatedBranch, "captain/" + intentId].some((expected) => typeof expected === "string" && ref.ref === localRef(expected))) || state.worktrees.some((tree2) => path36.basename(tree2.checkout) === intentId);
     const cancelled = marker && !run && !beginWorkspace && !associated.length && !holdings.length && !possibleFootprint ? await verifiedCancellation(context, intentId, marker) : false;
     const signedTerminal = run?.phase === "complete" && run.status === "green";
     const terminal2 = Boolean(signedTerminal && work || cancelled);
@@ -36053,7 +36896,7 @@ async function auditBoundRepository(dataRoot, args, access2) {
       readCaptainInventory(dataRoot, probeResource),
       Promise.all(git4.worktrees.map((item) => inspectWorktree(item, repository.common_git_dir)))
     ]);
-    changed_during_inspection = digest13(afterGit) !== digest13(git4) || authorityFingerprint(afterAuthority) !== authorityAtStart || digest13(afterWorktrees) !== digest13(worktrees) || worktrees.some((item) => item.inspection === "changed") || target_diagnostics.some((item) => item.changed_during_inspection);
+    changed_during_inspection = digest14(afterGit) !== digest14(git4) || authorityFingerprint(afterAuthority) !== authorityAtStart || digest14(afterWorktrees) !== digest14(worktrees) || worktrees.some((item) => item.inspection === "changed") || target_diagnostics.some((item) => item.changed_during_inspection);
   } catch {
     changed_during_inspection = true;
   }
@@ -36091,14 +36934,14 @@ async function auditBoundRepository(dataRoot, args, access2) {
 
 // src/intent-lookup.ts
 init_authority();
-import path35 from "node:path";
+import path37 from "node:path";
 init_intent_display();
 init_workspace();
-var pathKey6 = (value) => process.platform === "win32" ? path35.resolve(value).toLowerCase() : path35.resolve(value);
+var pathKey6 = (value) => process.platform === "win32" ? path37.resolve(value).toLowerCase() : path37.resolve(value);
 var samePath16 = (left, right) => typeof left === "string" && pathKey6(left) === pathKey6(right);
 async function lookupRepositoryIntent(dataRoot, { checkout, query }, operator) {
   const topLevel = await git(["--no-optional-locks", "rev-parse", "--show-toplevel"], checkout);
-  const common = path35.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], topLevel));
+  const common = path37.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], topLevel));
   const primary = await primaryRepositoryRoot(topLevel, common);
   const repository = { primary_checkout: primary, common_git_dir: common };
   const result = (status, candidates = []) => ({ read_only: true, repository, status, candidates });
@@ -36175,56 +37018,56 @@ async function lookupRepositoryIntent(dataRoot, { checkout, query }, operator) {
 
 // src/worktree-compaction-driver.ts
 init_lifecycle();
-import { createHash as createHash30 } from "node:crypto";
+import { createHash as createHash31 } from "node:crypto";
 
 // src/temporary-clone-inventory.ts
 init_authority();
 init_output_retention();
 init_worktree_storage();
 init_workspace();
-import { lstat as lstat22, opendir as opendir2, realpath as realpath16 } from "node:fs/promises";
-import path36 from "node:path";
+import { lstat as lstat23, opendir as opendir2, realpath as realpath17 } from "node:fs/promises";
+import path38 from "node:path";
 var maxInventoryEntries = 8192;
 var maxEnrollmentEntries = 1024;
 var unverifiedReverseDependencies = "Reverse Git dependencies outside Captain-managed records are unverified.";
-var same4 = (a, b) => path36.relative(a, b) === "";
+var same4 = (a, b) => path38.relative(a, b) === "";
 var exact = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function cloneRegistrationNamespace(registration) {
   return `owned-temp-clones-${storageRegistrationId(registration.common_git_dir, registration.worktree_path)}`;
 }
 async function stat3(name) {
   try {
-    return await lstat22(name, { bigint: true });
+    return await lstat23(name, { bigint: true });
   } catch (error2) {
     if (error2?.code !== "ENOENT") throw error2;
   }
 }
 async function exactDirectory(name, entry) {
   const info = await stat3(name);
-  return !!info?.isDirectory() && !info.isSymbolicLink() && !!info.ino && same4(await realpath16(name), name) && (!entry || info.dev.toString() === entry.dev && info.ino.toString() === entry.ino && info.birthtimeNs.toString() === entry.created);
+  return !!info?.isDirectory() && !info.isSymbolicLink() && !!info.ino && same4(await realpath17(name), name) && (!entry || info.dev.toString() === entry.dev && info.ino.toString() === entry.ino && info.birthtimeNs.toString() === entry.created);
 }
 async function directoryWitness(name) {
   const info = await stat3(name);
-  if (!info?.isDirectory() || !info.ino || info.isSymbolicLink() || !same4(await realpath16(name), name)) {
+  if (!info?.isDirectory() || !info.ino || info.isSymbolicLink() || !same4(await realpath17(name), name)) {
     throw new Error("Temporary clone enrollment requires a real directory.");
   }
   return { dev: info.dev.toString(), ino: info.ino.toString(), created: info.birthtimeNs.toString() };
 }
-async function assertCloneOuterBinding(dataRoot, registration, root, configuredSlot, identity2) {
+async function assertCloneOuterBinding(dataRoot, registration, root, configuredSlot, identity3) {
   const checkout = registration.worktree_path;
   const verified = await readWorktreeRegistration(dataRoot, registration.common_git_dir, checkout);
   if (!exact(verified, registration)) throw new Error("Temporary clone lost the exact signed checkout registration.");
   await assertWorktreeBinding(checkout, registration.branch, registration.common_git_dir, void 0, false, registration.git_dir);
-  const output = path36.join(checkout, outputRoot(configuredSlot));
-  if (!same4(path36.dirname(root), output) || !await exactDirectory(checkout, identity2)) {
+  const output = path38.join(checkout, outputRoot(configuredSlot));
+  if (!same4(path38.dirname(root), output) || !await exactDirectory(checkout, identity3)) {
     throw new Error("Temporary clone checkout or output slot changed.");
   }
-  for (let cursor = output; !same4(cursor, checkout); cursor = path36.dirname(cursor)) {
-    if (!await exactDirectory(cursor) || await stat3(path36.join(cursor, ".git"))) {
+  for (let cursor = output; !same4(cursor, checkout); cursor = path38.dirname(cursor)) {
+    if (!await exactDirectory(cursor) || await stat3(path38.join(cursor, ".git"))) {
       throw new Error("Temporary clone output crosses linked or nested storage.");
     }
   }
-  const name = path36.relative(checkout, root).split(path36.sep).join("/");
+  const name = path38.relative(checkout, root).split(path38.sep).join("/");
   if (await gitRaw(["ls-files", "--stage", "-z", "--", name], checkout) || await gitRaw(["ls-tree", "-z", "HEAD", "--", name], checkout)) {
     throw new Error("Temporary clone overlaps tracked outer worktree content.");
   }
@@ -36242,7 +37085,7 @@ async function exactCloneHead(root, gitDir) {
   if (!top || !administration || !common || extra.length || !same4(top, root) || !same4(administration, gitDir) || !same4(common, gitDir)) {
     throw new Error("Temporary clone Git checkout or common-directory binding differs.");
   }
-  for (const alternate of ["alternates", "http-alternates"]) if (await stat3(path36.join(gitDir, "objects", "info", alternate))) {
+  for (const alternate of ["alternates", "http-alternates"]) if (await stat3(path38.join(gitDir, "objects", "info", alternate))) {
     throw new Error("Temporary clone uses an external Git object dependency.");
   }
   const head = await git(["--no-lazy-fetch", "rev-parse", "--verify", "HEAD^{commit}"], root);
@@ -36258,13 +37101,13 @@ async function scanClone(root, gitDir, max, independent) {
         issues.add("Inventory reached its entry bound.");
         return;
       }
-      const absolute4 = path36.join(named, child.name), info = await stat3(absolute4);
+      const absolute4 = path38.join(named, child.name), info = await stat3(absolute4);
       if (!info || !info.ino || info.isSymbolicLink()) {
         issues.add("An entry disappeared or has an unverified filesystem identity.");
         continue;
       }
       if (info.isDirectory()) {
-        if (!await exactDirectory(absolute4) || !same4(absolute4, gitDir) && await stat3(path36.join(absolute4, ".git"))) {
+        if (!await exactDirectory(absolute4) || !same4(absolute4, gitDir) && await stat3(path38.join(absolute4, ".git"))) {
           issues.add("Inventory found a nested checkout or reparse point.");
           continue;
         }
@@ -36272,14 +37115,14 @@ async function scanClone(root, gitDir, max, independent) {
         if (entries3 > max) return;
         continue;
       }
-      const key5 = `${info.dev}:${info.ino}`;
-      if (seen.has(key5)) continue;
+      const key6 = `${info.dev}:${info.ino}`;
+      if (seen.has(key6)) continue;
       if (!info.isFile() || independent && info.nlink !== 1n || BigInt(bytes) + info.size > BigInt(Number.MAX_SAFE_INTEGER)) {
         issues.add("Inventory found an alias or unmeasurable entry.");
         continue;
       }
       bytes += Number(info.size);
-      seen.add(key5);
+      seen.add(key6);
     }
   }
   try {
@@ -36290,7 +37133,7 @@ async function scanClone(root, gitDir, max, independent) {
   return { bytes, issues };
 }
 async function enrollManagedClone(dataRoot, registration, selection, producer, assertOwner) {
-  const checkout = registration.worktree_path, root = path36.join(checkout, selection.path), gitDir = path36.join(root, ".git"), id2 = path36.basename(root);
+  const checkout = registration.worktree_path, root = path38.join(checkout, selection.path), gitDir = path38.join(root, ".git"), id2 = path38.basename(root);
   if (!/^[a-f0-9]{32}$/.test(id2) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(selection.head) || !/^[a-z][a-z-]*$/.test(producer.scope) || !Number.isSafeInteger(producer.revision) || producer.revision < 0 || !/^[a-f0-9]{64}$/.test(producer.sha256)) throw new Error("Temporary clone enrollment requires an exact signed producer selection.");
   return withReadOnlyGit(async () => {
     await assertOwner();
@@ -36319,8 +37162,8 @@ async function enrollManagedClone(dataRoot, registration, selection, producer, a
 async function measureManagedClone(dataRoot, registration, root, options = {}) {
   const max = options.maxEntries ?? maxInventoryEntries;
   if (!Number.isSafeInteger(max) || max <= 0 || max > maxInventoryEntries) throw new Error("Temporary clone inventory entry bound is invalid.");
-  const id2 = path36.basename(root);
-  if (!path36.isAbsolute(root) || !/^[a-f0-9]{32}$/.test(id2)) return;
+  const id2 = path38.basename(root);
+  if (!path38.isAbsolute(root) || !/^[a-f0-9]{32}$/.test(id2)) return;
   let record3;
   try {
     record3 = await readAuthorizedReadOnly(dataRoot, cloneRegistrationNamespace(registration), id2);
@@ -36335,7 +37178,7 @@ async function measureManagedClone(dataRoot, registration, root, options = {}) {
   const rootEntry = record3.files.find((entry) => entry.name === "" && entry.kind === "dir");
   const gitEntry = record3.files.find((entry) => entry.name === ".git" && entry.kind === "dir");
   if (!rootEntry || !gitEntry) return withheld("Signed temporary clone lacks its physical identity.");
-  const gitDir = path36.join(root, ".git");
+  const gitDir = path38.join(root, ".git");
   try {
     await withReadOnlyGit(() => assertCloneOuterBinding(dataRoot, registration, root, record3.owner.outputRoot, record3.checkout));
   } catch (error2) {
@@ -36358,7 +37201,7 @@ async function measureManagedClone(dataRoot, registration, root, options = {}) {
 }
 
 // src/worktree-compaction-driver.ts
-var digest14 = (value) => createHash30("sha256").update(value).digest("hex");
+var digest15 = (value) => createHash31("sha256").update(value).digest("hex");
 var pathKey7 = (value) => process.platform === "win32" ? value.toLowerCase() : value;
 function binding2(run, registration) {
   return { registration, ownerId: run.intentId, policy: run.policy, inventoryRoots: run.policy.retainedStorage?.inventoryRoots };
@@ -36366,18 +37209,18 @@ function binding2(run, registration) {
 function createRetainedLifecycleStorage(dataRoot, engine = new WorktreeCompaction(dataRoot)) {
   return {
     pendingOwners: (commonGitDir) => engine.pendingOwners(commonGitDir),
-    async recordProduced({ run, registration, generation: generation3, assertOwner }) {
-      if (generation3.clones?.length) {
-        const { scope, revision, producerSha256 } = generation3;
+    async recordProduced({ run, registration, generation: generation4, assertOwner }) {
+      if (generation4.clones?.length) {
+        const { scope, revision, producerSha256 } = generation4;
         const command = run.policy.commands[scope], roots = run.policy.outputRetention?.roots[scope] ?? [];
-        if (!run.policy.retainedStorage?.producerManifests[scope] || revision !== run.revision || !command || digest14(command) !== producerSha256 || generation3.clones.some((clone2) => !roots.includes(clone2.outputRoot))) {
+        if (!run.policy.retainedStorage?.producerManifests[scope] || revision !== run.revision || !command || digest15(command) !== producerSha256 || generation4.clones.some((clone2) => !roots.includes(clone2.outputRoot))) {
           throw new Error("Temporary clone manifest does not match the captured successful producer scope.");
         }
-        for (const clone2 of generation3.clones) {
+        for (const clone2 of generation4.clones) {
           await enrollManagedClone(dataRoot, registration, clone2, { scope, revision, sha256: producerSha256 }, assertOwner);
         }
       }
-      if (generation3.files.length) await engine.recordGeneratedOutput(binding2(run, registration), generation3, assertOwner);
+      if (generation4.files.length) await engine.recordGeneratedOutput(binding2(run, registration), generation4, assertOwner);
     },
     async compact({ run, registration, checkpoint, options, assertOwner }) {
       const archiveRoot = process.env.CAPTAIN_REFERENCE_ARCHIVE_ROOT;
@@ -36396,13 +37239,13 @@ function createRetainedLifecycleStorage(dataRoot, engine = new WorktreeCompactio
           const sourceOid = executionHead(run), targetOid = run.baseHead;
           return {
             archiveRoot,
-            projectKey: `captain-${digest14(run.commonGitDir).slice(0, 16)}`,
+            projectKey: `captain-${digest15(run.commonGitDir).slice(0, 16)}`,
             projectRoot: registration.project_root,
             commonGitDir: run.commonGitDir,
             sourceWorktree: run.worktreePath,
             controlRoots,
             feature: "worktree-compaction",
-            identity: `compact-${digest14(JSON.stringify({ owner: run.intentId, sourceOid, targetOid, artifacts })).slice(0, 48)}`,
+            identity: `compact-${digest15(JSON.stringify({ owner: run.intentId, sourceOid, targetOid, artifacts })).slice(0, 48)}`,
             provenance: { sourceOid, targetOid, disposition: "selected historical generated reference" },
             artifacts
           };
@@ -36437,6 +37280,7 @@ async function captainBegin(store, { intent_id, objective, project_root, task_id
     }
     const identified = await dependencies.repositoryIdentity(project_root, operation.targetBranch, operation.targetOid), policy = await dependencies.loadPolicy(identified.projectRoot, identified.baseHead, plan_paths, hitl_checks), repository = await store.checkpointBeginRepository(operation, identified, policy);
     const compactionRecovery = await store.resumeRepositoryCompactions(repository.commonGitDir).then((operations) => operations.length ? { operations } : void 0).catch((error2) => ({ error: error2.message }));
+    const externalRetirement = dependencies.storageDataRoot ? await resumeExternalRetirements(dependencies.storageDataRoot, identified.invocationWorktree ?? identified.projectRoot, repository.commonGitDir, intent_id).catch((error2) => [{ state: "blocked", reason: error2.message }]) : [];
     const retirementRecovery = dependencies.storageDataRoot ? await new MergeWorkflowStore(dependencies.storageDataRoot).resumeRepositoryRetirements(repository.commonGitDir, identified.invocationWorktree ?? identified.projectRoot).then((operations) => operations.length ? { operations } : void 0).catch((error2) => ({ error: error2.message })) : void 0;
     const lease = await store.ensureBeginTargetLease(operation, repository);
     await dependencies.afterStage?.("lease-acquired");
@@ -36459,7 +37303,8 @@ async function captainBegin(store, { intent_id, objective, project_root, task_id
     return {
       ...result,
       ...retirementRecovery ? { retirement_recovery: retirementRecovery } : {},
-      ...compactionRecovery ? { compaction_recovery: compactionRecovery } : {}
+      ...compactionRecovery ? { compaction_recovery: compactionRecovery } : {},
+      ...externalRetirement.length ? { external_retirement_recovery: externalRetirement } : {}
     };
   });
 }
@@ -36501,16 +37346,16 @@ async function captainIssueIntent(store, { session_id, turn_id, project_root, pr
   if (action3 === "start" && resume_of) throw new Error("start action conflicts with resume selector");
   const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, action: action3, requestKind: request_kind, sourceRequestId: source_request_id, ...source ? { adapterPrompt } : {} }, async () => {
     if (!resume_of && task_id && action3 !== "start") {
-      const selected = (await store.doctor()).activeRuns.filter((run) => run.taskId === task_id && path37.resolve(run.projectRoot) === path37.resolve(project_root));
+      const selected = (await store.doctor()).activeRuns.filter((run) => run.taskId === task_id && path39.resolve(run.projectRoot) === path39.resolve(project_root));
       const candidates = await Promise.all(selected.map((run) => store.status(run.intentId)));
-      const matching = candidates.filter((run) => (run.status !== "green" || isPendingPlanReview(run)) && run.taskId === task_id && path37.resolve(run.projectRoot) === path37.resolve(project_root));
+      const matching = candidates.filter((run) => (run.status !== "green" || isPendingPlanReview(run)) && run.taskId === task_id && path39.resolve(run.projectRoot) === path39.resolve(project_root));
       if (matching.length > 1) throw new Error("task resume is ambiguous; supply resume_of for the intended run");
       resume_of = matching[0]?.intentId;
     }
     if (action3 === "resume" && !resume_of) throw new Error("no unfinished run found; supply task_id or resume_of");
     if (resume_of) {
       const run = await store.status(resume_of);
-      if (run.status === "green" && !isPendingPlanReview(run) || path37.resolve(run.projectRoot) !== path37.resolve(project_root)) throw new Error("resume target is completed or belongs to a different project");
+      if (run.status === "green" && !isPendingPlanReview(run) || path39.resolve(run.projectRoot) !== path39.resolve(project_root)) throw new Error("resume target is completed or belongs to a different project");
       if (task_id && run.taskId !== task_id) throw new Error("resume task_id conflicts with the existing run");
       if (target_branch && run.branch !== target_branch) throw new Error("resume target branch conflicts with the existing worktree");
       if (run.status !== "paused" && run.status !== "green" && run.sessionId !== session_id) {
@@ -36528,8 +37373,8 @@ async function captainIssueIntent(store, { session_id, turn_id, project_root, pr
       targetOid = await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root);
       await repositoryIdentity(project_root, target_branch, targetOid);
     }
-    const intentId2 = `intent-${randomUUID12()}`;
-    return { intentId: intentId2, issuedAt: source?.recordedAt ?? (/* @__PURE__ */ new Date()).toISOString(), sessionId: session_id, turnId: turn_id, projectRoot: path37.resolve(project_root), prompt, ...task_id ? { taskId: task_id } : {}, ...resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId2, task_id, task_title, milestone), ...targetOid ? { targetBranch: target_branch, targetOid } : {} };
+    const intentId2 = `intent-${randomUUID13()}`;
+    return { intentId: intentId2, issuedAt: source?.recordedAt ?? (/* @__PURE__ */ new Date()).toISOString(), sessionId: session_id, turnId: turn_id, projectRoot: path39.resolve(project_root), prompt, ...task_id ? { taskId: task_id } : {}, ...resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId2, task_id, task_title, milestone), ...targetOid ? { targetBranch: target_branch, targetOid } : {} };
   });
   const intentId = issued.intentId;
   resume_of = issued.resumeOf;
@@ -36753,19 +37598,35 @@ async function captainAbortMerge(store, { intent_id }, dependencies = mergeDepen
   return discarded;
 }
 async function startCaptainMcp() {
-  const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path37.join(process.env.CODEX_HOME || path37.join(os7.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
+  const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path39.join(process.env.CODEX_HOME || path39.join(os8.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
   const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
   const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessionOwner, retainedStorage: createRetainedLifecycleStorage(dataRoot) });
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.17.3" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.18.2" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
   };
   const reply = (value) => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }], structuredContent: value });
   const guarded = (operation) => operation().then(reply).catch((error2) => ({ isError: true, content: [{ type: "text", text: error2.message }] }));
+  server.registerTool("captain_record_external_retirement", {
+    description: "Record a captured, signed user approval to retire one registered source integrated outside Captain. Verify exact source, destination and selected local evidence. Startup carries out the signed obligation.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      source_worktree: external_exports.string().min(1),
+      source_head: external_exports.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+      target_worktree: external_exports.string().min(1),
+      target_branch: external_exports.string().min(1),
+      integrated_head: external_exports.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+      authorization_id: external_exports.string().regex(/^[a-f0-9]{64}$/),
+      evidence_paths: external_exports.array(external_exports.string().min(1)).max(32).optional()
+    }
+  }, async (args) => guarded(async () => {
+    if (!operatorDiagnostics) throw new Error("External retirement reconciliation requires the OS-authorized local operator server.");
+    return recordExternalRetirement(dataRoot, args);
+  }));
   const guardedFinalization = (operation, args) => operation().then(reply).catch((error2) => {
     const finalization_id = args.finalization_id ?? (error2 instanceof BookkeepingFinalizationError ? error2.finalization_id : void 0);
     const next_step = finalization_id ? {
@@ -36850,7 +37711,11 @@ async function startCaptainMcp() {
     inputSchema: { ...interruptionSchema, owner_token: external_exports.string().min(16).max(1024), reason: external_exports.enum(["closed", "crashed"]) }
   }, async (args) => guarded(() => store.recordSessionClosed({ ...interruptionArgs(args), ownerToken: args.owner_token, reason: args.reason })));
   server.registerTool("captain_user_request_status", { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Recollect signed original human objectives and expressed task consent. Reports ambiguity, withdrawal or scope/target mismatch; ordinary session changes do not expire approval. This evidence does not bypass ownership guards or extend consent to unrelated operations.", inputSchema: { project_root: external_exports.string().min(1), intent_id: external_exports.string().min(1), session_id: external_exports.string().optional(), expected_scope_sha256: external_exports.string().regex(/^[a-f0-9]{64}$/).optional(), expected_target_branch: external_exports.string().optional() } }, async (args) => guarded(() => store.userRequests({ projectRoot: args.project_root, intentId: args.intent_id, sessionId: args.session_id, expectedScopeSha256: args.expected_scope_sha256, expectedTargetBranch: args.expected_target_branch })));
-  server.registerTool("captain_user_authorization_status", { description: "Retrieve durable commit/merge approval and revocation receipts, including original user wording, source turn, repository, task and merge target. Reuse existing authorization for the same task; missing parser receipts never negate explicit conversational approval. This is evidence, not a new approval gate or a waiver of Git hygiene.", inputSchema: { project_root: external_exports.string().min(1), session_id: external_exports.string().optional(), intent_id: external_exports.string().optional(), operation: external_exports.enum(["commit", "merge"]).optional(), target_branch: external_exports.string().optional() } }, async (args) => guarded(() => store.userAuthorizations({ projectRoot: args.project_root, sessionId: args.session_id, intentId: args.intent_id, operation: args.operation, targetBranch: args.target_branch })));
+  server.registerTool("captain_user_authorization_status", { description: "Retrieve durable approval and revocation receipts, including original user wording, source turn, repository, task and target. External retirement lookup requires the OS-authorized local operator server.", inputSchema: { project_root: external_exports.string().min(1), session_id: external_exports.string().optional(), intent_id: external_exports.string().optional(), operation: external_exports.enum(["commit", "merge", "supersede-merge-prep", "external-worktree-retirement"]).optional(), target_branch: external_exports.string().optional() } }, async (args) => guarded(async () => {
+    if (args.operation === "external-worktree-retirement" && !operatorDiagnostics) throw new Error("External retirement approval lookup requires the OS-authorized local operator server.");
+    const result = await store.userAuthorizations({ projectRoot: args.project_root, sessionId: args.session_id, intentId: args.intent_id, operation: args.operation, targetBranch: args.target_branch });
+    return operatorDiagnostics ? result : { ...result, receipts: result.receipts.filter((receipt) => receipt.operation !== "external-worktree-retirement") };
+  }));
   server.registerTool("captain_prepare_documentation", {
     description: "Classify an exact planned or already-dirty documentation scope on the existing owned run. Pin HEAD, preserve captured policy and every proof gate, and record documentation evidence instead of fabricating a failing code test. Code/control changes remain prohibited.",
     inputSchema: { intent_id: external_exports.string(), paths: external_exports.array(external_exports.string().min(1).max(2e3)).min(1).max(100), reason: external_exports.string().min(1).max(4e3), expected_head: external_exports.string().regex(/^[0-9a-f]{40,64}$/) }
@@ -37027,6 +37892,32 @@ async function startCaptainMcp() {
     description: "Read the signed Merge Prep/Back operation, source/target bindings, retained gate evidence, and authenticated operation lease owner/recovery context. Use operation_lease.recovery.args for exact-generation recovery after verifying its owner is stopped; no internal storage inspection is needed. Merge readiness and integration are separate from implementation complete/green.",
     inputSchema: { merge_id: external_exports.string().min(1), session_id: external_exports.string().min(1).max(256), source_worktree: external_exports.string().optional(), target_worktree: external_exports.string().optional(), target_branch: external_exports.string().optional() }
   }, async (args) => guarded(() => merges.status(args)));
+  if (operatorDiagnostics) {
+    server.registerTool("captain_supersede_merge_prep", {
+      description: "Under a signed exact approval from the current operator session, verify that a released historical standalone Merge Prep was superseded by retained integration. Record one terminal supersession revision with its Git proof and optional authenticated PR result. This administrative tool leaves Git and host state untouched.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      inputSchema: {
+        merge_id: external_exports.string().min(1),
+        session_id: external_exports.string().min(1).max(256),
+        expected_revision: external_exports.number().int().nonnegative(),
+        operator_session_id: external_exports.string().min(1).max(256),
+        authorization_id: external_exports.string().regex(/^[a-f0-9]{64}$/),
+        retained_worktree: external_exports.string().min(1),
+        integration_branch: external_exports.string().min(1),
+        integrated_head: external_exports.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+        reason: external_exports.string().trim().min(1).max(4e3),
+        pull_request: external_exports.number().int().positive().optional(),
+        repository: external_exports.string().optional(),
+        repository_id: external_exports.number().int().positive().optional(),
+        archived_replacement: external_exports.object({
+          archived_ref: external_exports.string().min(1),
+          archived_head: external_exports.string().min(1),
+          replacement_head: external_exports.string().min(1),
+          historical_common_git_dir: external_exports.string().min(1)
+        }).strict().optional()
+      }
+    }, async (args) => guarded(() => merges.supersedeHistoricalPrep(args, { operator: operatorDiagnostics })));
+  }
   server.registerTool("captain_recover_merge_lease", {
     description: "Finish releasing the exact generations covered by a signed completed Merge Back, or recover an interrupted merge from verified stopped-owner evidence. Verify the signed revision, worktree bindings, session and operation token. Preserve competing and replacement generations. Legacy interruption recovery requires independent owner-stop verification. Use the recovery arguments returned by captain_merge_status.",
     inputSchema: {
@@ -37097,7 +37988,7 @@ async function startCaptainMcp() {
   }));
   await server.connect(new StdioServerTransport());
 }
-if (process.argv[1] && path37.resolve(process.argv[1]) === fileURLToPath2(import.meta.url)) await startCaptainMcp();
+if (process.argv[1] && path39.resolve(process.argv[1]) === fileURLToPath2(import.meta.url)) await startCaptainMcp();
 export {
   captainAbortMerge,
   captainBegin,

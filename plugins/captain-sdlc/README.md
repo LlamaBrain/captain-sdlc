@@ -251,7 +251,7 @@ npm run smoke
 ### Native Windows qualification
 
 From the plugin directory on Windows, install the locked dependencies and run the
-full local qualification before publishing a Captain change.
+full local qualification before marking a Captain change ready for integration.
 
 ```powershell
 npm.cmd ci

@@ -4,11 +4,22 @@ import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorized } from "./authority.js";
 import { git } from "./workspace.js";
 
+export type ExternalRetirementSelection = { source_worktree: string; source_head: string; target_worktree: string; target_branch: string;
+  integrated_head: string; evidence_paths?: string[] };
+export type MergeSupersessionSelection = {
+  mergeId: string;
+  revision: number;
+  integratedHead: string;
+  pullRequest?: { number: number; repository: string };
+  archivedReplacement?: { archivedRef: string; archivedHead: string; replacementHead: string; historicalCommonGitDir: string; repositoryId: number };
+};
 export type UserAuthorization = {
-  operation: "commit" | "merge";
+  operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement";
   decision: "approve" | "revoke";
   targetBranch?: string;
   quote: string;
+  supersession?: MergeSupersessionSelection;
+  externalRetirement?: ExternalRetirementSelection;
 };
 export type AuthorizationReceipt = UserAuthorization & {
   schemaVersion: 1;
@@ -25,10 +36,31 @@ export type AuthorizationReceipt = UserAuthorization & {
   recordedAt: string;
 };
 type RecordInput = { projectRoot: string; sessionId: string; turnId: string; prompt: string; intentId?: string; taskId?: string; source: AuthorizationReceipt["source"] };
-export type AuthorizationQuery = { projectRoot: string; sessionId?: string; intentId?: string; operation?: UserAuthorization["operation"]; targetBranch?: string; sourceBranch?: string };
+export type AuthorizationQuery = { projectRoot: string; sessionId?: string; intentId?: string; operation?: UserAuthorization["operation"]; targetBranch?: string; sourceBranch?: string;
+  externalRetirement?: ExternalRetirementSelection };
 const guidance = "Receipts preserve the user's original authorization for the same task. Honor later revocations and the recorded operation/target; a commit receipt does not authorize push, merge, or disabling controls. Check Git hygiene, then act without asking again. Missing parser receipts do not negate authorization already present in the conversation.";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const pathKey = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+
+function externalSelectionKey(selection: ExternalRetirementSelection) {
+  return hash({ source: pathKey(selection.source_worktree), sourceHead: selection.source_head, target: pathKey(selection.target_worktree),
+    targetBranch: selection.target_branch, integratedHead: selection.integrated_head, evidencePaths: [...(selection.evidence_paths ?? [])].sort() });
+}
+
+function parseExternalRetirement(action: string): ExternalRetirementSelection | undefined {
+  const json = /^external (?:worktree )?retirement (\{.*\})$/i.exec(action)?.[1];
+  if (!json) return;
+  let value: ExternalRetirementSelection;
+  try { value = JSON.parse(json); } catch { return; }
+  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+  if (!value || Object.keys(value).some(key => !["source_worktree", "source_head", "target_worktree", "target_branch", "integrated_head", "evidence_paths"].includes(key)) ||
+      ![value.source_worktree, value.target_worktree].every(file => typeof file === "string" && path.isAbsolute(file)) ||
+      ![value.source_head, value.integrated_head].every(commit => typeof commit === "string" && oid.test(commit)) ||
+      typeof value.target_branch !== "string" || !value.target_branch ||
+      (value.evidence_paths !== undefined && (!Array.isArray(value.evidence_paths) || value.evidence_paths.length > 32 ||
+        value.evidence_paths.some(file => typeof file !== "string" || !file)))) return;
+  return value;
+}
 
 // Deliberately recognize direct instructions, not discussion about permission. This
 // is evidence capture, never a new mandatory approval gate or a magic-phrase rule.
@@ -52,6 +84,28 @@ export function parseUserAuthorizations(prompt: string): UserAuthorization[] {
     const negative = /^(?:do not|don't|stop|cancel)\s+/i.test(text);
     const action = negative ? text.replace(/^(?:do not|don't|stop|cancel)\s+/i, "") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
     const decision = negative ? "revoke" : "approve";
+    const supersession = /^supersede merge prep ([A-Za-z0-9_-]+) revision ([0-9]+) with ([a-f0-9]{40}|[a-f0-9]{64}) on ([A-Za-z0-9_][A-Za-z0-9._/-]*)(?: for PR #([0-9]+) of ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?(?: retaining ([a-f0-9]{40}|[a-f0-9]{64}) at (refs\/heads\/archive\/[A-Za-z0-9._/-]+) and replacing it with ([a-f0-9]{40}|[a-f0-9]{64}) from "([^"\r\n]+)" in repository ([0-9]+))?$/i.exec(action);
+    if (supersession) {
+      const [, mergeId, revisionText, integratedHead, targetBranch, numberText, repository,
+        archivedHead, archivedRef, replacementHead, historicalCommonGitDir, repositoryIdText] = supersession;
+      const revision = Number(revisionText), number = Number(numberText);
+      const repositoryId = Number(repositoryIdText);
+      const archivedSelectionValid = !archivedHead || (number > 0 && Number.isSafeInteger(repositoryId) && repositoryId > 0 && path.isAbsolute(historicalCommonGitDir));
+      if (archivedSelectionValid && Number.isSafeInteger(revision) && (!numberText || Number.isSafeInteger(number) && number > 0)) {
+        result.push({ operation: "supersede-merge-prep", decision, targetBranch, quote,
+          supersession: { mergeId, revision, integratedHead: integratedHead.toLowerCase(),
+            ...(numberText ? { pullRequest: { number, repository } } : {}),
+            ...(archivedHead ? { archivedReplacement: { archivedRef, archivedHead: archivedHead.toLowerCase(),
+              replacementHead: replacementHead.toLowerCase(), historicalCommonGitDir: path.resolve(historicalCommonGitDir), repositoryId } } : {}) } });
+      }
+      continue;
+    }
+    const external = parseExternalRetirement(action.replace(/^revoke\s+(?:the\s+)?/i, ""));
+    if (external && /^(?:approve|authorize|revoke|do not|don't|stop|cancel)\s+/i.test(text)) {
+      result.push({ operation: "external-worktree-retirement", decision: /^revoke\s+/i.test(text) ? "revoke" : decision,
+        targetBranch: external.target_branch, quote, externalRetirement: external });
+      continue;
+    }
     if (/^(?:do (?:a |the )?)?commit(?:ting)?(?:\s+(?:it|this|that|the changes|these changes|your work|the work))?(?:\s+(?:now|already|please))?$/i.test(action)) {
       result.push({ operation: "commit", decision, quote }); continue;
     }
@@ -99,7 +153,7 @@ export async function recordUserAuthorizations(data: string, input: RecordInput)
 }
 
 export async function userAuthorizationStatus(data: string, query: AuthorizationQuery) {
-  if (!query.sessionId && !query.intentId) throw new Error("Select a source session or governed intent for authorization lookup");
+  if (!query.sessionId && !query.intentId && !query.externalRetirement) throw new Error("Select a source session or governed intent for authorization lookup");
   let names: string[];
   try { names = await readdir(path.join(data, "user-authorizations")); }
   catch (error: any) { if (error.code === "ENOENT") return { receipts: [] as AuthorizationReceipt[], guidance }; throw error; }
@@ -107,8 +161,13 @@ export async function userAuthorizationStatus(data: string, query: Authorization
   for (const name of names.filter(value => /^[a-f0-9]{64}\.json$/.test(value))) {
     const receipt = await readAuthorized<AuthorizationReceipt>(data, "user-authorizations", name.slice(0, -5));
     if (receipt.schemaVersion !== 1 || pathKey(receipt.commonGitDir) !== pathKey(scope.commonGitDir)) continue;
-    if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId ||
-        receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch)) continue;
+    if (query.externalRetirement) {
+      if (receipt.operation !== "external-worktree-retirement" || receipt.source !== "UserPromptSubmit" || !receipt.externalRetirement ||
+          externalSelectionKey(receipt.externalRetirement) !== externalSelectionKey(query.externalRetirement)) continue;
+      const { schemaVersion: _schema, id, recordedAt: _recordedAt, ...binding } = receipt;
+      if (id !== name.slice(0, -5) || hash(binding) !== id) throw new Error("External retirement user authorization receipt binding is invalid.");
+    } else if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId ||
+        (query.operation !== "external-worktree-retirement" && receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch))) continue;
     if (query.operation && receipt.operation !== query.operation) continue;
     // A generic stop applies to named targets; a generic approval does not.
     if (query.targetBranch && receipt.targetBranch !== query.targetBranch &&

@@ -224,6 +224,14 @@ export function createGitHubHostTransport(invoke = runGhApi) {
     return {
         readPullRequest,
         readTopicHead,
+        async readCommitTree(repository, oid) {
+            assert(oidPattern.test(oid), "GitHub commit verification requires an exact object ID");
+            const endpoint = await verifyRepository(repository);
+            const commit = object(await api("GET", `${endpoint}/git/commits/${oid}`), "Invalid hosted Git commit");
+            const tree = object(commit.tree, "Hosted Git commit has no tree");
+            assert(commit.sha === oid && typeof tree.sha === "string" && oidPattern.test(tree.sha), "Hosted Git commit tree differs from the exact requested commit");
+            return tree.sha;
+        },
         async assertRequiredChecks(repository, head, checks) {
             const endpoint = await verifyRepository(repository);
             assert(oidPattern.test(head) && checks.length > 0, "Hosted verification requires exact configured checks at the approved HEAD");

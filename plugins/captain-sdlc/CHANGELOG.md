@@ -4,12 +4,15 @@
 
 ### Changed
 
+- Isolate paired-startup recovery to one hydrated asset and allow more time for the full hosted Windows release suite (v0.18.2).
+
 - Use full local Windows qualification, focused hosted Windows checks during development, and both full hosted Windows shards for main promotion (v0.17.3).
 
 - Retain the signed merge changelog for temporary stray-file preservation (v0.12.1).
 
 ### Fixed
 
+- Identify a dirty source in worktree retirement while preserving the existing cleanliness diagnostic (v0.18.1).
 - Verify native relative symlink targets independently of the exact staged Git link (v0.17.2).
 - Retire verified hydrated Git LFS checkouts through native Git with a bundled clean-only pointer formatter and repository filter commands disabled (v0.15.5).
 - Exercise native Windows Git LFS ACL inheritance without PowerShell module autoloading and split the Windows CI test files across two runners (v0.15.5).
@@ -39,12 +42,14 @@
 
 ### Added
 
+- Preserve signed external retirement evidence across Git LFS and retained-storage lifecycle recovery (v0.18.0).
 - Coordinate native Git LFS worktree retirement with retained-storage compaction custody (v0.17.1).
 - Compact verified ordinary Git producer outputs in retained worktrees and recover interrupted ordinary storage checkpoints (v0.17.0).
 - Compact verified superseded generated output in retained worktrees and recover interrupted compaction during normal lifecycle operations (v0.16.0).
 - CAP-001 G05 adds signed Git LFS worktree checkout, staging, merge planning, and fast-forward recovery for canonical local LFS object storage. Captain validates LFS pointers and object contents while keeping repository-configured filters out of guarded operations (v0.15.0).
 - Run `npm run smoke:lfs` with Git LFS installed to verify the packaged MCP flow through readiness invalidation, recovery, and hydrated integration.
 
+- Resume signed externally reconciled worktree retirement at startup and record verified terminal supersession for historical standalone Merge Prep (v0.16.0).
 - Prepare an authorized shared GitHub squash before the protected review workflow and resume signed retirement after verified integration (v0.15.2).
 - Persist approved source retirement before integration and resume verified cleanup during an unrelated Begin in the same repository (v0.15.0).
 - Verify hosted squash results against exact PR identity, checked source, and durable request evidence. Allow explicitly configured exact topic ref pruning after verified checkout removal (v0.15.0).

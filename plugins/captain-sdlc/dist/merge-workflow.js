@@ -6,8 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedLeaseStateReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { LifecycleStore } from "./lifecycle.js";
-import { applyPreparedCommit, assertSafeGitAttributesAtCommit, assertSafeGitAttributesInWorktree, assertWorktreeBinding, bookkeepingHistoryValid, captureJournalInputManifest, commitAtomic, gateRunner, git, gitForGitHub, gitRaw, loadPolicy, prepareGitTransaction, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState, sourceManifestExcludingJournal } from "./workspace.js";
-import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery, retainedWorktreeHead } from "./worktree-cleanup.js";
+import { applyPreparedCommit, assertSafeGitAttributesAtCommit, assertSafeGitAttributesInWorktree, assertWorktreeBinding, bookkeepingHistoryValid, captureJournalInputManifest, commitAtomic, gateRunner, git, gitForGitHub, gitRaw, loadPolicy, prepareGitTransaction, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState, sourceManifestExcludingJournal, withReadOnlyGit } from "./workspace.js";
+import { captureWorktreeCleanupEvidence, cleanupRegisteredWorktrees, readWorktreeCleanupCompletion, readWorktreeCleanupRecovery, retainedWorktreeHead } from "./worktree-cleanup.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { prepareScopeOutputs } from "./output-retention.js";
 import { primaryRepositoryRoot } from "./workspace.js";
@@ -21,6 +21,8 @@ import { applyLfsFastForward, assertVisibleFastForwardIndex, prepareLfsFastForwa
 import { applyLfsMerge, assertJournalTrackedStatus, prepareLfsMerge } from "./git-lfs-merge.js";
 import { listIndexedLfs } from "./git-safe-status.js";
 import { verifyLfsObject } from "./lfs.js";
+import { validateSupersessionArgs, verifySupersedingIntegration } from "./merge-prep-supersession.js";
+import { userAuthorizationStatus } from "./user-authorization.js";
 /** Context is attached only after Prep has established its caller-owned signed record. */
 export class MergeWorkflowError extends Error {
     merge_id;
@@ -89,6 +91,33 @@ export class MergeWorkflowStore {
     }
     async fastForwardCheckpoint(_phase) { }
     async lfsMergeCheckpoint(_phase) { }
+    async assertExternalSourceAvailable(source, approvedEvidence) {
+        const revisions = await directoryNames(path.join(this.dataRoot, "merge-revisions"));
+        const watermarks = await directoryNames(path.join(this.dataRoot, "merge-watermarks"));
+        for (const name of revisions) {
+            const id = /^([A-Za-z0-9_-]+)-0\.json$/.exec(name)?.[1];
+            if (!id)
+                continue;
+            const original = await readAuthorizedReadOnly(this.dataRoot, "merge-revisions", `${id}-0`);
+            if (!samePath(original.source_worktree, source.topLevel) || original.source_binding.branch !== source.branch ||
+                !samePath(original.source_binding.commonGitDir, source.commonGitDir) || !samePath(original.source_binding.gitDir, source.gitDir))
+                continue;
+            const current = await this.readForDiagnosis(id, revisions, watermarks);
+            if (!current.lfs_fast_forward || this.deliveryInputs(current)?.source.head !== source.head)
+                continue;
+            if (current.state === "integrating")
+                throw new Error(`Signed Git LFS Merge Back ${id} still needs this checkout to verify integration.`);
+            if (current.state !== "merged" || current.cleanup?.removed_worktrees.some(root => samePath(root, source.topLevel)))
+                continue;
+            if (current.reference_policy?.required && !current.reference_archive?.result) {
+                throw new Error(`Signed Git LFS Merge Back ${id} still requires publication of its approved reference archive.`);
+            }
+            const evidence = await captureWorktreeCleanupEvidence(source.topLevel, await this.compactEvidence(current));
+            const uncovered = evidence.find(file => !approvedEvidence.some(approved => digest(approved) === digest(file)));
+            if (uncovered)
+                throw new Error(`Signed Git LFS Merge Back ${id} still requires proof ${uncovered.relative} outside the external retirement approval.`);
+        }
+    }
     async diagnose(args) {
         this.session(args.session_id);
         const source = await readOnlyBinding(args.source_worktree), target = await readOnlyBinding(args.target_worktree, args.target_branch, source.commonGitDir);
@@ -175,7 +204,7 @@ export class MergeWorkflowStore {
                                     ? { hosted_external_handoff: true } : {}) } : {}) });
                 }
                 durableMergeId = record.merge_id;
-                if (record.state === "merged")
+                if (record.state === "merged" || record.state === "superseded")
                     return this.output(record);
                 if (record.retirement_authorization)
                     throw new Error("Merge Back has an existing signed authorization. Reconcile that attempt before changing Prep.");
@@ -324,6 +353,8 @@ export class MergeWorkflowStore {
         return this.lock(args.merge_id, args.session_id, async (assertOperation, activity) => {
             const record = await this.read(args.merge_id);
             this.match(record, args);
+            if (record.state === "superseded")
+                throw new Error("Superseded Merge Prep cannot attach implementation evidence.");
             return this.resources(record, activity, async (assertResources) => {
                 const assertAuthority = async () => { await assertOperation(); await assertResources(); };
                 await assertNoOperation(record.source_worktree);
@@ -461,6 +492,8 @@ export class MergeWorkflowStore {
         return this.lock(args.merge_id, args.session_id, async (assertOperation, activity) => {
             let record = await this.read(args.merge_id);
             this.match(record, args);
+            if (record.state === "superseded")
+                throw new Error("Superseded Merge Prep cannot be delivered by Merge Back.");
             if (!["ready", "integrating", "merged"].includes(record.state) || !record.ready_inputs)
                 throw new Error("Merge Back requires a successful current ready Merge Prep");
             if (args.hosted || record.retirement_authorization?.hosted) {
@@ -804,6 +837,8 @@ export class MergeWorkflowStore {
         this.session(args.session_id);
         const record = await this.read(safeId(args.merge_id));
         this.match(record, args);
+        if (record.state === "superseded")
+            return this.output(record, false);
         const operation_lease = await this.operationLeaseStatus(record);
         if (record.state === "merged") {
             try {
@@ -827,6 +862,173 @@ export class MergeWorkflowStore {
             }
         }
         return { ...this.output(record, false), operation_lease };
+    }
+    async supersedeHistoricalPrep(args, authority) {
+        if (!authority.operator)
+            throw new Error("Historical Merge Prep supersession requires an authenticated operator transport.");
+        this.session(args.session_id);
+        this.session(args.operator_session_id);
+        const id = safeId(args.merge_id);
+        validateSupersessionArgs(args);
+        const retainedWorktree = path.resolve(args.retained_worktree);
+        const reason = args.reason.trim();
+        const archive = args.archived_replacement;
+        const selection = { mergeId: id, revision: args.expected_revision, integratedHead: args.integrated_head,
+            ...(args.pull_request && args.repository ? { pullRequest: { number: args.pull_request, repository: args.repository } } : {}),
+            ...(archive ? { archivedReplacement: { archivedRef: archive.archived_ref, archivedHead: archive.archived_head,
+                    replacementHead: archive.replacement_head, historicalCommonGitDir: path.resolve(archive.historical_common_git_dir),
+                    repositoryId: args.repository_id } } : {}) };
+        const requestSha256 = digest([selection, args.session_id, args.operator_session_id, args.authorization_id,
+            retainedWorktree, args.integration_branch, args.repository_id ?? null, reason]);
+        const original = await this.read(id);
+        this.match(original, args);
+        const replay = (record) => {
+            if (record.supersession?.request_sha256 !== requestSha256)
+                throw new Error("Supersession replay requires the exact recorded authorization and selection.");
+            return this.output(record, false);
+        };
+        if (original.state === "superseded")
+            return replay(original);
+        if (original.revision !== args.expected_revision)
+            throw new Error("Signed Merge Prep revision changed; refresh the historical selection.");
+        if (original.state !== "ready" || !original.ready_inputs || original.ready_inputs.source.status ||
+            original.integration_inputs || original.retirement_authorization ||
+            original.prepared_merge || original.prepared_commit || original.finalization_requests ||
+            original.temporary_stashes?.some(stash => stash.state !== "restored") ||
+            original.gates.length !== original.scopes.length || original.gates.some((gate, index) => gate.exitCode !== 0 || gate.scope !== original.scopes[index] ||
+            !original.captured_policy.commands[gate.scope] || gate.commandSha256 !== hash(original.captured_policy.commands[gate.scope]))) {
+            throw new Error("Supersession requires an exact standalone ready Merge Prep with complete signed gates and settled evidence.");
+        }
+        const leaseId = hash(`merge-operation\0${id}`);
+        const released = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
+        if (!released || released.state !== "released" || released.legacy || released.revision === null) {
+            throw new Error("Historical Merge Prep must have an exact released operation lease.");
+        }
+        this.assertMergeLease(released.payload, id, args.session_id, "integration");
+        this.assertLeaseOwnerStopped(released.payload);
+        return withReadOnlyGit(async () => {
+            const historicalCommon = original.target_binding.commonGitDir;
+            if (!samePath(original.source_binding.commonGitDir, historicalCommon) || !samePath(original.source_binding.topLevel, original.source_worktree) ||
+                !samePath(original.target_binding.topLevel, original.target_worktree) || original.target_binding.branch !== original.target_branch) {
+                throw new Error("Signed historical repository or worktree binding is ambiguous.");
+            }
+            if (archive && !samePath(archive.historical_common_git_dir, historicalCommon)) {
+                throw new Error("Approved archived replacement does not bind the exact historical Git directory.");
+            }
+            const retained = await readOnlyBinding(retainedWorktree, args.integration_branch, archive ? undefined : historicalCommon);
+            const common = retained.commonGitDir, differentClone = !samePath(common, historicalCommon);
+            await primaryRepositoryRoot(retained.topLevel, common);
+            const optionalMetadata = (file) => lstat(file).catch(error => { if (error.code === "ENOENT")
+                return; throw error; });
+            const assertRetiredClone = async () => {
+                if (differentClone && (await Promise.all([historicalCommon, original.source_worktree, original.target_worktree,
+                    original.source_binding.gitDir, original.target_binding.gitDir].map(optionalMetadata))).some(Boolean)) {
+                    throw new Error("A different retained repository requires the exact historical disposable clone and its worktrees to be absent.");
+                }
+            };
+            await assertRetiredClone();
+            const preparedAt = Date.parse(original.recorded_at ?? "");
+            const predatesPrep = (info) => !info.isSymbolicLink() &&
+                info.birthtimeMs > 0 && info.birthtimeMs <= preparedAt;
+            const commonDirectory = await lstat(common);
+            if (!Number.isFinite(preparedAt) || preparedAt > Date.now() || !commonDirectory.isDirectory() ||
+                (!differentClone && !predatesPrep(commonDirectory))) {
+                throw new Error("Retained Git repository identity cannot be tied to the historical ready revision.");
+            }
+            const physicalIdentity = async (location) => {
+                const info = await lstat(location, { bigint: true });
+                if (!info.ino || info.isSymbolicLink())
+                    throw new Error("Supersession requires a stable physical Git identity.");
+                return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+            };
+            const retainedIdentity = await Promise.all([common, retained.gitDir, retained.topLevel].map(physicalIdentity));
+            const sourceHead = original.ready_inputs.source.head;
+            const assertAuthorization = async () => {
+                const { receipts } = await userAuthorizationStatus(this.dataRoot, { projectRoot: retained.topLevel,
+                    sessionId: args.operator_session_id, operation: "supersede-merge-prep", targetBranch: args.integration_branch });
+                const approved = receipts.filter(receipt => receipt.supersession && digest(receipt.supersession) === digest(selection)).at(-1);
+                if (approved?.id !== args.authorization_id || approved.decision !== "approve" ||
+                    archive && approved.source !== "UserPromptSubmit") {
+                    throw new Error("Exact signed supersession approval from the current operator session is unavailable or revoked.");
+                }
+            };
+            const assertHistoricalBindings = async () => {
+                const worktrees = (await gitRaw(["worktree", "list", "--porcelain", "-z"], retained.topLevel)).split("\0")
+                    .filter(entry => entry.startsWith("worktree ")).map(entry => entry.slice(9));
+                const identities = [];
+                for (const [binding, head] of [[original.source_binding, sourceHead], [original.target_binding, original.target_binding.head]]) {
+                    const existing = await lstat(binding.topLevel).catch(error => { if (error.code === "ENOENT")
+                        return; throw error; });
+                    const admin = await lstat(binding.gitDir).catch(error => { if (error.code === "ENOENT")
+                        return; throw error; });
+                    if (!existing) {
+                        if (admin || worktrees.some(worktree => samePath(worktree, binding.topLevel))) {
+                            throw new Error("Missing historical worktree still has an ambiguous Git registration.");
+                        }
+                        identities.push(null);
+                        continue;
+                    }
+                    const gitMarker = path.join(binding.topLevel, ".git");
+                    if (!existing.isDirectory() || !admin?.isDirectory() || !predatesPrep(existing) || !predatesPrep(admin) ||
+                        !predatesPrep(await lstat(gitMarker))) {
+                        throw new Error("Historical worktree identity cannot be verified or was replaced after Merge Prep.");
+                    }
+                    const live = await readOnlyBinding(binding.topLevel, binding.branch, common);
+                    if (!samePath(live.gitDir, binding.gitDir) || !worktrees.some(worktree => samePath(worktree, live.topLevel)) ||
+                        live.head !== (samePath(live.topLevel, retained.topLevel) ? retained.head : head)) {
+                        throw new Error("Historical worktree identity or ref changed since Merge Prep.");
+                    }
+                    await assertNoOperation(live.topLevel);
+                    identities.push(await Promise.all([live.topLevel, live.gitDir, gitMarker].map(physicalIdentity)));
+                }
+                const active = await new LifecycleStore(this.dataRoot, this.runner).doctor(historicalCommon);
+                if (active.activeRuns.some(owner => [original.source_worktree, original.target_worktree].some(root => samePath(root, owner.worktreePath)))) {
+                    throw new Error("Historical Merge Prep worktree still has an active Captain owner.");
+                }
+                const resources = new Map([[resourceId(historicalCommon, original.source_binding.branch), original.source_binding.branch],
+                    [resourceId(historicalCommon, original.target_binding.branch), original.target_binding.branch],
+                    [resourceId(common, retained.branch), retained.branch]]);
+                for (const [resource, branch] of resources) {
+                    if ((await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, resource))?.state === "held") {
+                        throw new Error(`Supersession refuses an active branch lease for ${branch}.`);
+                    }
+                }
+                return identities;
+            };
+            await assertAuthorization();
+            const historicalIdentity = await assertHistoricalBindings();
+            const verify = () => verifySupersedingIntegration(args, { cwd: retained.topLevel, commonGitDir: common, targetBranch: original.target_branch,
+                targetBase: original.target_binding.head, sourceHead, retainedHead: retained.head, historicalHost: original.hosted_repository }, this.host);
+            const proof = await verify();
+            return this.lock(id, args.session_id, async (assertOperation, activity) => {
+                const current = await this.read(id);
+                if (current.state === "superseded")
+                    return replay(current);
+                if (digest(current) !== digest(original) || activity.operation.revision !== released.revision + 1) {
+                    throw new Error("Signed Merge Prep revision or released lease generation changed during verification.");
+                }
+                const receipt = { schema_version: 1, merge_revision: current.revision,
+                    merge_sha256: digest(current), request_sha256: requestSha256, operator_session_id: args.operator_session_id,
+                    authorization_id: args.authorization_id, integrated_head: args.integrated_head, integration_branch: args.integration_branch,
+                    retained_worktree: retained.topLevel, reason,
+                    released_operation: { revision: released.revision, generation: digest(released) }, ...proof };
+                const terminal = await this.update({ ...current, state: "superseded", supersession: receipt }, async () => {
+                    if (archive && digest(await verify()) !== digest(proof))
+                        throw new Error("Archive or replacement integration proof changed before terminal publication.");
+                    if (digest(await readOnlyBinding(retained.topLevel, retained.branch, common)) !== digest(retained) ||
+                        digest(await Promise.all([common, retained.gitDir, retained.topLevel].map(physicalIdentity))) !== digest(retainedIdentity)) {
+                        throw new Error("Retained integration target changed during supersession verification.");
+                    }
+                    await assertAuthorization();
+                    await assertRetiredClone();
+                    if (digest(await assertHistoricalBindings()) !== digest(historicalIdentity)) {
+                        throw new Error("Historical worktree identity changed during supersession verification.");
+                    }
+                    await assertOperation();
+                });
+                return this.output(terminal, false);
+            });
+        });
     }
     async assertHistoricalMerge(record) {
         const source = this.deliveryInputs(record)?.source;
@@ -1189,6 +1391,8 @@ export class MergeWorkflowStore {
         this.match(record, args);
         if (record.revision !== args.expected_revision)
             throw new Error("signed merge revision changed; refresh status before recovery");
+        if (record.state === "superseded")
+            throw new Error("Superseded Merge Prep has no resumable integration lease.");
         const operation = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
         if (!operation)
             throw new Error("signed merge operation lease history was not found");
@@ -1687,6 +1891,26 @@ export class MergeWorkflowStore {
         if (previous.lfs_fast_forward && digest(current.lfs_fast_forward ?? null) !== digest(previous.lfs_fast_forward)) {
             throw new Error("Signed Git LFS fast-forward plan changed between merge revisions.");
         }
+        if (previous.state === "superseded")
+            throw new Error("Signed superseded Merge Prep was advanced after its terminal receipt.");
+        if (current.state === "superseded") {
+            const { revision, previous_sha256, recorded_at, state, supersession, ...historical } = current;
+            const { revision: priorRevision, previous_sha256: priorHash, recorded_at: priorTime, state: priorState, ...prior } = previous;
+            if (priorState !== "ready" || !supersession || supersession.schema_version !== 1 ||
+                supersession.merge_revision !== priorRevision || supersession.merge_sha256 !== digest(previous) ||
+                supersession.prepared_head !== previous.ready_inputs?.source.head || digest(historical) !== digest(prior)) {
+                throw new Error("Signed supersession receipt does not preserve its exact historical ready Merge Prep.");
+            }
+            const archive = supersession.archived_replacement;
+            if (archive && (archive.archived_head !== supersession.prepared_head || archive.replacement_head === archive.archived_head ||
+                archive.replacement_head !== supersession.hosted?.source_head ||
+                !samePath(archive.historical_common_git_dir, previous.target_binding.commonGitDir))) {
+                throw new Error("Signed archived replacement does not bind the preserved ready head and distinct hosted replacement.");
+            }
+        }
+        else if (current.supersession) {
+            throw new Error("Signed supersession evidence appears outside a terminal transition.");
+        }
         if (previous.retirement_authorization &&
             digest(current.retirement_authorization ?? null) !== digest(previous.retirement_authorization)) {
             throw new Error("Signed retirement authorization changed between merge revisions.");
@@ -1869,7 +2093,7 @@ export class MergeWorkflowStore {
             const current = await readAuthorizedReadOnly(this.dataRoot, "merge-revisions", `${id}-${index}`);
             if (current.schema_version !== 1 || current.merge_id !== id || current.revision !== index || (previous ? current.previous_sha256 !== digest(previous) : current.previous_sha256 !== undefined))
                 throw new Error("signed merge revision binding is invalid");
-            if (typeof current.session_id !== "string" || !current.session_id.trim() || typeof current.source_worktree !== "string" || typeof current.target_worktree !== "string" || typeof current.target_branch !== "string" || !["preparing", "needs_resolution", "needs_commit", "verifying", "failed", "ready", "integrating", "merged"].includes(current.state))
+            if (typeof current.session_id !== "string" || !current.session_id.trim() || typeof current.source_worktree !== "string" || typeof current.target_worktree !== "string" || typeof current.target_branch !== "string" || !["preparing", "needs_resolution", "needs_commit", "verifying", "failed", "ready", "integrating", "merged", "superseded"].includes(current.state))
                 throw new Error("signed merge identity/state is invalid");
             if (previous)
                 this.assertRecordContinuity(current, previous);

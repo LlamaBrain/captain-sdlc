@@ -49,7 +49,7 @@ jobs:
           matrix.suite == '1/2' && 'plugin (windows-latest)' ||
           'plugin (windows-latest, shard 2/2)' }}
     runs-on: windows-latest
-    timeout-minutes: ${{ matrix.suite == 'native' && 25 || 100 }}
+    timeout-minutes: ${{ matrix.suite == 'native' && 25 || 120 }}
     strategy:
       fail-fast: false
       matrix:

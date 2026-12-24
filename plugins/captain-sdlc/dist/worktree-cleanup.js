@@ -2,13 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
+import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { LifecycleStore } from "./lifecycle.js";
 import { assertWorktreeBinding, gateRunner, git, gitRaw, primaryRepositoryRoot, removeVerifiedWorktree } from "./workspace.js";
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { outputRoot } from "./output-retention.js";
 import { WorktreeCompaction } from "./worktree-compaction.js";
 import { ordinaryStorageMutationId } from "./storage-activity.js";
+export const dirtyRetirementSourceReason = "Source worktree must be clean before retirement. Local changes were detected.";
 const digest = (value) => createHash("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 const same = (a, b) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 const within = (root, child) => { const relative = path.relative(path.resolve(root), path.resolve(child)); return relative === "" || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)); };
@@ -59,7 +60,7 @@ async function readOptional(root, bucket, id) {
     }
 }
 /** A removal receipt is useful only while its retained report bytes still authenticate. */
-export async function readWorktreeCleanupCompletion(dataRoot, registration, head) {
+export async function readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval) {
     const id = cleanupId(registration, head), completion = await readOptional(dataRoot, "worktree-cleanup-completions", id);
     if (!completion)
         return undefined;
@@ -67,8 +68,67 @@ export async function readWorktreeCleanupCompletion(dataRoot, registration, head
     if (completion.schema_version !== 1 || completion.cleanup_id !== id || completion.worktree !== registration.worktree_path || completion.head !== head ||
         completion.plan_sha256 !== digest(plan) || plan.cleanup_id !== id || digest(plan.registration) !== digest(registration) || plan.head !== head)
         throw new Error("signed worktree cleanup receipt binding is invalid");
+    if (externalApproval)
+        await assertApprovedPlan(plan, externalApproval);
     await validateArchive(dataRoot, plan);
     return completion;
+}
+async function assertApprovedPlan(plan, approval) {
+    const { target, evidence } = approval;
+    if (!same(plan.target_worktree, target.topLevel) || !same(plan.target_common_git_dir, target.commonGitDir) ||
+        plan.target_branch !== target.branch || digest(plan.evidence) !== digest(evidence) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(plan.target_head)) {
+        throw new Error("Cleanup journal differs from the approved external destination or evidence.");
+    }
+    await git(["--no-lazy-fetch", "merge-base", "--is-ancestor", target.head, plan.target_head], target.topLevel);
+}
+export function externalRetirementBucket(commonGitDir) {
+    const scope = process.platform === "win32" ? path.resolve(commonGitDir).toLowerCase() : path.resolve(commonGitDir);
+    return `external-retirements-${digest(JSON.stringify(scope))}`;
+}
+async function assertExternalEvidencePreserved(dataRoot, plan, target) {
+    const bucket = externalRetirementBucket(plan.registration.common_git_dir);
+    const names = await readdir(path.join(dataRoot, bucket)).catch(error => {
+        if (missing(error))
+            return [];
+        throw error;
+    });
+    for (const name of names) {
+        const id = /^([a-f0-9]{64})\.json$/.exec(name)?.[1];
+        if (!id)
+            continue;
+        const record = await readAuthorizedReadOnly(dataRoot, bucket, id);
+        if (digest(record.registration) !== digest(plan.registration) || record.source.head !== plan.head)
+            continue;
+        try {
+            if (record.schema_version !== 1 || record.operation_id !== id || record.operation !== "external-registered-worktree-retirement" ||
+                !same(record.approval.target.gitDir, target.gitDir))
+                throw new Error("External retirement destination binding differs.");
+            await assertApprovedPlan(plan, record.approval);
+        }
+        catch (error) {
+            throw new Error(`Signed external retirement ${id} requires its exact destination and evidence before this checkout can be removed.`, { cause: error });
+        }
+    }
+}
+export async function readExternalCleanupDisposition(dataRoot, registration, head, target, evidencePaths) {
+    const cleanup = await readWorktreeCleanupCompletion(dataRoot, registration, head);
+    if (!cleanup)
+        return;
+    const plan = await readAuthorized(dataRoot, "worktree-cleanup-plans", cleanup.cleanup_id);
+    if (digest(plan) !== cleanup.plan_sha256)
+        throw new Error("Verified cleanup archive plan changed during external reconciliation.");
+    await assertApprovedPlan(plan, { target, evidence: plan.evidence });
+    for (const requested of evidencePaths) {
+        const name = relativeFile(requested.replace(/\/$/, ""));
+        if (!plan.evidence.some(file => file.relative === name || file.relative.startsWith(name + "/"))) {
+            throw new Error(`Existing cleanup archive does not contain the approved evidence: ${name}`);
+        }
+    }
+    if (await exists(registration.worktree_path) || await exists(registration.git_dir) ||
+        (await registeredTrees(target.topLevel)).some(tree => same(tree.path, registration.worktree_path))) {
+        throw new Error("The exact externally completed checkout or its administration directory still exists.");
+    }
+    return { cleanup, evidence: plan.evidence };
 }
 async function validateArchive(dataRoot, plan) {
     for (const item of plan.evidence) {
@@ -166,8 +226,15 @@ async function collectEvidence(root, requested) {
 function evidenceManifest(files) {
     return files.map(([relative, content]) => ({ relative, sha256: digest(content), bytes: content.length }));
 }
-async function archiveEvidence(dataRoot, id, root, requested) {
+export async function captureWorktreeCleanupEvidence(root, requested) {
+    return evidenceManifest(await collectEvidence(root, requested));
+}
+async function archiveEvidence(dataRoot, id, root, requested, approved, assertEvidence) {
     const files = await collectEvidence(root, requested);
+    const manifest = evidenceManifest(files);
+    if (approved && digest(manifest) !== digest(approved))
+        throw new Error("Source evidence changed after external retirement was authorized.");
+    await assertEvidence?.(manifest);
     for (const [relative, content] of files) {
         const full = path.join(evidenceDirectory(dataRoot, id), relative);
         await safeAncestors(full);
@@ -179,7 +246,7 @@ async function archiveEvidence(dataRoot, id, root, requested) {
         else
             await writeFile(full, content, { flag: "wx", mode: 0o600 });
     }
-    return evidenceManifest(files);
+    return manifest;
 }
 async function registeredTrees(root) {
     return (await git(["worktree", "list", "--porcelain"], root)).split(/\r?\n\r?\n/).map(block => ({
@@ -311,7 +378,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
     const target = await assertWorktreeBinding(targetWorktree);
     const compaction = new WorktreeCompaction(dataRoot);
     for (const candidate of candidates) {
-        const registration = candidate.registration, root = registration.worktree_path, head = candidate.head, id = cleanupId(registration, head);
+        const { registration, head, externalApproval } = candidate, root = registration.worktree_path, id = cleanupId(registration, head);
         const held = [];
         try {
             if (candidate.retentionReason)
@@ -378,7 +445,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
             if ((await compaction.pendingOwners(registration.common_git_dir)).some(owner => same(owner.worktreePath, root))) {
                 throw new Error("Pending retained-storage compaction must be resolved before retiring this worktree. Retry its lifecycle recovery.");
             }
-            const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head);
+            const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
             if (prior) {
                 if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root)))
                     throw new Error("a checkout reappeared after cleanup; preserve its replacement identity");
@@ -388,6 +455,8 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 continue;
             }
             const plan = await readOptional(dataRoot, "worktree-cleanup-plans", id);
+            if (plan && externalApproval)
+                await assertApprovedPlan(plan, externalApproval);
             if (!await exists(root)) {
                 if (!plan || digest(plan.registration) !== digest(registration) || plan.head !== head || !same(plan.target_worktree, targetWorktree) ||
                     (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root)))
@@ -396,7 +465,7 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 const completion = { schema_version: 1, cleanup_id: id, plan_sha256: digest(plan), worktree: root, head };
                 await assertFences();
                 await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id, completion);
-                await readWorktreeCleanupCompletion(dataRoot, registration, head);
+                await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
                 result.removed_worktrees.push(root);
                 (result.removed_heads ??= {})[root] = head;
                 result.evidence_root = path.join(dataRoot, "worktree-evidence");
@@ -405,7 +474,9 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
             const validate = async () => {
                 await assertFences();
                 await completedOwners(dataRoot, root, registration.intent_id, registration.common_git_dir);
-                await assertWorktreeBinding(root, registration.branch, registration.common_git_dir, head, true, registration.git_dir);
+                await assertWorktreeBinding(root, registration.branch, registration.common_git_dir, head, false, registration.git_dir);
+                if (await git(["status", "--porcelain"], root))
+                    throw new Error(dirtyRetirementSourceReason);
                 for (const marker of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer", "index.lock"]) {
                     if (await exists(path.join(registration.git_dir, marker)))
                         throw new Error(`worktree has an unfinished Git operation or lock: ${marker}`);
@@ -431,10 +502,11 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
             }
             else {
                 await assertFences();
-                const evidence = await archiveEvidence(dataRoot, id, root, evidencePaths);
-                await assertFences();
-                removal = await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-plans", id, { schema_version: 1, cleanup_id: id, registration, head,
+                const planFor = (evidence) => ({ schema_version: 1, cleanup_id: id, registration, head,
                     target_worktree: path.resolve(targetWorktree), target_branch: target.branch, target_common_git_dir: target.commonGitDir, target_head: target.head, evidence });
+                const evidence = await archiveEvidence(dataRoot, id, root, evidencePaths, externalApproval?.evidence, manifest => assertExternalEvidencePreserved(dataRoot, planFor(manifest), target));
+                await assertFences();
+                removal = await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-plans", id, planFor(evidence));
             }
             // Normal Git removal protects tracked/untracked dirt and registered locks. Never force deletion.
             const pinnedRemoval = removal;
@@ -447,12 +519,13 @@ export async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candi
                 }
                 await safeAncestors(root);
                 await assertFences();
+                await assertExternalEvidencePreserved(dataRoot, pinnedRemoval, target);
             });
             if (await exists(root) || (await registeredTrees(targetWorktree)).some(tree => same(tree.path, root)))
                 throw new Error("Git did not complete the exact worktree removal");
             await assertFences();
             await putAuthorizedOnceExact(dataRoot, "worktree-cleanup-completions", id, { schema_version: 1, cleanup_id: id, plan_sha256: digest(removal), worktree: root, head });
-            await readWorktreeCleanupCompletion(dataRoot, registration, head);
+            await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
             result.removed_worktrees.push(root);
             (result.removed_heads ??= {})[root] = head;
             result.evidence_root = path.join(dataRoot, "worktree-evidence");
