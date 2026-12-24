@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Discover signed tasks before Begin, unpublished Git branches, exact hosted draft bindings, and unresolved acceptance and retirement after integration (v0.19.0).
+- Support bounded recovery inventories and authorized draft publication with write-ahead receipts for branch updates, draft creation and checkpoint comments (v0.19.0).
+- Verify meaningful local checkpoint commits at their exact revision before authorized draft publication, and retain checkpoint status through pause and resume (v0.19.0).
+
 ### Changed
 
 - Isolate paired-startup recovery to one hydrated asset and allow more time for the full hosted Windows release suite (v0.18.2).

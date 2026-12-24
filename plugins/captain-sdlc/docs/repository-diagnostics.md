@@ -1,5 +1,48 @@
 # Repository diagnostics and recovery
 
+## Reconcile a repository from a fresh session
+
+Run `reconcile` from the installed plugin. The original `audit` command is an alias. The installed `captain_repository_audit` MCP tool accepts the same checkout and target, plus `hosted` and `inventory_roots`.
+
+```powershell
+node "$captainPlugin/scripts/repository-diagnostics.mjs" reconcile --checkout "$repo" --target-ref refs/heads/dev
+node "$captainPlugin/scripts/repository-diagnostics.mjs" reconcile --checkout "$repo" --target-ref refs/remotes/origin/dev --hosted
+node "$captainPlugin/scripts/repository-diagnostics.mjs" reconcile --checkout "$repo" --inventory-root "$referenceRoot" --inventory-root "$retainedCloneRoot"
+```
+
+Local-only diagnostics work in ordinary Git repositories and signed projects. A missing authority store leaves Git evidence visible with incomplete ownership coverage. A remote-tracking ref is a cached comparison pin. `--hosted` reads the configured GitHub origin through the authenticated provider. A partial listing, denial or lost connectivity retains the last available observation with an explicit coverage state. Hosted observations in a running process are shared and reused for up to 30 seconds.
+
+The Begin and Resume response includes a bounded `reconciliation` summary before a new checkout is allocated or the retained task resumes. `awaiting_begin` identifies a signed request without a worktree. `legacy_branches` lists unassigned local branches whose tips are outside the observed primary ref, including branches between checkouts. Expand the summary with the operator audit to see exact source, target, local and published revisions, integration and acceptance, and signed retirement obligations.
+
+A short request such as “let’s work on water performance” can use the existing signed Begin workflow without a plan marker or external ticket. The prompt hook supplies the exact source event for the task adapter. A larger work order can carry the original text and an optional `plan_reference` label and SHA-256. Use `plan_paths` for approved plan files already committed in the repository. Typed `external_task_ref` values are optional local references.
+
+For example, a signed task can have local head A and published head B while the tested head is C. The audit keeps those revisions separate and reports the next publication or verification step. A task with a signed integrated commit and unfinished device QA remains visible after its checkout retires through its task, integration and acceptance evidence.
+
+To continue a known task, call `captain_intent_lookup` with the exact ID or scoped label. For a compatible signed handoff, make the resume request through your client or call `captain_issue_intent` with `action: "resume"` and the existing `resume_of` selector. Apply the returned one-time token using `captain_resume_implementation`. Review ambiguous ownership through the full audit before requesting a takeover.
+
+Optional `CAPTAIN_RECONCILIATION_HOSTED=1` lets the local runtime check the signed draft's repository, PR and current heads during Begin and Resume. A changed or closed draft is reported as blocked. If a refresh fails, the summary retains any blocker from the last observed hosted state and labels the observation stale. Startup has a bounded wait so unrelated work can proceed with incomplete hosted evidence. `--inventory-root` accepts exact authorized directories on any volume and checks direct children for Git markers and supported archive manifests. A root at the drive boundary, an inaccessible root, a missing proof file or an unbound displaced Git marker yields an explicit gap. Inventory preserves all of the observed source data. Use the separate CAP-001 workflow to retire a verified source or recover an existing retirement obligation.
+
+## Draft publication and retry
+
+Use the existing review and push route in shared repositories. `captain_publish_draft` supports `preview: true` for the exact repository, run, source head, expected remote head, target head and explicitly publishable draft text. For a manually created PR, include its exact `existing_pull_number` to bind it after confirmation. The tool verifies the repository origin, signed task ownership and exact observed PR. A protected or shared workflow keeps its existing publication, review and merge gates.
+
+Solo repositories can commit `.captain-sdlc/publication-policy.json` before Begin. The signed base pins the policy, and Captain compares it with the current local integration target before a write. Local-only mode preserves local work. A missing configuration uses manual mode.
+
+```json
+{
+  "schema_version": 1,
+  "mode": "solo",
+  "repository": { "id": 123456789, "fullName": "example/project" },
+  "target_ref": "refs/heads/dev"
+}
+```
+
+Before a prolonged check, pause or handoff, use the existing scoped `captain_commit` workflow to retain meaningful progress. Use `final: false` for a checkpoint that leaves the task in implementation. Verify the exact clean commit with `captain_verify_checkpoint`, passing its full `expected_head` and a captured `ticket`, `feature-smoke` or `affected-regression` scope. Captain records local verification separately from full proof. A failed local check retains the result and leaves the source unpublished. When an immediate stop or an earlier phase precludes an authorized commit, Pause retains the worktree and reports the unpublished state and next action.
+
+For first publication, preview `captain_publish_draft` and review its exact `approval_digest` and public text. Capture `Approve draft publication <digest>` through the repository-bound Codex prompt hook. Retry with the same arguments and `preview: false`. In configured solo mode that action also binds the reviewed publication selection for prompt automatic publication of the first substantive, locally verified checkpoint. Restore an uncertain publication by reconciling its exact signed attempt. Captain checks authenticated host state before advancing and keeps the attempt visible when the effect cannot be verified. When the published or target head changes, inspect the audit evidence and select the current exact revision before proposing another write.
+
+Draft body creation uses only the reviewed public fields. Checkpoints append Captain comments, preserving human edits to the body and discussion. An explicit local-only disposition leaves the task discoverable without publication. On Resume, Captain returns the retained task, branch, local checkpoint and publication status. Reconcile an interrupted attempt before creating or advancing anything. A deliberately closed PR stays closed. Readiness and integration use the signed draft number and remain subject to full proof, protected review, Merge Prep and Merge Back.
+
 The diagnostics read signed Captain evidence and local Git state. They produce no lease, commit, stash, fetch, retirement, or merge. Keep the full intent ID for operations and use the task label to identify the work.
 
 ## CV1 destination preflight

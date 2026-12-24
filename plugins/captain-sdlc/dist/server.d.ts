@@ -1,6 +1,6 @@
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
 import { z } from "zod";
-import { LifecycleStore, type HitlCheck, type Run } from "./lifecycle.js";
+import { LifecycleStore, checkpointStatus, type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
 import { git } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, loadPolicy, prepareMerge, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity } from "./workspace.js";
 export declare const taskIdSchema: z.ZodString;
@@ -30,6 +30,8 @@ export type CaptainIssueIntentArgs = {
     action?: "start" | "resume";
     request_kind?: "instruction" | "goal";
     source_request_id?: string;
+    plan_reference?: PlanReference;
+    external_task_ref?: ExternalTaskReference;
 };
 export type CaptainBeginDependencies = {
     repositoryIdentity: typeof repositoryIdentity;
@@ -38,7 +40,126 @@ export type CaptainBeginDependencies = {
     storageDataRoot?: string;
     afterStage?: (stage: CaptainBeginStage) => Promise<void>;
 };
-export declare function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies?: CaptainBeginDependencies): Promise<Run>;
+export declare function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies?: CaptainBeginDependencies): Promise<{
+    external_retirement_recovery?: {
+        operation_id: string;
+        state: "complete" | "blocked";
+        reason?: string;
+        next_action?: string;
+        evidence_root?: string;
+    }[] | {
+        state: string;
+        reason: string;
+    }[] | undefined;
+    compaction_recovery?: {
+        operations: {
+            intentId: string;
+            report: import("./lifecycle-storage.js").RetainedStorageReport;
+        }[];
+    } | {
+        error: string;
+    } | undefined;
+    retirement_recovery?: {
+        operations: import("./merge-workflow.js").RetirementRecovery[];
+    } | {
+        error: string;
+    } | undefined;
+    reconciliation?: {
+        hosted: {
+            observed_pull_requests?: number | undefined;
+            observed_at?: string | undefined;
+            state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+        };
+        observed_at: string;
+        coverage: "verified" | "incomplete";
+        observations: string[];
+        task_count: number;
+        legacy_branch_count: number;
+        tasks: (import("./repository-audit.js").ContinuityEvidence & {
+            task_id?: string;
+            ref?: string;
+            head?: string;
+            evidence_digest?: string;
+            state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            next_action: string;
+            pending_publication_attempts?: string[];
+            local_checkpoint?: ReturnType<typeof checkpointStatus>;
+            publication_receipt?: ReturnType<typeof import("./repository-audit.js").draftPublicationReceipt>;
+            live_pull_head?: string;
+            live_branch_head?: string;
+        })[];
+        legacy_branches: {
+            ref: string;
+            head: string;
+            state: "unassigned";
+            next_action: string;
+        }[];
+        last_verified_snapshot?: {
+            observed_at: string;
+            tasks: (import("./repository-audit.js").ContinuityEvidence & {
+                task_id?: string;
+                ref?: string;
+                head?: string;
+                evidence_digest?: string;
+                state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                next_action: string;
+                pending_publication_attempts?: string[];
+                local_checkpoint?: ReturnType<typeof checkpointStatus>;
+                publication_receipt?: ReturnType<typeof import("./repository-audit.js").draftPublicationReceipt>;
+                live_pull_head?: string;
+                live_branch_head?: string;
+            })[];
+            legacy_branches: {
+                ref: string;
+                head: string;
+                state: "unassigned";
+                next_action: string;
+            }[];
+        };
+    } | undefined;
+    storage_compaction?: import("./lifecycle-storage.js").RetainedStorageReport;
+    user_request?: import("./user-request.js").UserRequestStatus;
+    checkpoint?: import("./lifecycle.js").CheckpointStatus;
+    schemaVersion: 1 | 2;
+    revision: number;
+    previousRevisionSha256?: string;
+    runId: string;
+    operationToken: string;
+    intentId: string;
+    sessionId: string;
+    turnId: string;
+    activationToken?: string;
+    taskId?: string;
+    objective: string;
+    projectRoot: string;
+    worktreePath: string;
+    baseHead: string;
+    branch: string;
+    targetBranch?: string;
+    commonGitDir: string;
+    gitDir: string;
+    leaseId?: string;
+    leaseToken?: string;
+    sessionLeaseId?: string;
+    sessionLeaseToken?: string;
+    profile: import("./lifecycle.js").Profile;
+    visualRequired: boolean;
+    startedAt: string;
+    phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+    status: "running" | "paused" | "green" | "red";
+    policy: import("./lifecycle.js").ProjectPolicy;
+    documentationScope?: import("./documentation-scope.js").DocumentationScope;
+    taskTicket?: import("./lifecycle.js").TaskTicket;
+    preparedMerges?: import("./workspace.js").PreparedMerge[];
+    mutationOperation?: import("./lifecycle.js").WorktreeMutationOperation;
+    commitOperation?: import("./lifecycle.js").CommitOperation;
+    preparedCommit?: import("./lifecycle.js").PreparedCommit;
+    terminalCommit?: import("./lifecycle.js").TerminalCommit;
+    committedState?: import("./lifecycle.js").SourceState;
+    accountedCommit?: import("./lifecycle.js").AccountedCommit;
+    continuityState?: import("./lifecycle.js").SourceState;
+    evidence: Array<Record<string, unknown>>;
+}>;
 export { captainCancelFailedBegin };
 export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
     activeRuns: Pick<Run, "status" | "intentId" | "branch" | "projectRoot" | "worktreePath" | "phase" | "sessionId" | "turnId" | "taskId">[];
@@ -59,6 +180,7 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
         evidenceCount: number;
         storage_compaction?: import("./lifecycle-storage.js").RetainedStorageReport;
         user_request?: import("./user-request.js").UserRequestStatus;
+        checkpoint?: import("./lifecycle.js").CheckpointStatus;
         schemaVersion: 1;
         intentId: string;
         runId: string;
@@ -83,7 +205,19 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
         redirectPrompt?: string;
     }[];
 }>;
-export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, action, request_kind, source_request_id }: CaptainIssueIntentArgs): Promise<{
+export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs): Promise<{
+    intent_id: string;
+    intent: {
+        intent_id: string;
+        short_id: string;
+        project: string;
+        title: string;
+        milestone: string | undefined;
+        label: string;
+    };
+    existing_owner: boolean;
+    next_action: string;
+} | {
     resume_instruction: string;
     intent_id: string;
     intent: {
@@ -95,6 +229,8 @@ export declare function captainIssueIntent(store: LifecycleStore, { session_id, 
         label: string;
     };
     user_request: import("./user-request.js").UserRequestStatus;
+    existing_owner?: undefined;
+    next_action?: undefined;
 } | {
     begin_instruction: string;
     intent_id: string;
@@ -107,6 +243,8 @@ export declare function captainIssueIntent(store: LifecycleStore, { session_id, 
         label: string;
     };
     user_request: import("./user-request.js").UserRequestStatus;
+    existing_owner?: undefined;
+    next_action?: undefined;
 }>;
 export type CaptainCommitArgs = {
     intent_id: string;
@@ -120,8 +258,105 @@ export type CaptainResumeDependencies = {
     assertWorktreeBinding: typeof assertWorktreeBinding;
     git: typeof git;
     commitEvidence: typeof commitEvidence;
+    continuityDataRoot?: string;
 };
-export declare function captainResume(store: LifecycleStore, resumeIntentId: string, dependencies?: CaptainResumeDependencies, client?: ClientOwnerArgs): Promise<Run>;
+export declare function captainResume(store: LifecycleStore, resumeIntentId: string, dependencies?: CaptainResumeDependencies, client?: ClientOwnerArgs): Promise<{
+    storage_compaction?: import("./lifecycle-storage.js").RetainedStorageReport;
+    reconciliation?: {
+        hosted: {
+            observed_pull_requests?: number | undefined;
+            observed_at?: string | undefined;
+            state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+        };
+        observed_at: string;
+        coverage: "verified" | "incomplete";
+        observations: string[];
+        task_count: number;
+        legacy_branch_count: number;
+        tasks: (import("./repository-audit.js").ContinuityEvidence & {
+            task_id?: string;
+            ref?: string;
+            head?: string;
+            evidence_digest?: string;
+            state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            next_action: string;
+            pending_publication_attempts?: string[];
+            local_checkpoint?: ReturnType<typeof checkpointStatus>;
+            publication_receipt?: ReturnType<typeof import("./repository-audit.js").draftPublicationReceipt>;
+            live_pull_head?: string;
+            live_branch_head?: string;
+        })[];
+        legacy_branches: {
+            ref: string;
+            head: string;
+            state: "unassigned";
+            next_action: string;
+        }[];
+        last_verified_snapshot?: {
+            observed_at: string;
+            tasks: (import("./repository-audit.js").ContinuityEvidence & {
+                task_id?: string;
+                ref?: string;
+                head?: string;
+                evidence_digest?: string;
+                state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                next_action: string;
+                pending_publication_attempts?: string[];
+                local_checkpoint?: ReturnType<typeof checkpointStatus>;
+                publication_receipt?: ReturnType<typeof import("./repository-audit.js").draftPublicationReceipt>;
+                live_pull_head?: string;
+                live_branch_head?: string;
+            })[];
+            legacy_branches: {
+                ref: string;
+                head: string;
+                state: "unassigned";
+                next_action: string;
+            }[];
+        };
+    } | undefined;
+    checkpoint?: import("./lifecycle.js").CheckpointStatus;
+    user_request?: import("./user-request.js").UserRequestStatus;
+    schemaVersion: 1 | 2;
+    revision: number;
+    previousRevisionSha256?: string;
+    runId: string;
+    operationToken: string;
+    intentId: string;
+    sessionId: string;
+    turnId: string;
+    activationToken?: string;
+    taskId?: string;
+    objective: string;
+    projectRoot: string;
+    worktreePath: string;
+    baseHead: string;
+    branch: string;
+    targetBranch?: string;
+    commonGitDir: string;
+    gitDir: string;
+    leaseId?: string;
+    leaseToken?: string;
+    sessionLeaseId?: string;
+    sessionLeaseToken?: string;
+    profile: import("./lifecycle.js").Profile;
+    visualRequired: boolean;
+    startedAt: string;
+    phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+    status: "running" | "paused" | "green" | "red";
+    policy: import("./lifecycle.js").ProjectPolicy;
+    documentationScope?: import("./documentation-scope.js").DocumentationScope;
+    taskTicket?: import("./lifecycle.js").TaskTicket;
+    preparedMerges?: import("./workspace.js").PreparedMerge[];
+    mutationOperation?: import("./lifecycle.js").WorktreeMutationOperation;
+    commitOperation?: import("./lifecycle.js").CommitOperation;
+    preparedCommit?: import("./lifecycle.js").PreparedCommit;
+    terminalCommit?: import("./lifecycle.js").TerminalCommit;
+    committedState?: import("./lifecycle.js").SourceState;
+    accountedCommit?: import("./lifecycle.js").AccountedCommit;
+    continuityState?: import("./lifecycle.js").SourceState;
+    evidence: Array<Record<string, unknown>>;
+}>;
 export type CaptainCommitDependencies = {
     applyPreparedCommit: typeof applyPreparedCommit;
     assertWorktreeBinding: typeof assertWorktreeBinding;

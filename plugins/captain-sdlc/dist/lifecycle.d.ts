@@ -98,6 +98,14 @@ export type ProjectPolicy = {
     sourceManifestExcludes?: string[];
     sourceManifestRootFileExcludes?: string[];
 };
+export type PlanReference = {
+    label: string;
+    sha256: string;
+};
+export type ExternalTaskReference = {
+    provider: string;
+    key: string;
+};
 export type Intent = {
     issuedAt?: string;
     intentId: string;
@@ -115,6 +123,9 @@ export type Intent = {
     resumeOf?: string;
     targetBranch?: string;
     targetOid?: string;
+    commonGitDir?: string;
+    planReference?: PlanReference;
+    externalTaskReference?: ExternalTaskReference;
 };
 export type BeginOperation = {
     schemaVersion: 1;
@@ -189,6 +200,7 @@ export type ResumeOperation = {
 export type PauseHandoff = {
     storage_compaction?: RetainedStorageReport;
     user_request?: UserRequestStatus;
+    checkpoint?: CheckpointStatus;
     schemaVersion: 1;
     intentId: string;
     runId: string;
@@ -281,6 +293,7 @@ export type TaskTicket = {
 export type Run = {
     storage_compaction?: RetainedStorageReport;
     user_request?: UserRequestStatus;
+    checkpoint?: CheckpointStatus;
     schemaVersion: 1 | 2;
     revision: number;
     previousRevisionSha256?: string;
@@ -321,7 +334,7 @@ export type Run = {
     continuityState?: SourceState;
     evidence: Array<Record<string, unknown>>;
 };
-export type BeginInput = Omit<Run, "storage_compaction" | "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
+export type BeginInput = Omit<Run, "storage_compaction" | "documentationScope" | "user_request" | "checkpoint" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
 export type CommitEvidence = {
     head: string;
     tree?: string;
@@ -409,6 +422,36 @@ export declare function effectiveGateDisclosure(run: Run): {
     };
     phaseAcceptance: string;
 };
+export declare const checkpointScopes: readonly ["ticket", "feature-smoke", "affected-regression"];
+type CheckpointScope = typeof checkpointScopes[number];
+type CheckpointKind = "phase" | "final_candidate";
+type ObservedCheckpointSource = Pick<SourceState, "head" | "tree" | "status">;
+export type CheckpointVerification = {
+    kind: "checkpoint_verification";
+    checkpointKind: CheckpointKind;
+    head: string;
+    tree: string;
+    scope: CheckpointScope;
+    commandSha256: string;
+    exitCode: number;
+    sourceManifest?: string;
+    ticketFilter?: string;
+    policyCommandSha256?: string;
+};
+export type CheckpointStatus = {
+    kind: CheckpointKind | "none";
+    head?: string;
+    tree?: string;
+    verification: "unverified" | "failed" | "passed";
+    full_proof: boolean;
+    worktree: "unobserved" | "clean" | "dirty" | "different";
+    observed_head?: string;
+    observed_tree?: string;
+    operation_pending: boolean;
+    verification_receipt?: CheckpointVerification;
+    next_action: string;
+};
+export declare function checkpointStatus(run: Run, source?: ObservedCheckpointSource): CheckpointStatus;
 export declare class LifecycleStore {
     private readonly dataRoot;
     private readonly runner;
@@ -502,9 +545,9 @@ export declare class LifecycleStore {
         target_worktree_matches: boolean;
         target_ref_matches: boolean;
         issuance: "verified" | "missing_or_mismatched";
-        reservation: "absent" | "verified" | "mismatched";
-        repository_checkpoint: "absent" | "verified" | "mismatched";
-        lease_checkpoint: "absent" | "verified" | "mismatched";
+        reservation: "verified" | "absent" | "mismatched";
+        repository_checkpoint: "verified" | "absent" | "mismatched";
+        lease_checkpoint: "verified" | "absent" | "mismatched";
         stage: string;
         target_lease: {
             state: "held" | "released" | "absent";
@@ -548,6 +591,7 @@ export declare class LifecycleStore {
     releaseBeginTargetLeaseAtGeneration(leaseId: string, intentId: string, leaseToken: string, expectedRevision: number, resourceGeneration: string): Promise<void>;
     private assertBeginNotCancelled;
     markIntent(intent: Intent): Promise<void>;
+    claimScopedTaskIntent(candidate: Intent): Promise<Intent>;
     issueIdempotentIntent(request: {
         sessionId: string;
         turnId: string;
@@ -561,12 +605,15 @@ export declare class LifecycleStore {
         action?: string;
         requestKind?: "instruction" | "goal";
         sourceRequestId?: string;
+        planReference?: PlanReference;
+        externalTaskReference?: ExternalTaskReference;
     }, factory: () => Promise<Intent>): Promise<Intent>;
     recordUserAuthorization(input: Parameters<typeof recordUserAuthorizations>[1]): Promise<import("./user-authorization.js").AuthorizationReceipt[]>;
     userAuthorizations(query: AuthorizationQuery): Promise<{
         receipts: import("./user-authorization.js").AuthorizationReceipt[];
         guidance: string;
     }>;
+    draftPublicationRun(intentId: string, sessionId: string): Promise<Run>;
     recordUserRequest(input: UserRequestInput): Promise<import("./user-request.js").UserRequestReceipt>;
     userRequests(query: UserRequestQuery): Promise<UserRequestStatus>;
     userRequestSource(query: UserRequestSourceQuery): Promise<import("./user-request-source.js").UserRequestSourceReceipt | undefined>;
@@ -702,6 +749,7 @@ export declare class LifecycleStore {
     completedCommitFor(intentId: string, request: CommitOperationRequest): Promise<Run | undefined>;
     finishTerminalCommit(intentId: string, requestSha256: string): Promise<Run>;
     runCheck(intentId: string, scope: string, ticketFilter?: string): Promise<Run>;
+    verifyCheckpoint(intentId: string, expectedHead: string, scope: string, ticketFilter?: string): Promise<Run>;
     prove(intentId: string): Promise<Run>;
     private proveAttempt;
     private nativeReleaseIntent;
@@ -713,7 +761,7 @@ export declare class LifecycleStore {
         humanFeedback: string;
     }): Promise<Run>;
     recordHitlFeedback(intentId: string, input: HitlFeedbackInput): Promise<Run>;
-    status(intentId: string): Promise<Run>;
+    status(intentId: string, source?: ObservedCheckpointSource): Promise<Run>;
     acquireTargetLease(intentId: string, commonGitDir: string, targetBranch: string, targetOid: string): Promise<{
         leaseId: string;
         leaseToken: `${string}-${string}-${string}-${string}-${string}`;

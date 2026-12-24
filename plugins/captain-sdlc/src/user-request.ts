@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import { shortImplementationScope } from "./intent.js";
 import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
 import { git } from "./workspace.js";
 
@@ -168,7 +169,7 @@ function classify(input: UserRequestInput, candidates: string[], history: UserRe
       return { decision: "expressed", basis: approval ? "explicit_approval" : "continuation", ...inherited };
     return { decision: "unclear", ...inherited };
   }
-  const instruction = meaningful.some(line => !discussion.test(line) && (direct.test(line) || conditionalAction.test(line)));
+  const instruction = Boolean(shortImplementationScope(input.prompt)) || meaningful.some(line => !discussion.test(line) && (direct.test(line) || conditionalAction.test(line)));
   const goal = input.requestKind === "goal" && meaningful.length > 0 && meaningful.every(line =>
     !discussion.test(line) && !/[?]\s*$/.test(line));
   if (instruction || goal) {

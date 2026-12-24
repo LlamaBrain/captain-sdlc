@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { draftPublicationCorrelation } from "./draft-publication.js";
 const apiVersion = "2022-11-28";
 const requestTimeout = 30_000;
 const maxResponseBytes = 8 * 1024 * 1024;
@@ -170,11 +171,17 @@ export function createGitHubHostTransport(invoke = runGhApi) {
                     await delay(50 * 2 ** attempt);
                     continue;
                 }
+                if (method === "POST")
+                    throw new GitHubHostError("indeterminate", "GitHub draft publication outcome is uncertain.");
                 throw method === "PUT" ? indeterminate() : new GitHubHostError("read", "GitHub authenticated read failed");
             }
             const { status, body: result } = readHttp(response.stdout);
-            if (status === 200 && response.exitCode === 0 && result !== undefined)
+            if (status === (method === "POST" ? 201 : 200) && response.exitCode === 0 && result !== undefined)
                 return result;
+            if (method === "POST") {
+                const refused = status !== undefined && [400, 401, 403, 404, 409, 422].includes(status);
+                throw new GitHubHostError(refused ? "refused" : "indeterminate", refused ? "GitHub refused the draft publication action." : "GitHub draft publication outcome is uncertain.", status);
+            }
             if (method === "PUT") {
                 const refusal = status === undefined ? undefined : refusedStatuses.get(status);
                 if (refusal)
@@ -221,9 +228,90 @@ export function createGitHubHostTransport(invoke = runGhApi) {
             typeof commit.sha === "string" && oidPattern.test(commit.sha), "GitHub branch response lacks the exact ref or commit");
         return commit.sha;
     }
+    function draftPull(raw, repository) {
+        const pull = normalizePullRequest(raw, repository);
+        const row = object(raw, "GitHub returned invalid draft metadata");
+        assert(row.body === null || typeof row.body === "string", "GitHub returned an invalid draft body");
+        const body = row.body ?? "";
+        return { number: pull.number, repository, sourceRepository: pull.source.repository,
+            sourceRef: pull.source.ref, targetRef: pull.target.ref, sourceHead: pull.source.head, targetHead: pull.target.head,
+            state: pull.state, draft: pull.draft, body, correlation: draftPublicationCorrelation(body) };
+    }
+    function draftComment(raw) {
+        const row = object(raw, "GitHub returned invalid checkpoint metadata");
+        assertNumber(row.id);
+        assert(typeof row.body === "string", "GitHub returned an invalid checkpoint comment");
+        return { id: row.id, body: row.body, correlation: draftPublicationCorrelation(row.body) };
+    }
     return {
         readPullRequest,
         readTopicHead,
+        draft: {
+            readRef: readTopicHead,
+            async listPulls(repository, sourceRef, targetRef) {
+                const endpoint = await verifyRepository(repository);
+                const owner = repository.fullName.split("/", 1)[0];
+                const query = new URLSearchParams({ state: "all", head: `${owner}:${branchName(sourceRef)}`,
+                    base: branchName(targetRef), per_page: "100", page: "1" });
+                const items = await api("GET", `${endpoint}/pulls?${query}`);
+                assert(Array.isArray(items) && items.length <= 100, "GitHub returned an invalid draft listing");
+                const pulls = items.map(item => draftPull(item, repository));
+                assert(new Set(pulls.map(pull => pull.number)).size === pulls.length, "GitHub draft listing returned duplicate PRs");
+                return { complete: items.length < 100, pulls };
+            },
+            async createDraft(input) {
+                const { repository, sourceRef, targetRef, sourceHead, targetHead, title, body, correlation } = input;
+                assert(draftPublicationCorrelation(body) === correlation && oidPattern.test(sourceHead) && oidPattern.test(targetHead), "Invalid exact GitHub draft request");
+                const [source, target] = await Promise.all([readTopicHead(repository, sourceRef), readTopicHead(repository, targetRef)]);
+                if (source !== sourceHead || target !== targetHead)
+                    throw new GitHubHostError("refused", "GitHub ref pins changed before draft creation.");
+                const endpoint = await verifyRepository(repository);
+                return draftPull(await api("POST", `${endpoint}/pulls`, { head: branchName(sourceRef), base: branchName(targetRef), title, body, draft: true }), repository);
+            },
+            async listComments(repository, pullNumber) {
+                assertNumber(pullNumber);
+                const endpoint = await verifyRepository(repository);
+                const items = await api("GET", `${endpoint}/issues/${pullNumber}/comments?per_page=100&page=1`);
+                assert(Array.isArray(items) && items.length <= 100, "GitHub returned an invalid checkpoint comment listing");
+                const comments = items.map(draftComment);
+                assert(new Set(comments.map(comment => comment.id)).size === comments.length, "GitHub checkpoint listing returned duplicate comments");
+                return { complete: items.length < 100, comments };
+            },
+            async appendComment({ repository, pullNumber, body, correlation }) {
+                assertNumber(pullNumber);
+                assert(draftPublicationCorrelation(body) === correlation, "Invalid exact GitHub checkpoint request");
+                const endpoint = await verifyRepository(repository);
+                return draftComment(await api("POST", `${endpoint}/issues/${pullNumber}/comments`, { body }));
+            },
+        },
+        async observeRepository(fullName) {
+            assert(repositoryPattern.test(fullName) && !/\/(?:\.|\.\.)$/.test(fullName), "Invalid GitHub repository name");
+            const endpoint = "/repos/" + fullName;
+            const [identity, repoResult] = await Promise.all([api("GET", "/user"), api("GET", endpoint)]);
+            const actor = object(identity, "GitHub authentication did not identify a user");
+            assert(typeof actor.id === "number" && Number.isSafeInteger(actor.id) && actor.id > 0, "GitHub authentication did not identify a user");
+            const repository = repositoryFromHost(repoResult);
+            assert(repository.fullName.toLowerCase() === fullName.toLowerCase(), "GitHub observation did not return the configured repository");
+            const [branchPage, pullPage] = await Promise.all([
+                api("GET", `${endpoint}/branches?per_page=100&page=1`),
+                api("GET", `${endpoint}/pulls?state=all&sort=updated&direction=desc&per_page=100&page=1`),
+            ]);
+            assert(Array.isArray(branchPage) && branchPage.length <= 100 && Array.isArray(pullPage) && pullPage.length <= 100, "Invalid bounded GitHub inventory response");
+            const refs = new Set();
+            const branches = branchPage.map(raw => {
+                const item = object(raw, "GitHub repository observation returned an invalid branch");
+                const commit = object(item.commit, "GitHub repository observation lacks a branch commit");
+                assert(typeof item.name === "string" && typeof commit.sha === "string" && oidPattern.test(commit.sha), "GitHub branch ref or head is invalid");
+                const ref = `refs/heads/${item.name}`;
+                branchName(ref);
+                assert(!refs.has(ref), "GitHub inventory returned a duplicate branch");
+                refs.add(ref);
+                return { ref, head: commit.sha };
+            });
+            const pulls = pullPage.map(raw => normalizePullRequest(raw, repository));
+            assert(new Set(pulls.map(pull => pull.number)).size === pulls.length, "GitHub inventory returned a duplicate pull request");
+            return { repository, branches, pulls, complete: branchPage.length < 100 && pullPage.length < 100 };
+        },
         async readCommitTree(repository, oid) {
             assert(oidPattern.test(oid), "GitHub commit verification requires an exact object ID");
             const endpoint = await verifyRepository(repository);
