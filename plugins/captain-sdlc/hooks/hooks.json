@@ -6,7 +6,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/scripts/user-prompt.mjs\"",
-            "commandWindows": "\"${PLUGIN_ROOT}/bin/captain-hook.exe\" \"${PLUGIN_ROOT}/scripts/user-prompt.mjs\""
+            "commandWindows": "try { $hook = Start-Process -FilePath (Join-Path $env:PLUGIN_ROOT 'bin/captain-hook.exe') -ArgumentList ('\"{0}\"' -f (Join-Path $env:PLUGIN_ROOT 'scripts/user-prompt.mjs')) -NoNewWindow -Wait -PassThru -ErrorAction Stop; exit $hook.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
           }
         ]
       }
@@ -17,7 +17,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/scripts/mutation-gate.mjs\"",
-            "commandWindows": "\"${PLUGIN_ROOT}/bin/captain-hook.exe\" \"${PLUGIN_ROOT}/scripts/mutation-gate.mjs\""
+            "commandWindows": "try { $hook = Start-Process -FilePath (Join-Path $env:PLUGIN_ROOT 'bin/captain-hook.exe') -ArgumentList ('\"{0}\"' -f (Join-Path $env:PLUGIN_ROOT 'scripts/mutation-gate.mjs')) -NoNewWindow -Wait -PassThru -ErrorAction Stop; exit $hook.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
           }
         ]
       }
@@ -28,7 +28,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/scripts/completion-gate.mjs\"",
-            "commandWindows": "\"${PLUGIN_ROOT}/bin/captain-hook.exe\" \"${PLUGIN_ROOT}/scripts/completion-gate.mjs\""
+            "commandWindows": "try { $hook = Start-Process -FilePath (Join-Path $env:PLUGIN_ROOT 'bin/captain-hook.exe') -ArgumentList ('\"{0}\"' -f (Join-Path $env:PLUGIN_ROOT 'scripts/completion-gate.mjs')) -NoNewWindow -Wait -PassThru -ErrorAction Stop; exit $hook.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
           }
         ]
       }
