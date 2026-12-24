@@ -18,6 +18,8 @@
 
 ### Fixed
 
+- Integrate the verified task lookup and native Windows retirement fixture fixes with task continuity (v0.19.2).
+- Scope automatic task lookup to the selected Git repository and qualify external retirement fixtures from deep Windows worktrees (v0.18.4).
 - Keep checkpoint projections outside signed status records and preserve exact target-specific task identity and retry generations (v0.19.1).
 - Register the prompt, mutation, and completion hooks in Codex matcher groups, preserve Windows hook process status, and start MCP from the selected installed package (v0.18.3).
 

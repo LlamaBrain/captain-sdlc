@@ -104,7 +104,8 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
   const references = { ...(plan_reference ? { planReference: plan_reference } : {}), ...(external_task_ref ? { externalTaskReference: external_task_ref } : {}) };
   const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, action, requestKind: request_kind, sourceRequestId: source_request_id, ...references, ...(source ? { adapterPrompt } : {}) }, async () => {
   if (!resume_of && task_id && action !== "start") {
-    const selected = (await store.doctor()).activeRuns.filter(run => run.taskId === task_id && path.resolve(run.projectRoot) === path.resolve(project_root));
+    const commonGitDir = path.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
+    const selected = (await store.doctor(commonGitDir)).activeRuns.filter(run => run.taskId === task_id && path.resolve(run.projectRoot) === path.resolve(project_root));
     const candidates = await Promise.all(selected.map(run => store.status(run.intentId)));
     const matching = candidates.filter(run => (run.status !== "green" || isPendingPlanReview(run)) && run.taskId === task_id && path.resolve(run.projectRoot) === path.resolve(project_root));
     if (matching.length > 1) throw new Error("task resume is ambiguous; supply resume_of for the intended run");
@@ -334,7 +335,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessi
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.19.1" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.19.2" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

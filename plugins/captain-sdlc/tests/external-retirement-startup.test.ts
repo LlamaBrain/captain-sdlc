@@ -27,7 +27,8 @@ const proof = "artifacts/report.txt";
 const authorization = "Original operator authorized retirement of the exact integrated registered checkout and retention of its report.";
 
 async function fixture(t: TestContext, lfs = false, enrolled = false) {
-  const scratch = await realpath(fileURLToPath(new URL("../", import.meta.url)));
+  // Keep generated Windows Git directories independent of the package checkout depth.
+  const scratch = await realpath(process.platform === "win32" ? os.tmpdir() : fileURLToPath(new URL("../", import.meta.url)));
   const root = await mkdtemp(path.join(scratch, "external-fixture-"));
   t.after(async () => {
     assert.equal(path.dirname(root), scratch);

@@ -7,6 +7,8 @@ import path from "node:path";
 import * as lifecycle from "../src/lifecycle.js";
 import type { GateRunner, SourceState, StateProbe } from "../src/lifecycle.js";
 import { ensureAuthorizedLease, readAuthorized, readAuthorizedLease, releaseAuthorizedLease, writeAuthorized } from "../src/authority.js";
+import { captainIssueIntent } from "../src/server.js";
+import { git } from "../src/workspace.js";
 
 const temp = () => mkdtemp(path.join(tmpdir(), "captain-codex-"));
 const { checkpointStatus, LifecycleStore } = lifecycle;
@@ -123,14 +125,18 @@ test("final checkpoint verification may fail and retry without satisfying the fu
   assert.deepEqual(f.commands.slice(-4), ["build", "ticket", "smoke", "affected"]);
 });
 
-test("repository-scoped ownership discovery preserves strict validation of its own signed run history", async t => {
+test("repository-scoped intent discovery isolates foreign history and rejects local invalid history", async t => {
   const container = await temp(), foreign = path.join(container, "foreign"), data = path.join(container, "authority");
+  const unrelated = path.join(container, "unrelated");
   t.after(async () => {
     assert.equal(path.dirname(container), path.resolve(tmpdir()));
     assert.ok(path.basename(container).startsWith("captain-codex-"));
     await rm(container, { recursive: true });
   });
   await mkdir(foreign);
+  await mkdir(unrelated);
+  await git(["init", "-b", "main"], foreign);
+  await git(["init", "-b", "main"], unrelated);
   const worktree = path.join(foreign, ".captain-sdlc", "worktrees", "legacy");
   const store = new LifecycleStore(data, runner({}), probe);
   await store.markIntent({ intentId: "foreign-legacy", sessionId: "legacy", turnId: "start", projectRoot: foreign, prompt: "legacy task" });
@@ -143,8 +149,19 @@ test("repository-scoped ownership discovery preserves strict validation of its o
     documentationScope: { schemaVersion: 2 }
   });
   await assert.rejects(store.doctor(), /signed run documentation schema transition/);
-  assert.deepEqual(await store.doctor(path.join(container, "unrelated", ".git")), { activeRuns: [], pausedHandoffs: [] });
+  assert.deepEqual(await store.doctor(path.join(unrelated, ".git")), { activeRuns: [], pausedHandoffs: [] });
   await assert.rejects(store.doctor(run.commonGitDir), /signed run documentation schema transition/);
+  const authorityState = async () => Promise.all(["run-revisions", "lease-revisions"].map(async bucket => {
+    const names = (await readdir(path.join(data, bucket))).sort();
+    return Promise.all(names.map(name => readFile(path.join(data, bucket, name), "utf8")));
+  }));
+  const before = await authorityState();
+  const request = { session_id: "new-session", turn_id: "new-task", prompt: "Implement an independent task", task_id: "NEW" };
+  const issued = await captainIssueIntent(store, { ...request, project_root: unrelated });
+  assert.match(issued.begin_instruction!, /captain_begin_implementation/);
+  await assert.rejects(captainIssueIntent(store, { ...request, project_root: foreign, turn_id: "inspect-foreign" }),
+    /signed run documentation schema transition/);
+  assert.deepEqual(await authorityState(), before);
 });
 
 test("one-time intent starts one idempotent owned run and rejects changed replay arguments", async () => {
