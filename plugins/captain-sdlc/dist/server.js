@@ -7543,9 +7543,9 @@ async function releaseAuthorizedLeaseAtGeneration(root, id2, intentId, leaseToke
     throw new Error("authorized lease release could not establish its exact generation");
   }
 }
-async function readAuthorizedReadOnly(root, bucket3, id2) {
-  const secret = decodeKey(await readFile2(path3.join(root, "authority.key"), "utf8"));
-  const envelope = JSON.parse(await readFile2(path3.join(root, bucket3, `${safe(id2)}.json`), "utf8"));
+async function readAuthorizedReadOnly(root, bucket3, id2, readText = (file) => readFile2(file, "utf8")) {
+  const secret = decodeKey(await readText(path3.join(root, "authority.key"), "key"));
+  const envelope = JSON.parse(await readText(path3.join(root, bucket3, safe(id2) + ".json"), "envelope"));
   if (typeof envelope.tag !== "string" || !/^[0-9a-f]{64}$/i.test(envelope.tag)) throw new Error("Captain authority tag is invalid");
   const expected = Buffer.from(tag(envelope.payload, secret), "hex"), actual = Buffer.from(envelope.tag, "hex");
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw new Error("Captain authority tag is invalid");
@@ -39930,7 +39930,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.19.2" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.20.0" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
