@@ -1,3 +1,5 @@
+import { type AuthorityInventoryEntry } from "./branch-lease-recovery.js";
+import { type SignedDraftAttemptFinding, type SignedDraftPublication } from "./draft-publication.js";
 import { formatIntentDisplay } from "./intent-display.js";
 import { diagnoseMergeTarget } from "./target-diagnostics.js";
 export type RepositoryAuditArgs = {
@@ -5,10 +7,65 @@ export type RepositoryAuditArgs = {
     target_ref?: string;
     session_id?: string;
 };
+export type RepositoryHostedSnapshot = {
+    state: "verified" | "partial" | "stale" | "offline" | "unavailable";
+    repository?: {
+        id: number;
+        fullName: string;
+    };
+    observed_at?: string;
+    branches?: readonly {
+        ref: string;
+        head: string;
+    }[];
+    pull_requests?: readonly {
+        number: number;
+        state: "open" | "closed";
+        draft: boolean;
+        source_repository_id: number | null;
+        source_ref: string;
+        source_head: string;
+        target_ref: string;
+        target_head: string;
+        integrated_head?: string;
+    }[];
+};
+type ObservedRepository = NonNullable<RepositoryHostedSnapshot["repository"]>;
+type ObservedPull = NonNullable<RepositoryHostedSnapshot["pull_requests"]>[number];
+export declare function sameHostedRepository(observed: ObservedRepository | undefined, signed: ObservedRepository): boolean;
+export declare function draftPublicationReceipt(publication: SignedDraftPublication): {
+    repository: import("./hosted-squash.js").HostedRepository;
+    number: number;
+    source_ref: string;
+    target_ref: string;
+    target_head: string;
+    revision: number;
+    observed_at: string;
+};
+export declare function hostedPullBlocker(state: RepositoryHostedSnapshot["state"], pull: {
+    state: ObservedPull["state"];
+    binding?: {
+        source_changed: boolean;
+        target_changed: boolean;
+    } | null;
+} | undefined): "Refresh the hosted observation and recheck the previously observed changed or closed pull request." | "Review the changed hosted binding or closed pull request before any authorized update." | undefined;
+export type ContinuityEvidence = {
+    intent_id: string;
+    local_ref?: string;
+    local_head?: string;
+    last_verified_head?: string;
+    last_published_head?: string;
+    integrated_head?: string;
+    acceptance_pending?: boolean;
+    pending_retirements?: readonly string[];
+};
+export declare function continuityEvidenceDigest(evidence: ContinuityEvidence): string;
 type Verdict = "safe_to_retire" | "preserve_work_first" | "recover_first" | "keep_active" | "unknown";
+type EvidenceRecord = AuthorityInventoryEntry["value"];
 type Target = {
     ref: string;
     oid: string;
+    cache_only?: true;
 };
 type Ref = Target & {
     upstream?: string;
@@ -65,10 +122,20 @@ type Resource = {
     next_action: string;
 };
 type IntentRow = ReturnType<typeof formatIntentDisplay> & {
+    task_id?: string;
     status?: string;
     phase?: string;
     branch?: string;
     checkout?: string;
+    local_head?: string;
+    local_base_head?: string;
+    last_verified_head?: string;
+    intent_cancelled?: true;
+    failure?: {
+        scope: string;
+        exit_code: number;
+        command_sha256?: string;
+    };
     last_verified_activity?: {
         kind: string;
         at?: string;
@@ -91,11 +158,116 @@ type IntentRow = ReturnType<typeof formatIntentDisplay> & {
         revision?: number;
     }>;
 };
+type Unassigned = {
+    observation_id: string;
+    owner: "unassigned";
+    next_action: string;
+};
+type RetirementObligation = {
+    id: string;
+    kind: "merge" | "ordinary" | "external" | "compaction";
+    state: "pending" | "blocked" | "complete" | "unknown";
+    owner_id?: string;
+    source_checkout?: string;
+    source_ref?: string;
+    source_head?: string;
+    target_ref?: string;
+    target_head?: string;
+    integrated_head?: string;
+    blocker?: string;
+    next_action: string;
+    evidence: Array<{
+        bucket: string;
+        id: string;
+        revision?: number;
+    }>;
+};
+export declare function projectHostedObservation(snapshot: RepositoryHostedSnapshot | undefined, operations: EvidenceRecord[], publications: readonly SignedDraftPublication[]): {
+    state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+    source: "unavailable" | "host" | "provider_cache";
+    repository: {
+        id: number;
+        fullName: string;
+    } | undefined;
+    observed_at: string | undefined;
+    branches: {
+        ref: string;
+        head: string;
+    }[] | undefined;
+    pull_requests: {
+        number: number;
+        state: "open" | "closed";
+        draft: boolean;
+        observation_id: string | undefined;
+        source_repository_id: number | null;
+        source_ref: string;
+        source_head: string;
+        target_ref: string;
+        target_head: string;
+        integrated_head: string | undefined;
+        binding: {
+            kind: "signed_draft";
+            intent_id: string;
+            recorded_source_head: string;
+            recorded_target_head: string;
+            source_changed: boolean;
+            target_changed: boolean;
+            merge_id?: undefined;
+        } | {
+            kind: "signed_merge";
+            merge_id: string;
+            recorded_source_head: string;
+            recorded_target_head: string;
+            source_changed: boolean;
+            target_changed: boolean;
+            intent_id?: undefined;
+        } | null;
+        next_action: string;
+    }[];
+    unmatched_pull_requests: number[];
+};
+type ContinuityState = "active" | "awaiting_first_commit" | "awaiting_publication" | "draft" | "ready" | "blocked" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "superseded" | "unknown";
+declare function projectTaskContinuity(checkout: string, intents: IntentRow[], publications: readonly SignedDraftPublication[], attempts: readonly SignedDraftAttemptFinding[], publicationCoverage: boolean, hosted: ReturnType<typeof projectHostedObservation>, retirements: RetirementObligation[], operations: EvidenceRecord[]): Promise<{
+    evidence_digest: string;
+    task_id: string | undefined;
+    state: ContinuityState;
+    next_action: string;
+    local_changes: boolean | undefined;
+    live_branch_head: string | undefined;
+    failure: {
+        scope: string;
+        exit_code: number;
+        command_sha256?: string;
+    } | undefined;
+    live_pull_head: string | undefined;
+    published_comparison: string;
+    publication_state: string;
+    pending_publication_attempts: string[];
+    publication_receipt: {
+        repository: import("./hosted-squash.js").HostedRepository;
+        number: number;
+        source_ref: string;
+        target_ref: string;
+        target_head: string;
+        revision: number;
+        observed_at: string;
+    } | undefined;
+    retirement_obligations: string[];
+    intent_id: string;
+    local_ref: string | undefined;
+    local_head: string | undefined;
+    last_verified_head: string | undefined;
+    last_published_head: string | undefined;
+    integrated_head: string | undefined;
+    acceptance_pending: boolean;
+    pending_retirements: string[];
+}[]>;
 /** Read a repository-scoped inventory. Operator permission is supplied by the
  * trusted transport, never by a session selector in caller arguments. */
-type AuditAccess = {
+export type AuditAccess = {
     operator: boolean;
     afterSnapshot?: () => Promise<void>;
+    hostedSnapshot?: RepositoryHostedSnapshot;
 };
 export declare function auditRepository(dataRoot: string, args: RepositoryAuditArgs, access: AuditAccess): Promise<{
     read_only: true;
@@ -117,14 +289,13 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
     intents: IntentRow[];
     resources: Resource[];
     unmatched_git: {
-        worktrees: Work[];
-        branches: Array<Ref & {
+        worktrees: Array<Work & Unassigned>;
+        branches: Array<Ref & Unassigned & {
             work?: Work;
         }>;
         stashes: Array<{
             oid: string;
-            owner: "unassigned";
-        }>;
+        } & Unassigned>;
         checkpoint_refs: Ref[];
         recorded_missing_checkouts: Array<{
             checkout: string;
@@ -133,6 +304,64 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
     };
     merge_operations: never[];
     target_diagnostics: Awaited<ReturnType<typeof diagnoseMergeTarget>>[];
+    cached_tracking_refs: Array<Target & {
+        cache_only: true;
+    }>;
+    hosted: {
+        state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+        source: "unavailable" | "host" | "provider_cache";
+        repository: {
+            id: number;
+            fullName: string;
+        } | undefined;
+        observed_at: string | undefined;
+        branches: {
+            ref: string;
+            head: string;
+        }[] | undefined;
+        pull_requests: {
+            number: number;
+            state: "open" | "closed";
+            draft: boolean;
+            observation_id: string | undefined;
+            source_repository_id: number | null;
+            source_ref: string;
+            source_head: string;
+            target_ref: string;
+            target_head: string;
+            integrated_head: string | undefined;
+            binding: {
+                kind: "signed_draft";
+                intent_id: string;
+                recorded_source_head: string;
+                recorded_target_head: string;
+                source_changed: boolean;
+                target_changed: boolean;
+                merge_id?: undefined;
+            } | {
+                kind: "signed_merge";
+                merge_id: string;
+                recorded_source_head: string;
+                recorded_target_head: string;
+                source_changed: boolean;
+                target_changed: boolean;
+                intent_id?: undefined;
+            } | null;
+            next_action: string;
+        }[];
+        unmatched_pull_requests: number[];
+    };
+    retirement_obligations: RetirementObligation[];
+    publication_attempts: SignedDraftAttemptFinding[];
+    task_continuity: Awaited<ReturnType<typeof projectTaskContinuity>>;
+    reconciliation_counts: {
+        signed_tasks: null;
+        unassigned_local_scopes: null;
+        signed_drafts: null;
+        local_awaiting_publication: null;
+        unresolved_tasks: null;
+        unassigned_pull_requests: null;
+    };
     changed_during_inspection: boolean;
 } | {
     read_only: true;
@@ -145,6 +374,9 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
     target: Target | null;
     snapshot_at: string;
     summary: {
+        total: null;
+        counts: null;
+    } | {
         total: number;
         counts: {
             safe_to_retire: number;
@@ -162,10 +394,20 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
         milestone: string | undefined;
         label: string;
     } & {
+        task_id?: string;
         status?: string;
         phase?: string;
         branch?: string;
         checkout?: string;
+        local_head?: string;
+        local_base_head?: string;
+        last_verified_head?: string;
+        intent_cancelled?: true;
+        failure?: {
+            scope: string;
+            exit_code: number;
+            command_sha256?: string;
+        };
         last_verified_activity?: {
             kind: string;
             at?: string;
@@ -196,10 +438,20 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
         milestone: string | undefined;
         label: string;
     } & {
+        task_id?: string;
         status?: string;
         phase?: string;
         branch?: string;
         checkout?: string;
+        local_head?: string;
+        local_base_head?: string;
+        last_verified_head?: string;
+        intent_cancelled?: true;
+        failure?: {
+            scope: string;
+            exit_code: number;
+            command_sha256?: string;
+        };
         last_verified_activity?: {
             kind: string;
             at?: string;
@@ -231,10 +483,20 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
         milestone: string | undefined;
         label: string;
     } & {
+        task_id?: string;
         status?: string;
         phase?: string;
         branch?: string;
         checkout?: string;
+        local_head?: string;
+        local_base_head?: string;
+        last_verified_head?: string;
+        intent_cancelled?: true;
+        failure?: {
+            scope: string;
+            exit_code: number;
+            command_sha256?: string;
+        };
         last_verified_activity?: {
             kind: string;
             at?: string;
@@ -259,7 +521,16 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
     })[];
     resources: Resource[];
     unmatched_git: {
-        worktrees: (Worktree & {
+        worktrees: {
+            observation_id: string;
+            owner: "unassigned";
+            next_action: string;
+            checkout: string;
+            head?: string;
+            ref?: string;
+            detached: boolean;
+            locked: boolean;
+            prunable: boolean;
             git_dir?: string;
             inspection: "verified" | "unavailable" | "changed";
             staged: string[];
@@ -268,7 +539,6 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
             ignored: string[];
             operations: string[];
             uninspected_paths?: string[];
-        } & {
             target: Target | null;
             integration: "ancestral" | "equivalent" | "remaining" | "unknown";
             unique_commits: string[];
@@ -281,16 +551,21 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
                 behind?: number;
             };
             verified_retained_head?: boolean;
-        })[];
+        }[];
         branches: {
             work: Work;
+            observation_id: string;
+            owner: "unassigned";
+            next_action: string;
             ref: string;
             oid: string;
             upstream: string | undefined;
         }[];
         stashes: {
-            oid: string;
+            observation_id: string;
             owner: "unassigned";
+            next_action: string;
+            oid: string;
         }[];
         checkpoint_refs: {
             ref: string;
@@ -395,5 +670,99 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
         changed_during_inspection: boolean;
     }[];
     changed_during_inspection: boolean;
+    cached_tracking_refs: {
+        ref: string;
+        oid: string;
+        cache_only: true;
+    }[];
+    hosted: {
+        state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+        source: "unavailable" | "host" | "provider_cache";
+        repository: {
+            id: number;
+            fullName: string;
+        } | undefined;
+        observed_at: string | undefined;
+        branches: {
+            ref: string;
+            head: string;
+        }[] | undefined;
+        pull_requests: {
+            number: number;
+            state: "open" | "closed";
+            draft: boolean;
+            observation_id: string | undefined;
+            source_repository_id: number | null;
+            source_ref: string;
+            source_head: string;
+            target_ref: string;
+            target_head: string;
+            integrated_head: string | undefined;
+            binding: {
+                kind: "signed_draft";
+                intent_id: string;
+                recorded_source_head: string;
+                recorded_target_head: string;
+                source_changed: boolean;
+                target_changed: boolean;
+                merge_id?: undefined;
+            } | {
+                kind: "signed_merge";
+                merge_id: string;
+                recorded_source_head: string;
+                recorded_target_head: string;
+                source_changed: boolean;
+                target_changed: boolean;
+                intent_id?: undefined;
+            } | null;
+            next_action: string;
+        }[];
+        unmatched_pull_requests: number[];
+    };
+    retirement_obligations: RetirementObligation[];
+    task_continuity: {
+        evidence_digest: string;
+        task_id: string | undefined;
+        state: ContinuityState;
+        next_action: string;
+        local_changes: boolean | undefined;
+        live_branch_head: string | undefined;
+        failure: {
+            scope: string;
+            exit_code: number;
+            command_sha256?: string;
+        } | undefined;
+        live_pull_head: string | undefined;
+        published_comparison: string;
+        publication_state: string;
+        pending_publication_attempts: string[];
+        publication_receipt: {
+            repository: import("./hosted-squash.js").HostedRepository;
+            number: number;
+            source_ref: string;
+            target_ref: string;
+            target_head: string;
+            revision: number;
+            observed_at: string;
+        } | undefined;
+        retirement_obligations: string[];
+        intent_id: string;
+        local_ref: string | undefined;
+        local_head: string | undefined;
+        last_verified_head: string | undefined;
+        last_published_head: string | undefined;
+        integrated_head: string | undefined;
+        acceptance_pending: boolean;
+        pending_retirements: string[];
+    }[];
+    reconciliation_counts: {
+        signed_tasks: number | null;
+        unassigned_local_scopes: number;
+        signed_drafts: number | null;
+        local_awaiting_publication: number | null;
+        unresolved_tasks: number | null;
+        unassigned_pull_requests: number | null;
+    };
+    publication_attempts: SignedDraftAttemptFinding[];
 }>;
 export {};

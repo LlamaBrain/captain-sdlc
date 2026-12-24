@@ -5,6 +5,10 @@ description: Audit unfinished repository work, unmerged branch chains, retained 
 
 # Pending work
 
+## Installed reconciliation
+
+Use the installed `captain_repository_audit` tool or `node <installed-plugin>/scripts/repository-diagnostics.mjs reconcile --checkout <checkout> --target-ref <exact-ref>` to see signed task continuity, local and published revisions, outstanding acceptance and retirement. Enable hosted observations only through the authorized provider. The local helper below remains useful offline.
+
 Produce an evidence-backed inventory of work and decisions that still need attention.
 A check authorizes inspection; it does not turn its findings into implementation,
 merge, cleanup or decision authority. Existing explicit instructions remain valid

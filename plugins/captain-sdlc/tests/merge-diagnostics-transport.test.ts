@@ -281,7 +281,22 @@ test("MCP names a durable intent before its branch exists and reuses its exact m
     } });
     assert.equal(unsafe.isError, true);
     const duplicate = await call("captain_issue_intent", { ...args, session_id: "named-intent-duplicate" });
-    assert.notEqual(duplicate.intent_id, first.intent_id);
+    assert.equal(duplicate.intent_id, first.intent_id);
+    assert.equal(duplicate.existing_owner, true);
+    assert.equal(duplicate.begin_instruction, undefined);
+    const independentTarget = "feature/independent-water";
+    await git(f.target, "branch", independentTarget);
+    const independent = await call("captain_issue_intent", { ...args, session_id: "named-intent-duplicate",
+      turn_id: "independent-target", target_branch: independentTarget });
+    assert.notEqual(independent.intent_id, first.intent_id);
+    assert.ok(independent.begin_instruction);
+    assert.equal((await readAuthorized<Record<string, unknown>>(f.data, "intents", independent.intent_id)).targetBranch, independentTarget);
+    const legacyId = "intent-legacy-exact-owner";
+    await putAuthorizedOnceExact(f.data, "intents", legacyId, { intentId: legacyId, projectRoot: f.target,
+      sessionId: "legacy-owner", turnId: "legacy-start", prompt: "Retain the previous mapping", taskId: "LEGACY-EXACT" });
+    const legacy = await call("captain_issue_intent", { ...args, task_id: "LEGACY-EXACT", turn_id: "reuse-legacy" });
+    assert.equal(legacy.intent_id, legacyId);
+    assert.equal(legacy.existing_owner, true);
     assert.equal((await call("captain_intent_lookup", { checkout: f.target, query: first.intent_id })).status, "access_restricted");
     for (const intentId of ["intent-deadbeef-first", "intent-deadbeef-second"]) {
       await putAuthorizedOnceExact(f.data, "intents", intentId, { intentId, projectRoot: f.target, taskId: "Legacy" });
