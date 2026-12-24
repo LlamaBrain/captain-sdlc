@@ -21,8 +21,11 @@ await writeFile(path.join(project,"gate.cjs"),"console.log('fixture');\n");
 await writeFile(path.join(project,".gitignore"),".captain-sdlc/worktrees/\n");
 await git("add",".");await git("-c","user.name=Captain Fixture","-c","user.email=captain@example.invalid","commit","-m","fixture");
 const declaration=JSON.parse(await readFile(path.join(root,".mcp.json"),"utf8")).mcpServers["captain-sdlc"];
+assert.deepEqual(declaration.args, ["dist/server.js"]);
+assert.equal(declaration.cwd, ".");
+assert.deepEqual(declaration.env_vars, ["CODEX_HOME"]);
 const env={...process.env,CAPTAIN_PLUGIN_DATA:path.join(run,"authority"),CODEX_PLUGIN_ROOT:root,PLUGIN_ROOT:root};
-const transport=new StdioClientTransport({command:declaration.command,args:declaration.args,cwd:root,env,stderr:"pipe"});
+const transport=new StdioClientTransport({command:declaration.command,args:declaration.args,cwd:path.resolve(root,declaration.cwd),env,stderr:"pipe"});
 const client=new Client({name:"captain-objective-consent-smoke",version:"1"});
 const outcomes=[];
 async function call(name,args,expectError=false){

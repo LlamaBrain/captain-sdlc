@@ -12,7 +12,7 @@
 
 ### Fixed
 
-- Register the prompt, mutation, and completion hooks in Codex matcher groups so the installed host discovers the commands (v0.18.3).
+- Register the prompt, mutation, and completion hooks in Codex matcher groups, preserve Windows hook process status, and start MCP from the selected installed package (v0.18.3).
 
 - Identify a dirty source in worktree retirement while preserving the existing cleanliness diagnostic (v0.18.1).
 - Verify native relative symlink targets independently of the exact staged Git link (v0.17.2).
