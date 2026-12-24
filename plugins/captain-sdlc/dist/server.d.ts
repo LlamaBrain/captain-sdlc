@@ -33,12 +33,26 @@ export type CaptainIssueIntentArgs = {
     plan_reference?: PlanReference;
     external_task_ref?: ExternalTaskReference;
 };
+declare const nativeTaskReaders: {
+    readIssue(repository: import("./hosted-squash.js").HostedRepository, number: number): Promise<import("./github-host-transport.js").GitHubIssueObservation>;
+    readProject: ReturnType<typeof import("./github-native-project.js").createGitHubNativeProjectReader>;
+    readPolicyBlob(repository: import("./hosted-squash.js").HostedRepository, commit: string): Promise<{
+        repository: import("./hosted-squash.js").HostedRepository;
+        visibility: import("./github-host-transport.js").GitHubTaskVisibility;
+        blob: string;
+    }>;
+};
+declare const defaultNativeIssueReader: (repository: import("./hosted-squash.js").HostedRepository, number: number) => Promise<import("./github-host-transport.js").GitHubIssueObservation>;
+type NativeIssueReader = typeof defaultNativeIssueReader;
+type NativeProjectReader = typeof nativeTaskReaders.readProject;
 export type CaptainBeginDependencies = {
     repositoryIdentity: typeof repositoryIdentity;
     loadPolicy: typeof loadPolicy;
     ensureWorktree: typeof ensureWorktree;
     storageDataRoot?: string;
     afterStage?: (stage: CaptainBeginStage) => Promise<void>;
+    readNativeIssue?: NativeIssueReader;
+    readNativeProject?: NativeProjectReader;
 };
 export declare function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies?: CaptainBeginDependencies): Promise<{
     external_retirement_recovery?: {
@@ -64,6 +78,37 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
     } | {
         error: string;
     } | undefined;
+    native_issue?: import("./issue-publication.js").IssuePublicationResult | {
+        state: "local_only" | "unavailable";
+    } | {
+        state: "blocked";
+        reason: "unsupported_issue_selector" | "provider_identity_changed";
+    } | {
+        readonly state: "unavailable";
+    } | {
+        state: "unassociated";
+    } | {
+        project?: undefined;
+        state: "observed";
+        repository: import("./hosted-squash.js").HostedRepository;
+        visibility: import("./github-host-transport.js").GitHubTaskVisibility;
+        number: number;
+        nodeId: string;
+        issueState: "open" | "closed";
+        milestoneNumber: number | null;
+    } | {
+        project: import("./github-native-project.js").GitHubNativeProjectObservation | {
+            readonly state: "pending";
+            readonly reason: "provider-unavailable";
+        };
+        state: "observed";
+        repository: import("./hosted-squash.js").HostedRepository;
+        visibility: import("./github-host-transport.js").GitHubTaskVisibility;
+        number: number;
+        nodeId: string;
+        issueState: "open" | "closed";
+        milestoneNumber: number | null;
+    } | undefined;
     reconciliation?: {
         hosted: {
             observed_pull_requests?: number | undefined;
@@ -80,7 +125,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -101,7 +146,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
                 ref?: string;
                 head?: string;
                 evidence_digest?: string;
-                state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
                 next_action: string;
                 pending_publication_attempts?: string[];
                 local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -162,7 +207,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
 }>;
 export { captainCancelFailedBegin };
 export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
-    activeRuns: Pick<Run, "status" | "intentId" | "branch" | "projectRoot" | "worktreePath" | "phase" | "sessionId" | "turnId" | "taskId">[];
+    activeRuns: Pick<Run, "status" | "intentId" | "branch" | "taskId" | "phase" | "projectRoot" | "worktreePath" | "sessionId" | "turnId">[];
     pausedHandoffs: {
         worktreeState?: {
             head: string;
@@ -259,9 +304,42 @@ export type CaptainResumeDependencies = {
     git: typeof git;
     commitEvidence: typeof commitEvidence;
     continuityDataRoot?: string;
+    readNativeIssue?: NativeIssueReader;
+    readNativeProject?: NativeProjectReader;
 };
 export declare function captainResume(store: LifecycleStore, resumeIntentId: string, dependencies?: CaptainResumeDependencies, client?: ClientOwnerArgs): Promise<{
     storage_compaction?: import("./lifecycle-storage.js").RetainedStorageReport;
+    native_issue?: import("./issue-publication.js").IssuePublicationResult | {
+        state: "local_only" | "unavailable";
+    } | {
+        state: "blocked";
+        reason: "unsupported_issue_selector" | "provider_identity_changed";
+    } | {
+        readonly state: "unavailable";
+    } | {
+        state: "unassociated";
+    } | {
+        project?: undefined;
+        state: "observed";
+        repository: import("./hosted-squash.js").HostedRepository;
+        visibility: import("./github-host-transport.js").GitHubTaskVisibility;
+        number: number;
+        nodeId: string;
+        issueState: "open" | "closed";
+        milestoneNumber: number | null;
+    } | {
+        project: import("./github-native-project.js").GitHubNativeProjectObservation | {
+            readonly state: "pending";
+            readonly reason: "provider-unavailable";
+        };
+        state: "observed";
+        repository: import("./hosted-squash.js").HostedRepository;
+        visibility: import("./github-host-transport.js").GitHubTaskVisibility;
+        number: number;
+        nodeId: string;
+        issueState: "open" | "closed";
+        milestoneNumber: number | null;
+    } | undefined;
     reconciliation?: {
         hosted: {
             observed_pull_requests?: number | undefined;
@@ -278,7 +356,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -299,7 +377,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
                 ref?: string;
                 head?: string;
                 evidence_digest?: string;
-                state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
                 next_action: string;
                 pending_publication_attempts?: string[];
                 local_checkpoint?: ReturnType<typeof checkpointStatus>;

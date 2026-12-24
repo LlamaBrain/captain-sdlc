@@ -20,6 +20,7 @@ import { assertVisibleFastForwardIndex } from "./git-lfs-fastforward.js";
 import { stageLfsSelection } from "./git-lfs-stage.js";
 import { formatLfsPointer, verifyLfsObject } from "./lfs.js";
 import { completeWorktreeCreation, readWorktreeCreation, readWorktreeRegistration, reserveWorktreeCreation, storageRegistrationId } from "./worktree-storage.js";
+import { readRepositoryNativePolicy } from "./repository-native-policy.js";
 const exec = promisify(execFile), maxGitBuffer = 10 * 1024 * 1024, maxPolicyInput = 1024 * 1024;
 const defaultCommitPolicy = { conventional: true, require_version_suffix: true, version_file: "VERSION", version_surfaces: [{ path: "VERSION", pattern: "(?m)^(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)\\s*$" }], changelog_files: ["CHANGELOG.md"] };
 const ignoredNativeGeneratedPaths = new Set(["saved", "binaries", "intermediate", "deriveddatacache", "scripts/__pycache__", "scripts/tests/__pycache__"]);
@@ -240,6 +241,9 @@ export async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
         if (!commands[scope])
             throw new Error(`trusted base policy is missing ${scope}`);
     const parsed = { profile, visualRequired: raw.visualRequired, commands };
+    const repositoryNative = readRepositoryNativePolicy(raw.repositoryNative);
+    if (repositoryNative)
+        parsed.repositoryNative = repositoryNative;
     if (raw.hitlChecks !== undefined || hitlChecks !== undefined) {
         const checks = new Map();
         for (const source of [raw.hitlChecks ?? [], hitlChecks ?? []]) {

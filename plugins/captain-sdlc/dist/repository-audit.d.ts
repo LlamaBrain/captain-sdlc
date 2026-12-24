@@ -631,7 +631,7 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
                 effect: string;
             } | null;
             git_operations: string[];
-            git_operation_coverage: "inaccessible" | "observed";
+            git_operation_coverage: "observed" | "inaccessible";
             clean: boolean;
             changed_during_inspection: boolean;
             changes: {

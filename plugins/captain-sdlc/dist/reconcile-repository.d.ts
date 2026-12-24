@@ -643,7 +643,7 @@ export declare function reconcileRepository(dataRoot: string, args: AuditArgs, a
     }[], operations: Record<string, any>[]) => Promise<{
         evidence_digest: string;
         task_id: string | undefined;
-        state: "ready" | "blocked" | "unknown" | "active" | "draft" | "superseded" | "awaiting_first_commit" | "awaiting_publication" | "integrated" | "integrated_with_open_requirements" | "retirement_pending";
+        state: "ready" | "blocked" | "unknown" | "draft" | "integrated" | "active" | "superseded" | "awaiting_first_commit" | "awaiting_publication" | "integrated_with_open_requirements" | "retirement_pending";
         next_action: string;
         local_changes: boolean | undefined;
         live_branch_head: string | undefined;
@@ -1185,7 +1185,7 @@ export declare function reconcileRepository(dataRoot: string, args: AuditArgs, a
                 effect: string;
             } | null;
             git_operations: string[];
-            git_operation_coverage: "inaccessible" | "observed";
+            git_operation_coverage: "observed" | "inaccessible";
             clean: boolean;
             changed_during_inspection: boolean;
             changes: {
@@ -1295,7 +1295,7 @@ export declare function reconcileRepository(dataRoot: string, args: AuditArgs, a
     task_continuity: {
         evidence_digest: string;
         task_id: string | undefined;
-        state: "ready" | "blocked" | "unknown" | "active" | "draft" | "superseded" | "awaiting_first_commit" | "awaiting_publication" | "integrated" | "integrated_with_open_requirements" | "retirement_pending";
+        state: "ready" | "blocked" | "unknown" | "draft" | "integrated" | "active" | "superseded" | "awaiting_first_commit" | "awaiting_publication" | "integrated_with_open_requirements" | "retirement_pending";
         next_action: string;
         local_changes: boolean | undefined;
         live_branch_head: string | undefined;
@@ -1997,7 +1997,7 @@ export declare function reconcileRepository(dataRoot: string, args: AuditArgs, a
     }[], operations: Record<string, any>[]) => Promise<{
         evidence_digest: string;
         task_id: string | undefined;
-        state: "ready" | "blocked" | "unknown" | "active" | "draft" | "superseded" | "awaiting_first_commit" | "awaiting_publication" | "integrated" | "integrated_with_open_requirements" | "retirement_pending";
+        state: "ready" | "blocked" | "unknown" | "draft" | "integrated" | "active" | "superseded" | "awaiting_first_commit" | "awaiting_publication" | "integrated_with_open_requirements" | "retirement_pending";
         next_action: string;
         local_changes: boolean | undefined;
         live_branch_head: string | undefined;
@@ -2561,7 +2561,7 @@ export declare function reconcileRepository(dataRoot: string, args: AuditArgs, a
                 effect: string;
             } | null;
             git_operations: string[];
-            git_operation_coverage: "inaccessible" | "observed";
+            git_operation_coverage: "observed" | "inaccessible";
             clean: boolean;
             changed_during_inspection: boolean;
             changes: {
@@ -2671,7 +2671,7 @@ export declare function reconcileRepository(dataRoot: string, args: AuditArgs, a
     task_continuity: {
         evidence_digest: string;
         task_id: string | undefined;
-        state: "ready" | "blocked" | "unknown" | "active" | "draft" | "superseded" | "awaiting_first_commit" | "awaiting_publication" | "integrated" | "integrated_with_open_requirements" | "retirement_pending";
+        state: "ready" | "blocked" | "unknown" | "draft" | "integrated" | "active" | "superseded" | "awaiting_first_commit" | "awaiting_publication" | "integrated_with_open_requirements" | "retirement_pending";
         next_action: string;
         local_changes: boolean | undefined;
         live_branch_head: string | undefined;
@@ -2729,7 +2729,7 @@ export declare function observeStartupContinuity(dataRoot: string, checkout: str
         ref?: string;
         head?: string;
         evidence_digest?: string;
-        state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+        state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
         next_action: string;
         pending_publication_attempts?: string[];
         local_checkpoint?: ReturnType<typeof import("./lifecycle.js").checkpointStatus>;
@@ -2750,7 +2750,7 @@ export declare function observeStartupContinuity(dataRoot: string, checkout: str
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "ready" | "blocked" | "unknown" | "paused" | "active" | "draft" | "integrated" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof import("./lifecycle.js").checkpointStatus>;

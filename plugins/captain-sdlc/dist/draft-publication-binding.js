@@ -97,7 +97,7 @@ async function substantiveCommit(run, targetHead, sourceHead) {
         git(["rev-parse", `${targetHead}^{tree}`], run.worktreePath)]);
     return sourceTree !== targetTree;
 }
-async function verifiedSourcePublication(run, head) {
+export async function verifiedSourcePublication(run, head) {
     const committed = run.committedState;
     const checkpoint = checkpointStatus(run);
     if (!committed || committed.head !== head || run.status === "paused" || run.accountedCommit ||

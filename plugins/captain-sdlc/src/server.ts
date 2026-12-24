@@ -1,10 +1,12 @@
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
+import { projectCaptainEvidenceAttempt } from "./captain-evidence-projection.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { BookkeepingFinalizationError, BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { recordExternalRetirement, resumeExternalRetirements } from "./external-retirement.js";
 import { MergeWorkflowError, MergeWorkflowStore, type MergeStatus } from "./merge-workflow.js";
@@ -24,27 +26,95 @@ import { invalidateRepositoryContinuity } from "./continuity-summary.js";
 import { observeStartupContinuity, reconcileRepository } from "./reconcile-repository.js";
 import { previewDraftPublication, publishTaskDraft, refreshTaskDraft } from "./draft-publication-binding.js";
 import { readRepositoryDraftPublications } from "./draft-publication.js";
+import { createGitHubHostTransport } from "./github-host-transport.js";
+import { createIssuePublicationBindings, reconcilePublishedTaskIssue } from "./issue-publication-binding.js";
+import { configuredIssueTaskId, readConfiguredTaskIssue } from "./repository-native-policy.js";
+import type { IssueIdentity } from "./task-association.js";
 export const taskIdSchema = z.string().regex(/^[A-Za-z0-9._#-]+$/);
 export type CaptainBeginStage = "reservation" | "lease-acquired" | "worktree-created" | "run" | "permit" | "active";
 export type ClientOwnerArgs = { client_pid?: number; close_token_hash?: string };
 export type CaptainBeginArgs = ClientOwnerArgs & { intent_id: string; objective: string; project_root: string; task_id?: string; plan_paths?: string[]; hitl_checks?: HitlCheck[] };
 export type CaptainIssueIntentArgs = { session_id: string; turn_id: string; project_root: string; prompt: string; task_id?: string; task_title?: string; milestone?: string; resume_of?: string; target_branch?: string; action?: "start" | "resume"; request_kind?: "instruction" | "goal"; source_request_id?: string; plan_reference?: PlanReference; external_task_ref?: ExternalTaskReference };
-export type CaptainBeginDependencies = { repositoryIdentity: typeof repositoryIdentity; loadPolicy: typeof loadPolicy; ensureWorktree: typeof ensureWorktree; storageDataRoot?: string; afterStage?: (stage: CaptainBeginStage) => Promise<void> };
+const nativeTaskReaders = createGitHubHostTransport().tasks;
+const defaultNativeIssueReader = nativeTaskReaders.readIssue;
+type NativeIssueReader = typeof defaultNativeIssueReader;
+type NativeProjectReader = typeof nativeTaskReaders.readProject;
+
+async function observeSignedTaskProject(run: Run, issue: IssueIdentity, readProject: NativeProjectReader) {
+  const policy = run.policy.repositoryNative;
+  if (!policy?.project) return {};
+  const timeout = new AbortController();
+  const pending = { state: "pending", reason: "provider-unavailable" } as const;
+  try {
+    const project = await Promise.race([
+      readProject({ repository: policy.repository, repositoryVisibility: policy.visibility, issue, project: policy.project })
+        .catch(() => pending),
+      delay(1_500, pending, { signal: timeout.signal, ref: false }),
+    ]);
+    return { project };
+  } finally {
+    timeout.abort();
+  }
+}
+
+async function observeSignedTaskIssue(store: LifecycleStore, run: Run, readIssue: NativeIssueReader = defaultNativeIssueReader,
+    authorityRoot?: string, readProject: NativeProjectReader = nativeTaskReaders.readProject) {
+  const policy = run.policy.repositoryNative;
+  if (!policy) return undefined;
+  const selector = (await store.intentRecord(run.intentId))?.externalTaskReference;
+  if (!selector && !authorityRoot) return { state: "unassociated" as const };
+  const timeout = new AbortController();
+  try {
+    const unavailable = delay(1_500, { state: "unavailable" } as const, { signal: timeout.signal, ref: false });
+    if (!selector) {
+      const publication = authorityRoot
+        ? await Promise.race([reconcilePublishedTaskIssue(authorityRoot, run), unavailable])
+        : undefined;
+      if (publication && "issue" in publication && publication.issue) {
+        return { ...publication, ...await observeSignedTaskProject(run, publication.issue, readProject) };
+      }
+      return publication ?? { state: "unassociated" as const };
+    }
+    const observed = await Promise.race([
+      readConfiguredTaskIssue(policy, selector, readIssue),
+      unavailable,
+    ]);
+    if (observed.state !== "observed") return observed;
+    const { repository, visibility, number, nodeId, state, milestoneNumber } = observed.issue;
+    const project = await observeSignedTaskProject(run, { repositoryId: repository.id, number, nodeId }, readProject);
+    return { state: "observed" as const, repository, visibility, number, nodeId, issueState: state, milestoneNumber, ...project };
+  } finally {
+    timeout.abort();
+  }
+}
+export type CaptainBeginDependencies = { repositoryIdentity: typeof repositoryIdentity; loadPolicy: typeof loadPolicy; ensureWorktree: typeof ensureWorktree; storageDataRoot?: string; afterStage?: (stage: CaptainBeginStage) => Promise<void>; readNativeIssue?: NativeIssueReader; readNativeProject?: NativeProjectReader };
 const beginDependencies: CaptainBeginDependencies = { repositoryIdentity, loadPolicy, ensureWorktree };
+async function verifyNativePlanReference(store: LifecycleStore, intentId: string, policy: Run["policy"]) {
+  if (!policy.repositoryNative) return;
+  const reference = (await store.intentRecord(intentId))?.planReference;
+  if (reference && !policy.approvedPlans?.some(plan => plan.sha256 === reference.sha256)) {
+    throw new Error("Selected committed plan does not match the signed plan reference");
+  }
+}
 export async function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies: CaptainBeginDependencies = beginDependencies) {
   if (close_token_hash && client_pid === undefined) throw new Error("client close capability requires a real client PID");
   return store.withSerializedBeginAttempt(intent_id, async () => {
   const operation = await store.reserveBegin({ intentId: intent_id, objective, projectRoot: project_root, taskId: task_id }); await dependencies.afterStage?.("reservation"); const activated = await store.activatedBeginRun(operation);
   if (activated) {
     const requestedPolicy = await dependencies.loadPolicy(activated.projectRoot, activated.baseHead, plan_paths, hitl_checks);
+    await verifyNativePlanReference(store, operation.intentId, requestedPolicy);
     if (JSON.stringify(requestedPolicy.approvedPlans ?? []) !== JSON.stringify(activated.policy.approvedPlans ?? [])) throw new Error("begin retry changes the frozen plan selection");
     if (JSON.stringify(requestedPolicy.hitlChecks ?? []) !== JSON.stringify(activated.policy.hitlChecks ?? [])) throw new Error("begin retry changes the frozen HITL checks");
     await bindClientOwner(store, activated, { client_pid, close_token_hash });
     const result = await store.status(activated.intentId);
     const reconciliation = dependencies.storageDataRoot ? await observeStartupContinuity(dependencies.storageDataRoot, activated.projectRoot) : undefined;
-    return { ...result, ...(reconciliation ? { reconciliation } : {}) };
+    const nativeIssue = await observeSignedTaskIssue(store, result, dependencies.readNativeIssue, dependencies.storageDataRoot, dependencies.readNativeProject);
+    return { ...result, ...(reconciliation ? { reconciliation } : {}), ...(nativeIssue ? { native_issue: nativeIssue } : {}) };
   }
-  const identified = await dependencies.repositoryIdentity(project_root, operation.targetBranch, operation.targetOid), policy = await dependencies.loadPolicy(identified.projectRoot, identified.baseHead, plan_paths, hitl_checks), repository = await store.checkpointBeginRepository(operation, identified, policy);
+  const identified = await dependencies.repositoryIdentity(project_root, operation.targetBranch, operation.targetOid);
+  const policy = await dependencies.loadPolicy(identified.projectRoot, identified.baseHead, plan_paths, hitl_checks);
+  await verifyNativePlanReference(store, operation.intentId, policy);
+  const repository = await store.checkpointBeginRepository(operation, identified, policy);
   const reconciliation = dependencies.storageDataRoot ? await observeStartupContinuity(dependencies.storageDataRoot, identified.projectRoot) : undefined;
   const compactionRecovery = await store.resumeRepositoryCompactions(repository.commonGitDir)
     .then(operations => operations.length ? { operations } : undefined)
@@ -67,7 +137,8 @@ export async function captainBegin(store: LifecycleStore, { intent_id, objective
   await store.checkpointBeginWorkspace(operation, workspace);
   const run = await store.checkpointBeginRun(operation, policy); await dependencies.afterStage?.("run"); await store.checkpointBeginActive(operation); await dependencies.afterStage?.("active"); const activatedRun = await store.checkpointBeginActivated(operation); await store.checkpointBeginPermit(operation, activatedRun); await dependencies.afterStage?.("permit"); const result = await store.status(operation.intentId); await bindClientOwner(store, result, { client_pid, close_token_hash });
   if (dependencies.storageDataRoot) invalidateRepositoryContinuity(dependencies.storageDataRoot, repository.commonGitDir);
-  return { ...result, ...(reconciliation ? { reconciliation } : {}), ...(retirementRecovery ? { retirement_recovery: retirementRecovery } : {}),
+  const nativeIssue = await observeSignedTaskIssue(store, result, dependencies.readNativeIssue, dependencies.storageDataRoot, dependencies.readNativeProject);
+  return { ...result, ...(reconciliation ? { reconciliation } : {}), ...(nativeIssue ? { native_issue: nativeIssue } : {}), ...(retirementRecovery ? { retirement_recovery: retirementRecovery } : {}),
     ...(compactionRecovery ? { compaction_recovery: compactionRecovery } : {}),
     ...(externalRetirement.length ? { external_retirement_recovery: externalRetirement } : {}) };
   });
@@ -101,6 +172,15 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
   if (resume_of && directiveResume && resume_of !== directiveResume) throw new Error("resume selectors conflict");
   target_branch ??= directiveTarget; resume_of ??= directiveResume;
   if (action === "start" && resume_of) throw new Error("start action conflicts with resume selector");
+  if (!task_id && !resume_of && external_task_ref?.provider === "github" && external_task_ref.key.includes("/")) {
+    const targetOid = target_branch ? await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root) : undefined;
+    const selection = await repositoryIdentity(project_root, target_branch, targetOid);
+    const { repositoryNative } = await loadPolicy(selection.projectRoot, selection.baseHead);
+    if (repositoryNative) {
+      task_id = configuredIssueTaskId(repositoryNative, external_task_ref);
+      if (!task_id) throw new Error("Issue selector does not match the committed repository-native policy");
+    }
+  }
   const references = { ...(plan_reference ? { planReference: plan_reference } : {}), ...(external_task_ref ? { externalTaskReference: external_task_ref } : {}) };
   const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, action, requestKind: request_kind, sourceRequestId: source_request_id, ...references, ...(source ? { adapterPrompt } : {}) }, async () => {
   if (!resume_of && task_id && action !== "start") {
@@ -116,6 +196,16 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
     const run = await store.status(resume_of);
     if ((run.status === "green" && !isPendingPlanReview(run)) || path.resolve(run.projectRoot) !== path.resolve(project_root)) throw new Error("resume target is completed or belongs to a different project");
     if (task_id && run.taskId !== task_id) throw new Error("resume task_id conflicts with the existing run");
+    if (external_task_ref) {
+      const previousSelector = (await store.intentRecord(run.intentId))?.externalTaskReference;
+      if (previousSelector?.provider !== external_task_ref.provider || previousSelector.key !== external_task_ref.key) {
+        throw new Error("resume issue selector conflicts with the existing task association");
+      }
+    }
+    if (plan_reference && run.policy.repositoryNative) {
+      const previousPlan = (await store.intentRecord(run.intentId))?.planReference;
+      if (previousPlan?.sha256 !== plan_reference.sha256) throw new Error("resume plan reference conflicts with the existing signed plan");
+    }
     if (target_branch && run.branch !== target_branch) throw new Error("resume target branch conflicts with the existing worktree");
     if (run.status !== "paused" && run.status !== "green" && run.sessionId !== session_id) {
       const interruption = await store.sessionInterruptionStatus(run.intentId, run.sessionId);
@@ -157,7 +247,7 @@ async function bindClientOwner(store: LifecycleStore, run: { intentId: string; s
   }
 }
 export type CaptainCommitArgs = { intent_id: string; paths: string[]; subject: string; task_outcome?: "Implements" | "Completes" | "Needs-QA"; final: boolean; breaking_description?: string };
-export type CaptainResumeDependencies = { assertWorktreeBinding: typeof assertWorktreeBinding; git: typeof git; commitEvidence: typeof commitEvidence; continuityDataRoot?: string };
+export type CaptainResumeDependencies = { assertWorktreeBinding: typeof assertWorktreeBinding; git: typeof git; commitEvidence: typeof commitEvidence; continuityDataRoot?: string; readNativeIssue?: NativeIssueReader; readNativeProject?: NativeProjectReader };
 const resumeDependencies: CaptainResumeDependencies = { assertWorktreeBinding, git, commitEvidence };
 export async function captainResume(store: LifecycleStore, resumeIntentId: string, dependencies: CaptainResumeDependencies = resumeDependencies, client: ClientOwnerArgs = {}) {
   if (client.close_token_hash && client.client_pid === undefined) throw new Error("client close capability requires a real client PID");
@@ -191,7 +281,8 @@ export async function captainResume(store: LifecycleStore, resumeIntentId: strin
     observed?.observed_head && observed.observed_tree ? { head: observed.observed_head, tree: observed.observed_tree,
       status: observed.worktree === "dirty" ? "dirty" : "" } : undefined);
   if (dependencies.continuityDataRoot) invalidateRepositoryContinuity(dependencies.continuityDataRoot, run.commonGitDir);
-  return { ...current, ...(checkpoint ? { checkpoint } : {}), ...(reconciliation ? { reconciliation } : {}),
+  const nativeIssue = await observeSignedTaskIssue(store, current, dependencies.readNativeIssue, dependencies.continuityDataRoot, dependencies.readNativeProject);
+  return { ...current, ...(checkpoint ? { checkpoint } : {}), ...(reconciliation ? { reconciliation } : {}), ...(nativeIssue ? { native_issue: nativeIssue } : {}),
     ...(resumed.storage_compaction ? { storage_compaction: resumed.storage_compaction } : {}) };
 }
 export type CaptainCommitDependencies = { applyPreparedCommit: typeof applyPreparedCommit; assertWorktreeBinding: typeof assertWorktreeBinding; commitAtomic: typeof commitAtomic; commitEvidence: typeof commitEvidence; reconcilePreparedCommit: typeof reconcilePreparedCommit };
@@ -335,7 +426,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessi
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.19.2" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.20.0" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -380,7 +471,12 @@ server.registerTool("captain_begin_implementation", { description: "Mandatory fi
   return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run),
     local_checkpoint: run.checkpoint ?? checkpointStatus(run) };
 }));
-server.registerTool("captain_issue_intent", { description: "Issue one signed start or resume intent for the supplied client session and turn. Supply a concise public task_title suitable for display and a generated Git ref. Use task_id or resume_of to resume the existing run.", inputSchema: { session_id: z.string().min(1).max(256), turn_id: z.string().min(1).max(256), project_root: z.string().min(1), prompt: z.string().min(1).max(65_536), plan_reference: z.object({ label: z.string().min(1).max(180), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(), external_task_ref: z.object({ provider: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), key: z.string().regex(/^[A-Za-z0-9._#-]{1,120}$/) }).strict().optional(), task_id: taskIdSchema.optional(), task_title: z.string().max(72).optional(), milestone: z.string().max(72).optional(), resume_of: z.string().optional(), target_branch: z.string().min(1).optional(), action: z.enum(["start", "resume"]).optional(), request_kind: z.enum(["instruction", "goal"]).optional(), source_request_id: z.string().regex(/^[a-f0-9]{64}$/).optional() } }, async args => guarded(() => captainIssueIntent(store, args)));
+const externalTaskReferenceSchema = z.object({
+  provider: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), key: z.string().min(1).max(160),
+}).strict().refine(({ provider, key }) => provider === "github" && key.includes("/")
+  ? /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}#[1-9][0-9]{0,15}$/.test(key)
+  : /^[A-Za-z0-9._#-]{1,120}$/.test(key), "Invalid external task selector");
+server.registerTool("captain_issue_intent", { description: "Issue one signed start or resume intent for the supplied client session and turn. Supply a concise public task_title suitable for display and a generated Git ref. Use task_id, a canonical configured GitHub issue or resume_of to resume the existing run.", inputSchema: { session_id: z.string().min(1).max(256), turn_id: z.string().min(1).max(256), project_root: z.string().min(1), prompt: z.string().min(1).max(65_536), plan_reference: z.object({ label: z.string().min(1).max(180), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(), external_task_ref: externalTaskReferenceSchema.optional(), task_id: taskIdSchema.optional(), task_title: z.string().max(72).optional(), milestone: z.string().max(72).optional(), resume_of: z.string().optional(), target_branch: z.string().min(1).optional(), action: z.enum(["start", "resume"]).optional(), request_kind: z.enum(["instruction", "goal"]).optional(), source_request_id: z.string().regex(/^[a-f0-9]{64}$/).optional() } }, async args => guarded(() => captainIssueIntent(store, args)));
 const interruptionSchema = {
   intent_id: z.string(), session_id: z.string().min(1).max(256),
   expected_run_revision: z.number().int().nonnegative(),
@@ -417,7 +513,7 @@ server.registerTool("captain_record_session_closed", {
 }, async args => guarded(() => store.recordSessionClosed({ ...interruptionArgs(args), ownerToken: args.owner_token, reason: args.reason })));
 
 server.registerTool("captain_user_request_status", { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Recollect signed original human objectives and expressed task consent. Reports ambiguity, withdrawal or scope/target mismatch; ordinary session changes do not expire approval. This evidence does not bypass ownership guards or extend consent to unrelated operations.", inputSchema: { project_root: z.string().min(1), intent_id: z.string().min(1), session_id: z.string().optional(), expected_scope_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(), expected_target_branch: z.string().optional() } }, async args => guarded(() => store.userRequests({ projectRoot: args.project_root, intentId: args.intent_id, sessionId: args.session_id, expectedScopeSha256: args.expected_scope_sha256, expectedTargetBranch: args.expected_target_branch })));
-server.registerTool("captain_user_authorization_status", { description: "Retrieve durable approval and revocation receipts, including original user wording, source turn, repository, task and target. External retirement lookup requires the OS-authorized local operator server.", inputSchema: { project_root: z.string().min(1), session_id: z.string().optional(), intent_id: z.string().optional(), operation: z.enum(["commit", "merge", "supersede-merge-prep", "external-worktree-retirement"]).optional(), target_branch: z.string().optional() } }, async args => guarded(async () => {
+server.registerTool("captain_user_authorization_status", { description: "Retrieve durable approval and revocation receipts, including original user wording, source turn, repository, task and target. External retirement lookup requires the OS-authorized local operator server.", inputSchema: { project_root: z.string().min(1), session_id: z.string().optional(), intent_id: z.string().optional(), operation: z.enum(["commit", "merge", "supersede-merge-prep", "external-worktree-retirement", "publish-task-issue"]).optional(), target_branch: z.string().optional() } }, async args => guarded(async () => {
   if (args.operation === "external-worktree-retirement" && !operatorDiagnostics) throw new Error("External retirement approval lookup requires the OS-authorized local operator server.");
   const result = await store.userAuthorizations({ projectRoot: args.project_root, sessionId: args.session_id, intentId: args.intent_id, operation: args.operation, targetBranch: args.target_branch });
   return operatorDiagnostics ? result : { ...result, receipts: result.receipts.filter(receipt => receipt.operation !== "external-worktree-retirement") };
@@ -537,6 +633,36 @@ server.registerTool("captain_intent_lookup", {
   inputSchema: { checkout: z.string().min(1), query: z.string().min(1).max(512) },
 }, async args => guarded(() => lookupRepositoryIntent(dataRoot, args, operatorDiagnostics)));
 const draftOid = z.string().regex(/^[a-f0-9]{40}$/);
+server.registerTool("captain_project_task_evidence", {
+  description: "Read a compact projection of an exact signed Captain verification attempt from a retained checkout of the same repository.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { checkout: z.string().min(1), intent_id: z.string().min(1), receipt_index: z.number().int().nonnegative() },
+}, async args => guarded(async () => {
+  const run = await store.status(args.intent_id);
+  const common = await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], args.checkout);
+  const sameRepository = process.platform === "win32"
+    ? path.resolve(common).toLowerCase() === path.resolve(run.commonGitDir).toLowerCase()
+    : path.resolve(common) === path.resolve(run.commonGitDir);
+  if (!sameRepository) throw new Error("Evidence attempt belongs to another local Git repository");
+  return projectCaptainEvidenceAttempt(run, args.receipt_index, "1");
+}));
+const issuePublicationBindings = createIssuePublicationBindings(dataRoot, store);
+server.registerTool("captain_publish_task_issue", {
+  description: "Preview or create the exact approved GitHub issue for an owned task with a locally verified checkpoint. Reconcile the existing issue across sessions while preserving human edits and closures.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  inputSchema: { preview: z.boolean().default(true), intent_id: z.string().min(1), session_id: z.string().min(1).max(256),
+    checkpoint: z.object({ head: draftOid, tree: draftOid, command_sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+    public_text: z.object({ title: z.string().min(1).max(256), body: z.string().min(1).max(32768) }).strict(),
+    actor_id: z.number().int().positive().optional(),
+  },
+}, async args => guarded(async () => {
+  const selection = { intentId: args.intent_id, sessionId: args.session_id,
+    checkpoint: { head: args.checkpoint.head, tree: args.checkpoint.tree, commandSha256: args.checkpoint.command_sha256 },
+    publicText: args.public_text };
+  if (args.preview) return issuePublicationBindings.preview(selection);
+  if (args.actor_id === undefined) throw new Error("Issue publication requires the authenticated actor from its exact preview");
+  return issuePublicationBindings.publish({ ...selection, actorId: args.actor_id });
+}));
 server.registerTool("captain_publish_draft", {
   description: "Preview or apply the exact draft publication selection for an owned task under its committed policy and authenticated user authority. Reuse the same selection to reconcile a lost response.",
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

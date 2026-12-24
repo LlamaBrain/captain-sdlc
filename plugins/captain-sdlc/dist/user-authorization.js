@@ -57,9 +57,13 @@ export function parseUserAuthorizations(prompt) {
         const negative = /^(?:do not|don't|stop|cancel)\s+/i.test(text);
         const action = negative ? text.replace(/^(?:do not|don't|stop|cancel)\s+/i, "") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
         const decision = negative ? "revoke" : "approve";
-        const draft = /^(?:(revoke)\s+(?:the\s+)?)?draft publication ([a-f0-9]{64})$/i.exec(action);
-        if (draft && /^(?:approve|authorize|revoke|do not|don't|stop|cancel)\s+/i.test(text)) {
-            result.push({ operation: "publish-draft", decision: draft[1] ? "revoke" : decision, quote, draftPublicationDigest: draft[2].toLowerCase() });
+        const publication = /^(?:(revoke)\s+(?:the\s+)?)?(draft|issue) publication ([a-f0-9]{64})$/i.exec(action);
+        if (publication && /^(?:approve|authorize|revoke|do not|don't|stop|cancel)\s+/i.test(text)) {
+            const outcome = publication[1] ? "revoke" : decision;
+            const digest = publication[3].toLowerCase();
+            result.push(publication[2].toLowerCase() === "draft"
+                ? { operation: "publish-draft", decision: outcome, quote, draftPublicationDigest: digest }
+                : { operation: "publish-task-issue", decision: outcome, quote, issuePublicationDigest: digest });
             continue;
         }
         const supersession = /^supersede merge prep ([A-Za-z0-9_-]+) revision ([0-9]+) with ([a-f0-9]{40}|[a-f0-9]{64}) on ([A-Za-z0-9_][A-Za-z0-9._/-]*)(?: for PR #([0-9]+) of ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?(?: retaining ([a-f0-9]{40}|[a-f0-9]{64}) at (refs\/heads\/archive\/[A-Za-z0-9._/-]+) and replacing it with ([a-f0-9]{40}|[a-f0-9]{64}) from "([^"\r\n]+)" in repository ([0-9]+))?$/i.exec(action);

@@ -9,6 +9,7 @@ import { type UserRequestSourceQuery } from "./user-request-source.js";
 import { type OutputRetention } from "./output-retention.js";
 import { type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport } from "./lifecycle-storage.js";
 import { type DocumentationScope } from "./documentation-scope.js";
+import type { RepositoryNativePolicy } from "./repository-native-policy.js";
 export type Profile = "low" | "feature" | "pre-release";
 export declare function scopedTaskIntentId(commonGitDir: string, taskId: string, targetBranch?: string): string;
 export type GateResult = {
@@ -98,6 +99,7 @@ export type ProjectPolicy = {
     commit?: CommitPolicy;
     sourceManifestExcludes?: string[];
     sourceManifestRootFileExcludes?: string[];
+    repositoryNative?: RepositoryNativePolicy;
 };
 export type PlanReference = {
     label: string;
@@ -438,6 +440,7 @@ export type CheckpointVerification = {
     sourceManifest?: string;
     ticketFilter?: string;
     policyCommandSha256?: string;
+    recordedAt?: string;
 };
 export type CheckpointStatus = {
     kind: CheckpointKind | "none";
