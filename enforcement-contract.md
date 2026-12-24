@@ -8,7 +8,7 @@ Implementation success requires the configured verification command to return ze
 
 ## Atomic implementation history
 
-Approval requires a clean owned worktree descended from its pinned base. Each implementation commit must satisfy the captured contract; imported history requires existing prepared-merge authority. Preserve the executable runtime's atomic-commit and protected-branch constraints. Do not infer permission to rewrite history or bypass a required review.
+Approval requires a clean owned worktree descended from its pinned base. Each implementation commit must satisfy the captured contract; imported history requires existing prepared-merge authority. Preserve the executable runtime's atomic-commit and protected-branch constraints. Approval inspects recorded commits. Staging and commit creation remain separately governed operations. Do not infer permission to rewrite history or bypass a required review.
 
 ## Exclusive commit modes
 
