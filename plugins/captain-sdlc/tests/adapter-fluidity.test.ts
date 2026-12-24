@@ -35,11 +35,13 @@ test("adapter rejects conflicting target and start/resume selectors", async () =
 });
 test("task resume resolves a unique unfinished run without a magic phrase", async () => {
   const root = await temp(), { store, intents } = mockStore([{ intentId: "old", taskId: "P2", projectRoot: root, status: "paused", sessionId: "previous", worktreePath: path.join(root, "prior") }]);
+  await git(["init", "-b", "main"], root);
   const result = await captainIssueIntent(store, { ...request(root), task_id: "P2", action: "resume" });
   assert.match(result.resume_instruction!, /captain_resume_implementation/); assert.equal(intents[0].resumeOf, "old");
 });
 test("ambiguous tasks and another session's active work are never silently adopted", async () => {
   const root = await temp(), run = { intentId: "old", taskId: "P2", projectRoot: root, status: "paused", sessionId: "previous" };
+  await git(["init", "-b", "main"], root);
   await assert.rejects(() => captainIssueIntent(mockStore([run, { ...run, intentId: "other" }]).store, { ...request(root), task_id: "P2" }), /ambiguous/);
   await assert.rejects(() => captainIssueIntent(mockStore([{ ...run, status: "running" }]).store, { ...request(root), resume_of: "old" }), /active.*session/);
   await assert.rejects(() => captainIssueIntent(mockStore([]).store, { ...request(root), action: "resume", task_id: "missing" }), /no unfinished/);
