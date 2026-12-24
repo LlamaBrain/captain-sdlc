@@ -38,10 +38,23 @@ test('launcher drains large stdout and stderr without deadlocking', () => {
   assert.equal(result.stderr.length, 200000);
 });
 
-test('Windows overrides route every hook through the hidden launcher', () => {
+test('Codex hook groups route every Windows hook through the hidden launcher', () => {
   const config = JSON.parse(readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
-  for (const handlers of Object.values(config.hooks)) for (const handler of handlers) {
-    assert.match(handler.commandWindows, /captain-hook\.exe/);
+  const scripts = {
+    UserPromptSubmit: 'user-prompt.mjs',
+    PreToolUse: 'mutation-gate.mjs',
+    Stop: 'completion-gate.mjs',
+  };
+  assert.deepEqual(Object.keys(config.hooks).sort(), Object.keys(scripts).sort());
+  for (const [event, script] of Object.entries(scripts)) {
+    const groups = config.hooks[event];
+    assert.equal(groups.length, 1, `${event} must have one Codex matcher group`);
+    assert.ok(Array.isArray(groups[0].hooks), `${event} must nest commands in a Codex hooks array`);
+    assert.equal(groups[0].hooks.length, 1, `${event} must dispatch exactly one command`);
+    const [handler] = groups[0].hooks;
+    assert.equal(handler.type, 'command');
+    assert.equal(handler.command, `node "\${CODEX_PLUGIN_ROOT}/scripts/${script}"`);
+    assert.equal(handler.commandWindows, `"\${CODEX_PLUGIN_ROOT}/bin/captain-hook.exe" "\${CODEX_PLUGIN_ROOT}/scripts/${script}"`);
     assert.equal(handler.async, undefined);
   }
 });
