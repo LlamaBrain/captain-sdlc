@@ -23,6 +23,7 @@ import { listIndexedLfs } from "./git-safe-status.js";
 import { verifyLfsObject } from "./lfs.js";
 import { validateSupersessionArgs, verifySupersedingIntegration, type PrepSupersessionArgs, type SupersedingIntegration } from "./merge-prep-supersession.js";
 import { userAuthorizationStatus, type MergeSupersessionSelection } from "./user-authorization.js";
+import { projectTaskEvidenceIntegration, type TaskEvidenceIntegrationSelection } from "./task-evidence-integration.js";
 
 export type MergeCommitInput = { paths: string[]; subject: string; task_outcome?: "Implements" | "Completes" | "Needs-QA"; task_id?: string };
 export type MergeFinalizationSelection = Omit<FinalizationArgs, "worktree" | "session_id">;
@@ -165,6 +166,22 @@ export class MergeWorkflowStore {
   private readonly activeOperations = new Set<string>();
   constructor(private readonly dataRoot: string, private readonly runner: GateRunner = gateRunner,
     private readonly host: GitHubHostTransport = createGitHubHostTransport()) {}
+
+  async readTaskEvidenceIntegration(selection: TaskEvidenceIntegrationSelection) {
+    return projectTaskEvidenceIntegration(selection, async id => {
+      const [revisions, watermarks] = await Promise.all([
+        directoryNames(path.join(this.dataRoot, "merge-revisions")),
+        directoryNames(path.join(this.dataRoot, "merge-watermarks")),
+      ]);
+      const namesOperation = new RegExp(`^${id}-[0-9]+\\.json$`);
+      if (!revisions.some(name => namesOperation.test(name)) && !watermarks.some(name => namesOperation.test(name))) return undefined;
+      const record = await this.readForDiagnosis(id, revisions, watermarks);
+      return { record, deliveredSource: this.deliveryInputs(record)?.source,
+        verifyHistorical: () => withReadOnlyGit(() => this.assertHistoricalMerge(record)),
+        disposition: () => recordedRetirement(record)?.state ?? "pending" };
+    });
+  }
+
   private async fastForwardCheckpoint(_phase: string): Promise<void> { /* Fault-injection seam; durable state precedes each checkpoint. */ }
   private async lfsMergeCheckpoint(_phase: string): Promise<void> { /* Fault-injection seam; durable state precedes publication. */ }
 

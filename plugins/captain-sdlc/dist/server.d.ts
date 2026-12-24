@@ -3,6 +3,7 @@ import { z } from "zod";
 import { LifecycleStore, checkpointStatus, type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
 import { git } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, loadPolicy, prepareMerge, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity } from "./workspace.js";
+import type { IssueIdentity } from "./task-association.js";
 export declare const taskIdSchema: z.ZodString;
 export type CaptainBeginStage = "reservation" | "lease-acquired" | "worktree-created" | "run" | "permit" | "active";
 export type ClientOwnerArgs = {
@@ -73,6 +74,54 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
     } | {
         error: string;
     } | undefined;
+    native_evidence?: {
+        retained_bytes: number;
+        operations: ({
+            stage_id: string;
+            state: string;
+            reason: string;
+        } | {
+            stage_id: string;
+            state: string;
+            reason?: undefined;
+        } | {
+            manifest_reference?: {
+                path: string;
+                sha256: string;
+                byteLength: number;
+                repository: import("./hosted-squash.js").HostedRepository;
+                commit: string;
+            } | undefined;
+            ref?: string | undefined;
+            state: "local-only" | "pending" | "blocked";
+            retainOriginal: true;
+            reason?: string;
+            previousReceipt?: string;
+            reference?: never;
+            stage_id: string;
+        } | {
+            manifest_reference?: {
+                path: string;
+                sha256: string;
+                byteLength: number;
+                repository: import("./hosted-squash.js").HostedRepository;
+                commit: string;
+            } | undefined;
+            ref?: string | undefined;
+            state: "verified";
+            reference: import("./task-evidence.js").TaskEvidenceCustodyReference;
+            receipt: string;
+            reason?: never;
+            retainOriginal?: never;
+            previousReceipt?: never;
+            stage_id: string;
+        })[];
+    } | {
+        state: "blocked";
+        reason: string;
+    } | {
+        state: "reconciling";
+    } | undefined;
     retirement_recovery?: {
         operations: import("./merge-workflow.js").RetirementRecovery[];
     } | {
@@ -82,25 +131,44 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
         state: "local_only" | "unavailable";
     } | {
         state: "blocked";
-        reason: "unsupported_issue_selector" | "provider_identity_changed";
+        reason: string;
     } | {
         readonly state: "unavailable";
     } | {
         state: "unassociated";
     } | {
-        project?: undefined;
-        state: "observed";
-        repository: import("./hosted-squash.js").HostedRepository;
-        visibility: import("./github-host-transport.js").GitHubTaskVisibility;
-        number: number;
-        nodeId: string;
-        issueState: "open" | "closed";
-        milestoneNumber: number | null;
+        issue: IssueIdentity;
+        issue_identity_source: "signed_publication_receipt";
+        state: "local-only" | "blocked" | "pending" | "open" | "closed" | "offline" | "denied" | "awaiting-verification";
+        operationId?: string;
+        reason?: string;
     } | {
-        project: import("./github-native-project.js").GitHubNativeProjectObservation | {
+        issue: IssueIdentity;
+        issue_identity_source: "signed_publication_receipt";
+        state: "unavailable";
+    } | {
+        lineage?: {
+            split_from_task_id?: string | undefined;
+            parent_task_id?: string | undefined;
+            selected_key: {
+                key: string;
+                state: "retired" | "current";
+            };
+            plan: {
+                path: string;
+                sha256: string;
+                commit: string;
+            };
+        } | undefined;
+        progress?: import("./issue-progress.js").IssueProgressResult[] | {
+            state: "blocked";
+            reason: string;
+        }[] | undefined;
+        membership?: import("./project-membership.js").ProjectMembershipResult | undefined;
+        project?: import("./github-native-project.js").GitHubNativeProjectObservation | {
             readonly state: "pending";
             readonly reason: "provider-unavailable";
-        };
+        } | undefined;
         state: "observed";
         repository: import("./hosted-squash.js").HostedRepository;
         visibility: import("./github-host-transport.js").GitHubTaskVisibility;
@@ -113,7 +181,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
         hosted: {
             observed_pull_requests?: number | undefined;
             observed_at?: string | undefined;
-            state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+            state: "verified" | "unavailable" | "offline" | "stale" | "partial";
         };
         observed_at: string;
         coverage: "verified" | "incomplete";
@@ -125,7 +193,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -146,7 +214,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
                 ref?: string;
                 head?: string;
                 evidence_digest?: string;
-                state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
                 next_action: string;
                 pending_publication_attempts?: string[];
                 local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -207,7 +275,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
 }>;
 export { captainCancelFailedBegin };
 export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
-    activeRuns: Pick<Run, "status" | "intentId" | "branch" | "taskId" | "phase" | "projectRoot" | "worktreePath" | "sessionId" | "turnId">[];
+    activeRuns: Pick<Run, "taskId" | "intentId" | "phase" | "status" | "branch" | "projectRoot" | "worktreePath" | "sessionId" | "turnId">[];
     pausedHandoffs: {
         worktreeState?: {
             head: string;
@@ -250,7 +318,7 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
         redirectPrompt?: string;
     }[];
 }>;
-export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs): Promise<{
+export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string): Promise<{
     intent_id: string;
     intent: {
         intent_id: string;
@@ -264,6 +332,7 @@ export declare function captainIssueIntent(store: LifecycleStore, { session_id, 
     next_action: string;
 } | {
     resume_instruction: string;
+    plan_paths?: string[] | undefined;
     intent_id: string;
     intent: {
         intent_id: string;
@@ -278,6 +347,7 @@ export declare function captainIssueIntent(store: LifecycleStore, { session_id, 
     next_action?: undefined;
 } | {
     begin_instruction: string;
+    plan_paths?: string[] | undefined;
     intent_id: string;
     intent: {
         intent_id: string;
@@ -309,29 +379,96 @@ export type CaptainResumeDependencies = {
 };
 export declare function captainResume(store: LifecycleStore, resumeIntentId: string, dependencies?: CaptainResumeDependencies, client?: ClientOwnerArgs): Promise<{
     storage_compaction?: import("./lifecycle-storage.js").RetainedStorageReport;
+    native_evidence?: {
+        retained_bytes: number;
+        operations: ({
+            stage_id: string;
+            state: string;
+            reason: string;
+        } | {
+            stage_id: string;
+            state: string;
+            reason?: undefined;
+        } | {
+            manifest_reference?: {
+                path: string;
+                sha256: string;
+                byteLength: number;
+                repository: import("./hosted-squash.js").HostedRepository;
+                commit: string;
+            } | undefined;
+            ref?: string | undefined;
+            state: "local-only" | "pending" | "blocked";
+            retainOriginal: true;
+            reason?: string;
+            previousReceipt?: string;
+            reference?: never;
+            stage_id: string;
+        } | {
+            manifest_reference?: {
+                path: string;
+                sha256: string;
+                byteLength: number;
+                repository: import("./hosted-squash.js").HostedRepository;
+                commit: string;
+            } | undefined;
+            ref?: string | undefined;
+            state: "verified";
+            reference: import("./task-evidence.js").TaskEvidenceCustodyReference;
+            receipt: string;
+            reason?: never;
+            retainOriginal?: never;
+            previousReceipt?: never;
+            stage_id: string;
+        })[];
+    } | {
+        state: "blocked";
+        reason: string;
+    } | {
+        state: "reconciling";
+    } | undefined;
     native_issue?: import("./issue-publication.js").IssuePublicationResult | {
         state: "local_only" | "unavailable";
     } | {
         state: "blocked";
-        reason: "unsupported_issue_selector" | "provider_identity_changed";
+        reason: string;
     } | {
         readonly state: "unavailable";
     } | {
         state: "unassociated";
     } | {
-        project?: undefined;
-        state: "observed";
-        repository: import("./hosted-squash.js").HostedRepository;
-        visibility: import("./github-host-transport.js").GitHubTaskVisibility;
-        number: number;
-        nodeId: string;
-        issueState: "open" | "closed";
-        milestoneNumber: number | null;
+        issue: IssueIdentity;
+        issue_identity_source: "signed_publication_receipt";
+        state: "local-only" | "blocked" | "pending" | "open" | "closed" | "offline" | "denied" | "awaiting-verification";
+        operationId?: string;
+        reason?: string;
     } | {
-        project: import("./github-native-project.js").GitHubNativeProjectObservation | {
+        issue: IssueIdentity;
+        issue_identity_source: "signed_publication_receipt";
+        state: "unavailable";
+    } | {
+        lineage?: {
+            split_from_task_id?: string | undefined;
+            parent_task_id?: string | undefined;
+            selected_key: {
+                key: string;
+                state: "retired" | "current";
+            };
+            plan: {
+                path: string;
+                sha256: string;
+                commit: string;
+            };
+        } | undefined;
+        progress?: import("./issue-progress.js").IssueProgressResult[] | {
+            state: "blocked";
+            reason: string;
+        }[] | undefined;
+        membership?: import("./project-membership.js").ProjectMembershipResult | undefined;
+        project?: import("./github-native-project.js").GitHubNativeProjectObservation | {
             readonly state: "pending";
             readonly reason: "provider-unavailable";
-        };
+        } | undefined;
         state: "observed";
         repository: import("./hosted-squash.js").HostedRepository;
         visibility: import("./github-host-transport.js").GitHubTaskVisibility;
@@ -344,7 +481,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
         hosted: {
             observed_pull_requests?: number | undefined;
             observed_at?: string | undefined;
-            state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+            state: "verified" | "unavailable" | "offline" | "stale" | "partial";
         };
         observed_at: string;
         coverage: "verified" | "incomplete";
@@ -356,7 +493,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -377,7 +514,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
                 ref?: string;
                 head?: string;
                 evidence_digest?: string;
-                state: "ready" | "blocked" | "unknown" | "paused" | "draft" | "integrated" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
                 next_action: string;
                 pending_publication_attempts?: string[];
                 local_checkpoint?: ReturnType<typeof checkpointStatus>;

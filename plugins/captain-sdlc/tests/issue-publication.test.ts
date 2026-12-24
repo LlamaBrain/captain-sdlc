@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "../src/authority.js";
+import { putAuthorizedOnceExact, readAuthorizedReadOnly, writeAuthorized } from "../src/authority.js";
+import * as issuePublication from "../src/issue-publication.js";
 import {
   IssuePublicationService, issuePublicationAttemptBucket, issuePublicationGrantBucket, issuePublicationReceiptBucket,
   type IssuePublicationGrant, type IssuePublicationHost, type IssuePublicationRequest, type PublishedIssue,
@@ -17,6 +18,29 @@ const publicText = { title: "Track fixture verification", body: "Approved descri
 const request: IssuePublicationRequest = { mode: "repository-native", scope, checkpoint, publicText, grantId: "approved-issue-1" };
 const actorId = 212;
 const textSha256 = createHash("sha256").update(JSON.stringify(publicText)).digest("hex");
+const recordSha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const lookupScope = { repository, visibility: scope.visibility, targetRef: scope.targetRef, number: 17 };
+const indexBucket = "issue-publication-index";
+const indexId = recordSha256(["captain-issue-index-v1", repository.id, lookupScope.number]);
+const indexedTask = { taskId: scope.taskId, nodeId: "I_fixture_created" };
+
+test("an offline scope read projects only its already verified issue", async t => {
+  const subject = await fixture(t);
+  await subject.grant();
+  assert.equal(await issuePublication.readPublishedTaskIssue(subject.dataRoot, scope), undefined);
+  assert.equal((await subject.service().publish(request)).state, "open");
+  const before = subject.calls.length;
+  assert.deepEqual(await issuePublication.readPublishedTaskIssue(subject.dataRoot, scope), {
+    repositoryId: scope.repository.id, number: 17, nodeId: "I_fixture_created",
+  });
+  await assert.rejects(() => issuePublication.readPublishedTaskIssue(subject.dataRoot, { ...scope, visibility: "public" }), /issue_scope_conflict/);
+  assert.equal(subject.calls.length, before);
+});
+
+function lookup() {
+  assert.equal(typeof issuePublication.lookupPublishedIssueTask, "function", "CAP-003 must expose signed issue lookup");
+  return issuePublication.lookupPublishedIssueTask;
+}
 
 async function fixture(t: TestContext) {
   const dataRoot = await mkdtemp(path.join(tmpdir(), "captain-issue-publication-"));
@@ -25,12 +49,13 @@ async function fixture(t: TestContext) {
   const issues: PublishedIssue[] = [];
   const control = {
     verified: true, complete: true, lostResponse: false, accept: true, actorId,
-    visibility: scope.visibility as "private" | "public", listStatus: 0, issueAuthor: actorId, closeOnCreate: false,
+    visibility: scope.visibility as "private" | "public", listStatus: 0, contextStatus: 0, issueAuthor: actorId, closeOnCreate: false,
     beforeList: () => {}, beforeCreate: async () => {},
   };
   const host: IssuePublicationHost = {
     async readContext() {
       calls.push("context");
+      if (control.contextStatus) throw Object.assign(new Error("fixture context error"), { status: control.contextStatus });
       return { repository, visibility: control.visibility, actorId: control.actorId };
     },
     async listIssues(_, correlation) {
@@ -270,4 +295,93 @@ test("a fresh approval or revision cannot replace an existing attempt for the sa
   assert.equal(drift.reason, "binding_drift");
   assert.equal(drift.operationId, original.operationId);
   assert.equal(subject.calls.filter(call => call === "create").length, 1);
+});
+
+test("verified issue publication signs the reverse index and reads only the original task and issue node offline", async t => {
+  const read = lookup();
+  const subject = await fixture(t);
+  assert.equal(await read(subject.dataRoot, lookupScope), undefined);
+  await subject.grant();
+  const published = await subject.service().publish(request);
+  assert.equal(published.state, "open");
+  const receipt = await readAuthorizedReadOnly(subject.dataRoot, issuePublicationReceiptBucket, published.operationId!);
+  const index = await readAuthorizedReadOnly(subject.dataRoot, indexBucket, indexId);
+  assert.deepEqual(index, { schemaVersion: 1, operationId: published.operationId, receiptSha256: recordSha256(receipt) });
+  const calls = [...subject.calls];
+  subject.control.contextStatus = 403;
+  assert.deepEqual(await read(subject.dataRoot, lookupScope), indexedTask);
+  assert.equal(await read(subject.dataRoot, { ...lookupScope, number: 18 }), undefined);
+  assert.equal(await read(subject.dataRoot, { ...lookupScope, repository: { ...repository, id: 102 } }), undefined);
+  assert.deepEqual(subject.calls, calls);
+  for (const changed of [
+    { ...lookupScope, targetRef: "refs/heads/other-target" },
+    { ...lookupScope, visibility: "public" as const },
+    { ...lookupScope, repository: { ...repository, fullName: "Fixture/Renamed" } },
+  ]) await assert.rejects(read(subject.dataRoot, changed), { reason: "issue_scope_conflict" });
+  assert.deepEqual(subject.calls, calls);
+});
+
+test("receipt-only recovery fills a missing signed index without any provider write or need for live access", async t => {
+  const read = lookup();
+  const subject = await fixture(t);
+  await subject.grant();
+  const published = await subject.service().publish(request);
+  const indexPath = path.join(subject.dataRoot, indexBucket, `${indexId}.json`);
+  await unlink(indexPath);
+  const before = [...subject.calls];
+  const results = await Promise.all([read(subject.dataRoot, lookupScope), read(subject.dataRoot, lookupScope)]);
+  assert.deepEqual(results, [indexedTask, indexedTask]);
+  assert.deepEqual(subject.calls, before);
+  assert.equal((await readdir(path.dirname(indexPath))).length, 1);
+
+  await unlink(indexPath);
+  subject.control.contextStatus = 403;
+  assert.equal((await subject.service().reconcileScope(scope)).state, "denied");
+  assert.equal(subject.calls.filter(call => call === "create").length, 1);
+  assert.deepEqual(await read(subject.dataRoot, lookupScope), indexedTask);
+  assert.equal((await readAuthorizedReadOnly<{ operationId: string }>(subject.dataRoot, indexBucket, indexId)).operationId, published.operationId);
+});
+
+test("indexed lookup validates the signed index, receipt, attempt and grant on every read", async t => {
+  const read = lookup();
+  for (const target of ["index", "receipt", "attempt", "grant"] as const) {
+    const subject = await fixture(t);
+    await subject.grant();
+    const published = await subject.service().publish(request);
+    const operationId = published.operationId!;
+    const [bucket, id, changes] = {
+      index: [indexBucket, indexId, { receiptSha256: "a".repeat(64) }],
+      receipt: [issuePublicationReceiptBucket, operationId, { attemptSha256: "a".repeat(64) }],
+      attempt: [issuePublicationAttemptBucket, operationId, { correlation: "a".repeat(64) }],
+      grant: [issuePublicationGrantBucket, request.grantId, { actorId: actorId + 1 }],
+    }[target] as [string, string, Record<string, unknown>];
+    const payload = await readAuthorizedReadOnly<Record<string, unknown>>(subject.dataRoot, bucket, id);
+    await writeAuthorized(subject.dataRoot, bucket, id, { ...payload, ...changes });
+    const calls = [...subject.calls];
+    await assert.rejects(read(subject.dataRoot, lookupScope), { reason: "authority_unverified" });
+    assert.deepEqual(subject.calls, calls);
+  }
+});
+
+test("two legacy signed scopes claiming the same existing issue block instead of choosing a task or writing an index", async t => {
+  const read = lookup();
+  const subject = await fixture(t);
+  await subject.grant();
+  const published = await subject.service().publish(request);
+  const indexPath = path.join(subject.dataRoot, indexBucket, `${indexId}.json`);
+  await unlink(indexPath);
+  const originalAttempt = await readAuthorizedReadOnly<Record<string, unknown>>(subject.dataRoot, issuePublicationAttemptBucket, published.operationId!);
+  const otherScope = { ...scope, taskId: "other-original-task", targetRef: "refs/heads/other" };
+  const duplicateOperation = recordSha256(["captain-issue-create-v1", repository.id, otherScope.taskId, otherScope.targetRef]);
+  const grantId = "other-approved";
+  const grant = await subject.grant({ scope: otherScope }, grantId);
+  const attempt = await putAuthorizedOnceExact(subject.dataRoot, issuePublicationAttemptBucket, duplicateOperation,
+    { ...originalAttempt, operationId: duplicateOperation, scope: otherScope, grantId, grantSha256: recordSha256(grant) });
+  await putAuthorizedOnceExact(subject.dataRoot, issuePublicationReceiptBucket, duplicateOperation,
+    { schemaVersion: 1, operationId: duplicateOperation, attemptSha256: recordSha256(attempt), issue: published.issue });
+
+  const before = [...subject.calls];
+  await assert.rejects(read(subject.dataRoot, lookupScope), { reason: "issue_scope_conflict" });
+  assert.deepEqual(await readdir(path.dirname(indexPath)), []);
+  assert.deepEqual(subject.calls, before);
 });

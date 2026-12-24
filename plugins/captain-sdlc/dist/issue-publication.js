@@ -1,13 +1,17 @@
 import { createHash, randomBytes } from "node:crypto";
+import { lstat, readdir } from "node:fs/promises";
+import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
 export const issuePublicationGrantBucket = "issue-publication-grants";
 export const issuePublicationAttemptBucket = "issue-publication-attempts";
 export const issuePublicationReceiptBucket = "issue-publication-receipts";
+const issueIndexBucket = "issue-publication-index";
 const oid = /^(?!0{40}$)[a-f0-9]{40}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const repoName = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
 const targetRef = /^refs\/heads\/[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 const nodeId = /^[A-Za-z0-9+/_=-]{1,256}$/;
+const grantKey = /^[a-zA-Z0-9_-]{1,128}$/;
 const markerPrefix = "captain-issue-publication:";
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const positiveId = (id) => Number.isSafeInteger(id) && id > 0;
@@ -17,6 +21,7 @@ const sameScope = (a, b) => sameRepository(a.repository, b.repository) &&
 const sameCheckpoint = (a, b) => a.head === b.head && a.tree === b.tree && a.commandSha256 === b.commandSha256;
 const sameIssue = (a, b) => a.repositoryId === b.repositoryId && a.number === b.number && a.nodeId === b.nodeId;
 const scopedOperationId = (scope) => digest(["captain-issue-create-v1", scope.repository.id, scope.taskId, scope.targetRef]);
+const indexId = (repositoryId, number) => digest(["captain-issue-index-v1", repositoryId, number]);
 export function issuePublicationTextDigest(text) {
     return digest({ title: text.title, body: text.body });
 }
@@ -42,14 +47,24 @@ function requireBinding(condition, reason) {
     if (!condition)
         throw new PublicationStop("blocked", reason);
 }
+function validRepositoryTarget(scope) {
+    return positiveId(scope.repository.id) && repoName.test(scope.repository.fullName) && scope.repository.fullName.trim() === scope.repository.fullName &&
+        !/\/(?:\.|\.\.)$/.test(scope.repository.fullName) && (scope.visibility === "public" || scope.visibility === "private") &&
+        targetRef.test(scope.targetRef) && scope.targetRef.trim() === scope.targetRef &&
+        !scope.targetRef.includes("..") && !/\.(?:lock)?(?:\/|$)/.test(scope.targetRef);
+}
+function validScope(scope) {
+    return validRepositoryTarget(scope) && typeof scope.taskId === "string" &&
+        scope.taskId.length > 0 && scope.taskId.length <= 512 && scope.taskId.trim() === scope.taskId && !/[\x00-\x1f\x7f]/.test(scope.taskId);
+}
+function validCheckpoint(checkpoint) {
+    return oid.test(checkpoint.head) && oid.test(checkpoint.tree) && sha256.test(checkpoint.commandSha256);
+}
 function validateRequest(request) {
     const { scope, checkpoint, publicText, grantId } = request;
-    requireBinding(positiveId(scope.repository.id) && repoName.test(scope.repository.fullName) && !/\/(?:\.|\.\.)$/.test(scope.repository.fullName) &&
-        (scope.visibility === "public" || scope.visibility === "private") && typeof scope.taskId === "string" &&
-        scope.taskId.length > 0 && scope.taskId.length <= 512 && scope.taskId.trim() === scope.taskId && !/[\x00-\x1f\x7f]/.test(scope.taskId) &&
-        targetRef.test(scope.targetRef) && !scope.targetRef.includes("..") && !/\.(?:lock)?(?:\/|$)/.test(scope.targetRef), "invalid_scope");
-    requireBinding(oid.test(checkpoint.head) && oid.test(checkpoint.tree) && sha256.test(checkpoint.commandSha256), "invalid_checkpoint");
-    requireBinding(typeof grantId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(grantId), "invalid_grant");
+    requireBinding(validScope(scope), "invalid_scope");
+    requireBinding(validCheckpoint(checkpoint), "invalid_checkpoint");
+    requireBinding(typeof grantId === "string" && grantKey.test(grantId), "invalid_grant");
     requireBinding(typeof publicText.title === "string" && publicText.title.trim().length > 0 && publicText.title.length <= 256 &&
         !/[\x00-\x1f\x7f]/.test(publicText.title) && !publicText.title.includes(markerPrefix) &&
         typeof publicText.body === "string" && publicText.body.trim().length > 0 && Buffer.byteLength(publicText.body) <= 32 * 1024 &&
@@ -60,10 +75,118 @@ async function readSigned(root, bucket, id) {
         return await readAuthorizedReadOnly(root, bucket, id);
     }
     catch (error) {
+        if (error.code !== "ENOENT")
+            throw error;
+        try {
+            await lstat(path.join(root, bucket, `${id}.json`));
+        }
+        catch (missing) {
+            if (missing.code === "ENOENT")
+                return undefined;
+            throw missing;
+        }
+        // An extant record with a missing signing key cannot establish absence.
+        return readAuthorizedReadOnly(root, bucket, id);
+    }
+}
+function validReceipt(receipt, operationId) {
+    return receipt.schemaVersion === 1 && receipt.operationId === operationId && sha256.test(receipt.attemptSha256) &&
+        positiveId(receipt.issue.repositoryId) && positiveId(receipt.issue.number) &&
+        typeof receipt.issue.nodeId === "string" && receipt.issue.nodeId.trim() === receipt.issue.nodeId && nodeId.test(receipt.issue.nodeId);
+}
+function verifyReceipt(receipt, attempt) {
+    requireBinding(validReceipt(receipt, attempt.operationId) && receipt.attemptSha256 === digest(attempt) &&
+        receipt.issue.repositoryId === attempt.scope.repository.id, "authority_unverified");
+}
+async function verifyStoredAttempt(root, attempt, operationId) {
+    requireBinding(attempt.schemaVersion === 1 && attempt.operationId === operationId && validScope(attempt.scope) &&
+        scopedOperationId(attempt.scope) === operationId && validCheckpoint(attempt.checkpoint) &&
+        typeof attempt.grantId === "string" && grantKey.test(attempt.grantId) && positiveId(attempt.actorId) &&
+        [attempt.correlation, attempt.grantSha256, attempt.textSha256, attempt.publishedTextSha256].every(hash => sha256.test(hash)), "authority_unverified");
+    const grant = await readSigned(root, issuePublicationGrantBucket, attempt.grantId);
+    requireBinding(grant && grant.schemaVersion === 1 && digest(grant) === attempt.grantSha256 &&
+        sameScope(grant.scope, attempt.scope) && sameCheckpoint(grant.checkpoint, attempt.checkpoint) &&
+        grant.textSha256 === attempt.textSha256 && grant.actorId === attempt.actorId, "authority_unverified");
+}
+async function findReceiptByIssue(root, repositoryId, number) {
+    const matches = (receipt) => receipt.issue.repositoryId === repositoryId && receipt.issue.number === number;
+    const indexed = await readSigned(root, issueIndexBucket, indexId(repositoryId, number));
+    if (indexed) {
+        requireBinding(indexed.schemaVersion === 1 && sha256.test(indexed.operationId) && sha256.test(indexed.receiptSha256), "authority_unverified");
+        const receipt = await readSigned(root, issuePublicationReceiptBucket, indexed.operationId);
+        requireBinding(receipt && validReceipt(receipt, indexed.operationId) && matches(receipt) &&
+            digest(receipt) === indexed.receiptSha256, "authority_unverified");
+        return { receipt, indexed: true };
+    }
+    const directory = path.join(root, issuePublicationReceiptBucket);
+    const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
         if (error.code === "ENOENT")
-            return undefined;
+            return [];
+        throw error;
+    });
+    let match;
+    for (const entry of entries) {
+        if (!/^[a-f0-9]{64}\.json$/.test(entry.name))
+            continue;
+        requireBinding(entry.isFile(), "authority_unverified");
+        const operationId = entry.name.slice(0, -5);
+        const receipt = await readSigned(root, issuePublicationReceiptBucket, operationId);
+        requireBinding(receipt && validReceipt(receipt, operationId), "authority_unverified");
+        if (!matches(receipt))
+            continue;
+        requireBinding(!match, "issue_scope_conflict");
+        match = receipt;
+    }
+    return match ? { receipt: match, indexed: false } : undefined;
+}
+async function recordIssueIndex(root, receipt) {
+    const id = indexId(receipt.issue.repositoryId, receipt.issue.number);
+    try {
+        await putAuthorizedOnceExact(root, issueIndexBucket, id, { schemaVersion: 1, operationId: receipt.operationId, receiptSha256: digest(receipt) });
+    }
+    catch (error) {
+        const existing = await readSigned(root, issueIndexBucket, id);
+        requireBinding(!existing || existing.operationId === receipt.operationId, "issue_scope_conflict");
         throw error;
     }
+}
+/** Resolve a historical Captain publication using only its exact signed local authority. */
+export async function lookupPublishedIssueTask(dataRoot, selector) {
+    try {
+        requireBinding(validRepositoryTarget(selector) && positiveId(selector.number), "invalid_scope");
+        const found = await findReceiptByIssue(dataRoot, selector.repository.id, selector.number);
+        if (!found)
+            return undefined;
+        const { receipt } = found;
+        const attempt = await readSigned(dataRoot, issuePublicationAttemptBucket, receipt.operationId);
+        requireBinding(attempt, "authority_unverified");
+        await verifyStoredAttempt(dataRoot, attempt, receipt.operationId);
+        verifyReceipt(receipt, attempt);
+        requireBinding(sameRepository(attempt.scope.repository, selector.repository) &&
+            attempt.scope.visibility === selector.visibility && attempt.scope.targetRef === selector.targetRef, "issue_scope_conflict");
+        if (!found.indexed)
+            await recordIssueIndex(dataRoot, receipt);
+        return { taskId: attempt.scope.taskId, nodeId: receipt.issue.nodeId };
+    }
+    catch (error) {
+        if (error instanceof PublicationStop)
+            throw error;
+        throw new PublicationStop("blocked", "authority_unverified");
+    }
+}
+/** Project an already verified publication without contacting GitHub. */
+export async function readPublishedTaskIssue(dataRoot, scope) {
+    requireBinding(validScope(scope), "invalid_scope");
+    const operationId = scopedOperationId(scope);
+    const receipt = await readSigned(dataRoot, issuePublicationReceiptBucket, operationId);
+    if (!receipt)
+        return undefined;
+    const attempt = await readSigned(dataRoot, issuePublicationAttemptBucket, operationId);
+    requireBinding(attempt, "authority_unverified");
+    await verifyStoredAttempt(dataRoot, attempt, operationId);
+    verifyReceipt(receipt, attempt);
+    requireBinding(sameScope(scope, attempt.scope), "issue_scope_conflict");
+    return { ...receipt.issue };
 }
 function readDenied(error) {
     const status = error?.status;
@@ -109,10 +232,7 @@ export class IssuePublicationService {
                 return { state: "unassociated" };
             requireBinding(attempt.schemaVersion === 1 && attempt.operationId === operationId &&
                 sameScope(attempt.scope, scope) && positiveId(attempt.actorId) && sha256.test(attempt.correlation), "binding_drift");
-            const grant = await readSigned(this.dataRoot, issuePublicationGrantBucket, attempt.grantId);
-            requireBinding(grant && grant.schemaVersion === 1 && digest(grant) === attempt.grantSha256 &&
-                sameScope(grant.scope, scope) && sameCheckpoint(grant.checkpoint, attempt.checkpoint) &&
-                grant.textSha256 === attempt.textSha256 && grant.actorId === attempt.actorId, "authority_unverified");
+            await verifyStoredAttempt(this.dataRoot, attempt, operationId);
             return await this.reconcile(attempt);
         }
         catch (error) {
@@ -205,15 +325,19 @@ export class IssuePublicationService {
     }
     async reconcile(attempt) {
         const { scope, operationId, correlation } = attempt;
-        await this.readContext(scope, attempt.actorId);
         const receipt = await readSigned(this.dataRoot, issuePublicationReceiptBucket, operationId);
         const attemptSha256 = digest(attempt);
         let expectedIssue = receipt?.issue;
         if (receipt) {
-            requireBinding(receipt.schemaVersion === 1 && receipt.operationId === operationId && receipt.attemptSha256 === attemptSha256 &&
-                expectedIssue?.repositoryId === scope.repository.id, "authority_unverified");
+            verifyReceipt(receipt, attempt);
+            const found = await findReceiptByIssue(this.dataRoot, receipt.issue.repositoryId, receipt.issue.number);
+            requireBinding(found && found.receipt.operationId === operationId, "issue_scope_conflict");
+            requireBinding(digest(found.receipt) === digest(receipt), "authority_unverified");
+            if (!found.indexed)
+                await recordIssueIndex(this.dataRoot, receipt);
         }
-        else {
+        await this.readContext(scope, attempt.actorId);
+        if (!receipt) {
             const candidates = await this.list(scope, correlation);
             requireBinding(candidates.length <= 1, "ambiguous_correlation");
             if (candidates.length === 0)
@@ -227,7 +351,11 @@ export class IssuePublicationService {
         requireBinding(sameIssue(issue, expectedIssue), "issue_drift");
         if (!receipt) {
             requireBinding(issuePublicationCorrelation(observed.body) === correlation, "unverified_correlation");
-            await putAuthorizedOnceExact(this.dataRoot, issuePublicationReceiptBucket, operationId, { schemaVersion: 1, operationId, attemptSha256, issue });
+            const existing = await findReceiptByIssue(this.dataRoot, issue.repositoryId, issue.number);
+            requireBinding(!existing || existing.receipt.operationId === operationId, "issue_scope_conflict");
+            const confirmed = await putAuthorizedOnceExact(this.dataRoot, issuePublicationReceiptBucket, operationId, { schemaVersion: 1, operationId, attemptSha256, issue });
+            if (!existing?.indexed)
+                await recordIssueIndex(this.dataRoot, confirmed);
         }
         const humanEdit = issuePublicationTextDigest(observed) !== attempt.publishedTextSha256;
         return { state: observed.state, operationId, issue,

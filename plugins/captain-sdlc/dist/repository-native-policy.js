@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { validArtifactPath } from "./task-evidence.js";
 const fullNamePattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
 const issueKeyPattern = /^([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100})#([1-9][0-9]*)$/;
 const refComponentPattern = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 const ownerPattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const providerId = /^[A-Za-z0-9+/_=-]{1,256}$/;
+const sha256 = /^[a-f0-9]{64}$/;
 function record(input) {
     if (input === null || typeof input !== "object" || Array.isArray(input))
         return undefined;
@@ -42,6 +44,33 @@ function readProject(input) {
     return { ownerType: project.owner_type, ownerLogin: project.owner_login, number: project.number, nodeId: project.node_id,
         visibility: project.visibility, ...(statusField ? { statusField } : {}) };
 }
+function readEvidence(input) {
+    const evidence = record(input);
+    const roots = evidence?.source_roots;
+    const selected = evidence?.max_selected_bytes;
+    const retained = evidence?.max_retained_bytes;
+    if (!evidence || !onlyKeys(evidence, ["source_roots", "max_selected_bytes", "max_retained_bytes"]) ||
+        !Array.isArray(roots) || roots.length === 0 || roots.length > 16 ||
+        roots.some(root => typeof root !== "string" || root.length > 240 || !validArtifactPath(root)) ||
+        new Set(roots.map(root => root.toLowerCase())).size !== roots.length ||
+        typeof selected !== "number" || !Number.isSafeInteger(selected) || selected <= 0 || selected > 64_000_000 ||
+        typeof retained !== "number" || !Number.isSafeInteger(retained) || retained < selected || retained > 512_000_000) {
+        throw new Error("Invalid repository-native policy evidence selection");
+    }
+    return { sourceRoots: [...roots], maxSelectedBytes: selected, maxRetainedBytes: retained };
+}
+function readLineage(input) {
+    const lineage = record(input);
+    const plan = record(lineage?.approved_plan);
+    if (!lineage || !onlyKeys(lineage, ["manifest_sha256", "approved_plan"]) ||
+        typeof lineage.manifest_sha256 !== "string" || !sha256.test(lineage.manifest_sha256) ||
+        !plan || !onlyKeys(plan, ["path", "sha256"]) || typeof plan.path !== "string" || plan.path.length > 512 ||
+        !/^[A-Za-z0-9._/& -]+$/.test(plan.path) || !validArtifactPath(plan.path) ||
+        typeof plan.sha256 !== "string" || !sha256.test(plan.sha256)) {
+        throw new Error("Invalid repository-native policy lineage selection");
+    }
+    return { manifestSha256: lineage.manifest_sha256, approvedPlan: { path: plan.path, sha256: plan.sha256 } };
+}
 export function readRepositoryNativePolicy(input) {
     if (input === undefined)
         return undefined;
@@ -51,7 +80,7 @@ export function readRepositoryNativePolicy(input) {
     if (raw.mode === "local-only" && onlyKeys(raw, ["schema_version", "mode"]))
         return undefined;
     const repository = record(raw.repository);
-    if (raw.mode !== "github" || !onlyKeys(raw, ["schema_version", "mode", "repository", "visibility", "target_ref", "project"]) ||
+    if (raw.mode !== "github" || !onlyKeys(raw, ["schema_version", "mode", "repository", "visibility", "target_ref", "project", "evidence", "lineage"]) ||
         !repository || !onlyKeys(repository, ["id", "fullName"]) ||
         typeof repository.id !== "number" || !Number.isSafeInteger(repository.id) || repository.id <= 0 ||
         typeof repository.fullName !== "string" || !fullNamePattern.test(repository.fullName) || /\/(?:\.|\.\.)$/.test(repository.fullName) ||
@@ -59,7 +88,10 @@ export function readRepositoryNativePolicy(input) {
         throw new Error("Invalid repository-native policy configuration");
     }
     return { schemaVersion: 1, repository: { id: repository.id, fullName: repository.fullName },
-        visibility: raw.visibility, targetRef: raw.target_ref, ...(raw.project === undefined ? {} : { project: readProject(raw.project) }) };
+        visibility: raw.visibility, targetRef: raw.target_ref,
+        ...(raw.project === undefined ? {} : { project: readProject(raw.project) }),
+        ...(raw.evidence === undefined ? {} : { evidence: readEvidence(raw.evidence) }),
+        ...(raw.lineage === undefined ? {} : { lineage: readLineage(raw.lineage) }) };
 }
 export function configuredTaskIssueNumber(policy, selector) {
     const match = selector.provider === "github" ? issueKeyPattern.exec(selector.key) : null;

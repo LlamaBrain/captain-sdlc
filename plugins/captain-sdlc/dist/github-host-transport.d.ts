@@ -1,6 +1,8 @@
 import type { HostedMergeReceipt, HostedProvider, HostedPullRequest, HostedRepository } from "./hosted-squash.js";
 import { type DraftPublicationHost } from "./draft-publication.js";
 import { createGitHubNativeProjectReader } from "./github-native-project.js";
+import type { ProjectMembershipHost } from "./project-membership.js";
+import type { IssueProgressHost } from "./issue-progress.js";
 import { type TaskEvidenceReader } from "./task-evidence.js";
 import type { IssuePublicationHost } from "./issue-publication.js";
 export interface GitHubPullRequest extends HostedPullRequest {
@@ -93,6 +95,8 @@ export declare function createGitHubHostTransport(invoke?: GitHubInvocation, inv
         }>;
     };
     issuePublication: IssuePublicationHost;
+    issueProgress: IssueProgressHost;
+    projectMembership: ProjectMembershipHost;
     evidenceReader(ref: string): TaskEvidenceReader;
 };
 export {};

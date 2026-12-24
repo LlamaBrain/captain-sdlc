@@ -183,7 +183,7 @@ type RetirementObligation = {
     }>;
 };
 export declare function projectHostedObservation(snapshot: RepositoryHostedSnapshot | undefined, operations: EvidenceRecord[], publications: readonly SignedDraftPublication[]): {
-    state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+    state: "verified" | "unavailable" | "offline" | "stale" | "partial";
     source: "unavailable" | "host" | "provider_cache";
     repository: {
         id: number;
@@ -308,7 +308,7 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
         cache_only: true;
     }>;
     hosted: {
-        state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+        state: "verified" | "unavailable" | "offline" | "stale" | "partial";
         source: "unavailable" | "host" | "provider_cache";
         repository: {
             id: number;
@@ -676,7 +676,7 @@ export declare function auditRepository(dataRoot: string, args: RepositoryAuditA
         cache_only: true;
     }[];
     hosted: {
-        state: "unavailable" | "verified" | "offline" | "stale" | "partial";
+        state: "verified" | "unavailable" | "offline" | "stale" | "partial";
         source: "unavailable" | "host" | "provider_cache";
         repository: {
             id: number;

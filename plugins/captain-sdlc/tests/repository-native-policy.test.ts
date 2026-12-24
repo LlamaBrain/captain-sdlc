@@ -80,6 +80,28 @@ test("Project selection names the exact owner, project and allowed status option
   ]) assert.throws(() => readRepositoryNativePolicy({ ...raw, project: invalid }), /repository-native policy/);
 });
 
+test("evidence custody needs explicit bounded source roots and per-task budget", () => {
+  const evidence = { source_roots: ["artifacts/verification", ".captain-proof"], max_selected_bytes: 9000000,
+    max_retained_bytes: 18000000 };
+  assert.deepEqual(readRepositoryNativePolicy({ ...raw, evidence })?.evidence,
+    { sourceRoots: ["artifacts/verification", ".captain-proof"], maxSelectedBytes: 9000000, maxRetainedBytes: 18000000 });
+  for (const invalid of [
+    { ...evidence, source_roots: [".git"] }, { ...evidence, source_roots: ["reports/../work"] },
+    { ...evidence, source_roots: ["reports", "REPORTS"] }, { ...evidence, max_retained_bytes: 2000 },
+    { ...evidence, source_roots: ["notes:primary"] },
+  ]) assert.throws(() => readRepositoryNativePolicy({ ...raw, evidence: invalid }), /repository-native policy/);
+});
+
+test("legacy lineage policy pins the exact committed manifest and normalized approved plan hash", () => {
+  const lineage = { manifest_sha256: "a".repeat(64), approved_plan: { path: "plans/release.md", sha256: "b".repeat(64) } };
+  assert.deepEqual(readRepositoryNativePolicy({ ...raw, lineage })?.lineage, {
+    manifestSha256: lineage.manifest_sha256, approvedPlan: lineage.approved_plan,
+  });
+  for (const invalid of [{ ...lineage, manifest_sha256: "unpinned" }, { ...lineage, approved_plan: { ...lineage.approved_plan, path: "../plan.md" } }]) {
+    assert.throws(() => readRepositoryNativePolicy({ ...raw, lineage: invalid }), /repository-native policy/);
+  }
+});
+
 test("Captain captures native opt-in only from committed policy at the exact base", async () => {
   const scratch = await realpath(tmpdir());
   const cwd = await mkdtemp(path.join(scratch, "captain-native-policy-"));

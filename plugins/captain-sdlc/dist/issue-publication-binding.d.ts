@@ -1,6 +1,6 @@
 import { type IssuePublicationCheckpoint, type IssuePublicationHost, type IssuePublicationText } from "./issue-publication.js";
 import { type LifecycleStore, type Run } from "./lifecycle.js";
-import { type RepositoryNativePolicy } from "./repository-native-policy.js";
+import type { RepositoryNativePolicy } from "./repository-native-policy.js";
 export type IssuePublicationSelection = {
     intentId: string;
     sessionId: string;
@@ -24,11 +24,14 @@ declare const defaultTransport: import("./github-host-transport.js").GitHubHostT
         }>;
     };
     issuePublication: IssuePublicationHost;
+    issueProgress: import("./issue-progress.js").IssueProgressHost;
+    projectMembership: import("./project-membership.js").ProjectMembershipHost;
     evidenceReader(ref: string): import("./task-evidence.js").TaskEvidenceReader;
 };
 type PolicyRead = Pick<typeof defaultTransport, "readBranchHead"> & Pick<typeof defaultTransport.tasks, "readPolicyBlob">;
 export declare function reconcilePublishedTaskIssue(dataRoot: string, run: Run, host?: IssuePublicationHost): Promise<import("./issue-publication.js").IssuePublicationResult | undefined>;
 export declare function verifyLiveRepositoryNativePolicy(policy: RepositoryNativePolicy, blob: string, transport?: PolicyRead): Promise<boolean>;
+export declare function capturedNativePolicyBlob(run: Run): Promise<string | undefined>;
 export declare function localNativePublicationPolicyBlob(run: Run, selected: IssuePublicationCheckpoint): Promise<string | undefined>;
 export declare function createIssuePublicationBindings(dataRoot: string, store: LifecycleStore, dependencies?: Dependencies & {
     verifyPolicy?: typeof verifyLiveRepositoryNativePolicy;
@@ -40,7 +43,7 @@ export declare function createIssuePublicationBindings(dataRoot: string, store: 
             state: "local_only" | "unavailable";
         } | {
             state: "blocked";
-            reason: "unsupported_issue_selector" | "provider_identity_changed";
+            reason: string;
         };
         issue?: undefined;
     } | {
@@ -72,7 +75,7 @@ export declare function createIssuePublicationBindings(dataRoot: string, store: 
             state: "local_only" | "unavailable";
         } | {
             state: "blocked";
-            reason: "unsupported_issue_selector" | "provider_identity_changed";
+            reason: string;
         };
         issue?: undefined;
     } | {

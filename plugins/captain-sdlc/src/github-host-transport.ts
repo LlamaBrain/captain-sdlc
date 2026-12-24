@@ -3,6 +3,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { HostedMergeReceipt, HostedProvider, HostedPullRequest, HostedRepository } from "./hosted-squash.js";
 import { draftPublicationCorrelation, type DraftPublicationComment, type DraftPublicationHost, type DraftPublicationPull } from "./draft-publication.js";
 import { createGitHubNativeProjectReader } from "./github-native-project.js";
+import { createGitHubProjectMembershipHost } from "./project-membership-github.js";
+import type { ProjectMembershipHost } from "./project-membership.js";
+import { createGitHubIssueProgressHost } from "./issue-progress-github.js";
+import type { IssueProgressHost } from "./issue-progress.js";
 import { validArtifactPath, type TaskEvidenceReader } from "./task-evidence.js";
 import type { IssuePublicationHost, PublishedIssue } from "./issue-publication.js";
 
@@ -258,6 +262,8 @@ export function createGitHubHostTransport(invoke: GitHubInvocation = runGhApi,
       Promise<{ repository: HostedRepository; visibility: GitHubTaskVisibility; blob: string }>;
   };
   issuePublication: IssuePublicationHost;
+  issueProgress: IssueProgressHost;
+  projectMembership: ProjectMembershipHost;
   evidenceReader(ref: string): TaskEvidenceReader;
 } {
   function indeterminate(status?: number): GitHubHostError {
@@ -521,11 +527,14 @@ export function createGitHubHostTransport(invoke: GitHubInvocation = runGhApi,
     return { id: row.id, body: row.body, correlation: draftPublicationCorrelation(row.body) };
   }
 
+  const readProject = createGitHubNativeProjectReader(invoke);
   return {
     readPullRequest,
     readTopicHead,
-    tasks: { readIssue, readProject: createGitHubNativeProjectReader(invoke), readPolicyBlob },
+    tasks: { readIssue, readProject, readPolicyBlob },
     issuePublication,
+    issueProgress: createGitHubIssueProgressHost({ api, readIssue, readContext: readIssueContext }),
+    projectMembership: createGitHubProjectMembershipHost({ invoke, readActor: verifyActor, readProject }),
     evidenceReader,
     draft: {
       readRef: readTopicHead,

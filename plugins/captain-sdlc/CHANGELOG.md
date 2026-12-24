@@ -4,6 +4,7 @@
 
 ### Added
 
+- Stage and verify bounded task evidence in Git, recover interrupted custody, publish approved issue checkpoint updates, link authorized GitHub Project items, and resolve historical Taskout and Flay keys from approved Git lineage (v0.21.0).
 - Associate configured GitHub issues and Project observations with signed Captain tasks, and recover an authorized issue publication across sessions (v0.20.0).
 - Discover signed tasks before Begin, unpublished Git branches, exact hosted draft bindings, and unresolved acceptance and retirement after integration (v0.19.0).
 - Support bounded recovery inventories and authorized draft publication with write-ahead receipts for branch updates, draft creation and checkpoint comments (v0.19.0).

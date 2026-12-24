@@ -36,7 +36,7 @@ export declare function loadPolicy(projectRoot: string, baseHead: string, planPa
 /** Resolve the registered primary checkout, validating it against Git's common directory. */
 export declare function primaryRepositoryRoot(projectRoot: string, expectedCommonGitDir?: string): Promise<string>;
 /** Read the committed path policy without requiring the local release checker. */
-export declare function loadCommittedBookkeepingPolicy(projectRoot: string, baseHead: string): Promise<Pick<ProjectPolicy, "commitPolicyPath" | "commitPolicySha256" | "commit">>;
+export declare function loadCommittedBookkeepingPolicy(projectRoot: string, baseHead: string): Promise<Pick<ProjectPolicy, "commit" | "commitPolicyPath" | "commitPolicySha256">>;
 export declare function repositoryIdentity(projectRoot: string, targetBranch?: string, targetOid?: string): Promise<{
     projectRoot: string;
     baseHead: string;

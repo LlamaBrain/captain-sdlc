@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { putAuthorizedOnceExact } from "./authority.js";
+import { readNativeTaskIssue } from "./configured-native-task.js";
 import { verifiedSourcePublication } from "./draft-publication-binding.js";
 import { createGitHubHostTransport } from "./github-host-transport.js";
 import { IssuePublicationService, issuePublicationGrantBucket, issuePublicationTextDigest,
   type IssuePublicationCheckpoint, type IssuePublicationGrant, type IssuePublicationHost, type IssuePublicationRequest,
   type IssuePublicationText } from "./issue-publication.js";
 import { checkpointStatus, type LifecycleStore, type Run } from "./lifecycle.js";
-import { readConfiguredTaskIssue, type RepositoryNativePolicy } from "./repository-native-policy.js";
+import type { RepositoryNativePolicy } from "./repository-native-policy.js";
 import { git } from "./workspace.js";
 
 export type IssuePublicationSelection = {
@@ -45,12 +46,9 @@ export async function verifyLiveRepositoryNativePolicy(policy: RepositoryNativeP
   }
 }
 
-export async function localNativePublicationPolicyBlob(run: Run, selected: IssuePublicationCheckpoint) {
+export async function capturedNativePolicyBlob(run: Run) {
   const policy = run.policy.repositoryNative;
-  const checkpoint = checkpointStatus(run);
-  const receipt = checkpoint.verification_receipt;
-  if (!policy || checkpoint.verification !== "passed" || receipt?.head !== selected.head || receipt.tree !== selected.tree ||
-      receipt.commandSha256 !== selected.commandSha256) return undefined;
+  if (!policy) return undefined;
   const [origin, captured, current] = await Promise.all([
     git(["config", "--local", "--get-all", "remote.origin.url"], run.projectRoot),
     git(["ls-tree", run.baseHead, "--", nativePolicyPath], run.projectRoot),
@@ -59,7 +57,16 @@ export async function localNativePublicationPolicyBlob(run: Run, selected: Issue
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^\s]+)$/i.exec(origin.replace(/\.git$/i, ""));
   const blob = /^100644 blob ([a-f0-9]{40})\t\.captain-sdlc\/codex-policy\.json$/.exec(captured)?.[1];
   if (!match || match[1].toLowerCase() !== policy.repository.fullName.toLowerCase() || !blob || captured !== current) return undefined;
-  return await verifiedSourcePublication(run, selected.head) ? blob : undefined;
+  return blob;
+}
+
+export async function localNativePublicationPolicyBlob(run: Run, selected: IssuePublicationCheckpoint) {
+  const checkpoint = checkpointStatus(run);
+  const receipt = checkpoint.verification_receipt;
+  if (checkpoint.verification !== "passed" || receipt?.head !== selected.head || receipt.tree !== selected.tree ||
+      receipt.commandSha256 !== selected.commandSha256) return undefined;
+  const blob = await capturedNativePolicyBlob(run);
+  return blob && await verifiedSourcePublication(run, selected.head) ? blob : undefined;
 }
 
 function publicationGrant(run: Run, selection: IssuePublicationSelection, actorId: number): IssuePublicationGrant {
@@ -94,7 +101,7 @@ export function createIssuePublicationBindings(dataRoot: string, store: Lifecycl
   const existingIssue = async (run: Run) => {
     const selector = (await store.intentRecord(run.intentId))?.externalTaskReference;
     if (!selector) return undefined;
-    const result = await readConfiguredTaskIssue(run.policy.repositoryNative, selector,
+    const result = await readNativeTaskIssue(run, selector,
       (repository, number) => dependencies.host.readIssue(repository, number));
     if (result.state !== "observed") {
       return { state: "blocked" as const, reason: "external_task_already_associated", association: result };

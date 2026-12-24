@@ -62,11 +62,21 @@ export type IssuePublicationResult = {
     issue?: IssueIdentity;
     reason?: string;
 };
+export type PublishedIssueTaskSelector = Pick<IssuePublicationScope, "repository" | "visibility" | "targetRef"> & {
+    number: number;
+};
 export declare const issuePublicationGrantBucket = "issue-publication-grants";
 export declare const issuePublicationAttemptBucket = "issue-publication-attempts";
 export declare const issuePublicationReceiptBucket = "issue-publication-receipts";
 export declare function issuePublicationTextDigest(text: IssuePublicationText): string;
 export declare function issuePublicationCorrelation(body: string): string | null;
+/** Resolve a historical Captain publication using only its exact signed local authority. */
+export declare function lookupPublishedIssueTask(dataRoot: string, selector: PublishedIssueTaskSelector): Promise<{
+    taskId: string;
+    nodeId: string;
+} | undefined>;
+/** Project an already verified publication without contacting GitHub. */
+export declare function readPublishedTaskIssue(dataRoot: string, scope: IssuePublicationScope): Promise<IssueIdentity | undefined>;
 export declare class IssuePublicationService {
     private readonly dataRoot;
     private readonly dependencies;

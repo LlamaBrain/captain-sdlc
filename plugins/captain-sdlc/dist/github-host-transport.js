@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { draftPublicationCorrelation } from "./draft-publication.js";
 import { createGitHubNativeProjectReader } from "./github-native-project.js";
+import { createGitHubProjectMembershipHost } from "./project-membership-github.js";
+import { createGitHubIssueProgressHost } from "./issue-progress-github.js";
 import { validArtifactPath } from "./task-evidence.js";
 const apiVersion = "2022-11-28";
 const requestTimeout = 30_000;
@@ -403,11 +405,14 @@ export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = ru
         assert(typeof row.body === "string", "GitHub returned an invalid checkpoint comment");
         return { id: row.id, body: row.body, correlation: draftPublicationCorrelation(row.body) };
     }
+    const readProject = createGitHubNativeProjectReader(invoke);
     return {
         readPullRequest,
         readTopicHead,
-        tasks: { readIssue, readProject: createGitHubNativeProjectReader(invoke), readPolicyBlob },
+        tasks: { readIssue, readProject, readPolicyBlob },
         issuePublication,
+        issueProgress: createGitHubIssueProgressHost({ api, readIssue, readContext: readIssueContext }),
+        projectMembership: createGitHubProjectMembershipHost({ invoke, readActor: verifyActor, readProject }),
         evidenceReader,
         draft: {
             readRef: readTopicHead,
