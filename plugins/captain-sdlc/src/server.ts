@@ -1,0 +1,593 @@
+import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { fileURLToPath } from "node:url";
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { BookkeepingFinalizationError, BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
+import { recordExternalRetirement, resumeExternalRetirements } from "./external-retirement.js";
+import { MergeWorkflowError, MergeWorkflowStore } from "./merge-workflow.js";
+import { z } from "zod";
+import { captureClientSessionOwner, probeSessionOwner } from "./session-interruption.js";
+import { LifecycleStore, commitRequestSha256, effectiveGateDisclosure, executionHead, isPendingPlanReview, preparedRequest, type HitlCheck, type Run } from "./lifecycle.js";
+import { extractAuthorizedTargetBranch, extractCaptainResumeIntent } from "./intent.js";
+import { git } from "./workspace.js";
+import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, gateRunner, hasPendingCommitChanges, loadPolicy, prepareMerge, PreparedCommitCleanError, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState } from "./workspace.js";
+import { BranchLeaseRecoveryStore } from "./branch-lease-recovery.js";
+import { diagnoseMergeTarget } from "./target-diagnostics.js";
+import { formatIntentDisplay, isNamedIntentBranch, newIntentDisplay, safeTaskTitle } from "./intent-display.js";
+import { auditRepository } from "./repository-audit.js";
+import { lookupRepositoryIntent } from "./intent-lookup.js";
+import { createRetainedLifecycleStorage } from "./worktree-compaction-driver.js";
+export const taskIdSchema = z.string().regex(/^[A-Za-z0-9._#-]+$/);
+export type CaptainBeginStage = "reservation" | "lease-acquired" | "worktree-created" | "run" | "permit" | "active";
+export type ClientOwnerArgs = { client_pid?: number; close_token_hash?: string };
+export type CaptainBeginArgs = ClientOwnerArgs & { intent_id: string; objective: string; project_root: string; task_id?: string; plan_paths?: string[]; hitl_checks?: HitlCheck[] };
+export type CaptainIssueIntentArgs = { session_id: string; turn_id: string; project_root: string; prompt: string; task_id?: string; task_title?: string; milestone?: string; resume_of?: string; target_branch?: string; action?: "start" | "resume"; request_kind?: "instruction" | "goal"; source_request_id?: string };
+export type CaptainBeginDependencies = { repositoryIdentity: typeof repositoryIdentity; loadPolicy: typeof loadPolicy; ensureWorktree: typeof ensureWorktree; storageDataRoot?: string; afterStage?: (stage: CaptainBeginStage) => Promise<void> };
+const beginDependencies: CaptainBeginDependencies = { repositoryIdentity, loadPolicy, ensureWorktree };
+export async function captainBegin(store: LifecycleStore, { intent_id, objective, project_root, task_id, plan_paths, hitl_checks, client_pid, close_token_hash }: CaptainBeginArgs, dependencies: CaptainBeginDependencies = beginDependencies) {
+  if (close_token_hash && client_pid === undefined) throw new Error("client close capability requires a real client PID");
+  return store.withSerializedBeginAttempt(intent_id, async () => {
+  const operation = await store.reserveBegin({ intentId: intent_id, objective, projectRoot: project_root, taskId: task_id }); await dependencies.afterStage?.("reservation"); const activated = await store.activatedBeginRun(operation);
+  if (activated) {
+    const requestedPolicy = await dependencies.loadPolicy(activated.projectRoot, activated.baseHead, plan_paths, hitl_checks);
+    if (JSON.stringify(requestedPolicy.approvedPlans ?? []) !== JSON.stringify(activated.policy.approvedPlans ?? [])) throw new Error("begin retry changes the frozen plan selection");
+    if (JSON.stringify(requestedPolicy.hitlChecks ?? []) !== JSON.stringify(activated.policy.hitlChecks ?? [])) throw new Error("begin retry changes the frozen HITL checks");
+    await bindClientOwner(store, activated, { client_pid, close_token_hash });
+    return store.status(activated.intentId);
+  }
+  const identified = await dependencies.repositoryIdentity(project_root, operation.targetBranch, operation.targetOid), policy = await dependencies.loadPolicy(identified.projectRoot, identified.baseHead, plan_paths, hitl_checks), repository = await store.checkpointBeginRepository(operation, identified, policy);
+  const compactionRecovery = await store.resumeRepositoryCompactions(repository.commonGitDir)
+    .then(operations => operations.length ? { operations } : undefined)
+    .catch(error => ({ error: (error as Error).message }));
+  const externalRetirement = dependencies.storageDataRoot
+    ? await resumeExternalRetirements(dependencies.storageDataRoot, identified.invocationWorktree ?? identified.projectRoot, repository.commonGitDir, intent_id)
+      .catch(error => [{ state: "blocked", reason: (error as Error).message }])
+    : [];
+  const retirementRecovery = dependencies.storageDataRoot
+    ? await new MergeWorkflowStore(dependencies.storageDataRoot).resumeRepositoryRetirements(repository.commonGitDir, identified.invocationWorktree ?? identified.projectRoot)
+      .then(operations => operations.length ? { operations } : undefined)
+      .catch(error => ({ error: (error as Error).message }))
+    : undefined;
+  const lease = await store.ensureBeginTargetLease(operation, repository); await dependencies.afterStage?.("lease-acquired"); await store.checkpointBeginLease(operation, repository, lease);
+  const workspace = await dependencies.ensureWorktree(repository.projectRoot, repository.baseHead, intent_id, operation.targetBranch, repository.commonGitDir, dependencies.storageDataRoot, identified.invocationWorktree ?? project_root, operation.generatedBranch);
+  if (!operation.targetBranch && operation.generatedBranch && !isNamedIntentBranch(workspace.branch, operation.generatedBranch)) {
+    throw new Error("allocated branch differs from the signed Begin reservation");
+  }
+  await dependencies.afterStage?.("worktree-created");
+  await store.checkpointBeginWorkspace(operation, workspace);
+  const run = await store.checkpointBeginRun(operation, policy); await dependencies.afterStage?.("run"); await store.checkpointBeginActive(operation); await dependencies.afterStage?.("active"); const activatedRun = await store.checkpointBeginActivated(operation); await store.checkpointBeginPermit(operation, activatedRun); await dependencies.afterStage?.("permit"); const result = await store.status(operation.intentId); await bindClientOwner(store, result, { client_pid, close_token_hash });
+  return { ...result, ...(retirementRecovery ? { retirement_recovery: retirementRecovery } : {}),
+    ...(compactionRecovery ? { compaction_recovery: compactionRecovery } : {}),
+    ...(externalRetirement.length ? { external_retirement_recovery: externalRetirement } : {}) };
+  });
+}
+export { captainCancelFailedBegin };
+export async function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>) {
+  const discovery = await store.doctor();
+  const display = async (item: Parameters<typeof formatIntentDisplay>[0]) =>
+    formatIntentDisplay({ ...item, ...await store.intentRecord?.(item.intentId), ...(item.taskId ? { taskId: item.taskId } : {}) });
+  const activeRuns = store.intentRecord ? await Promise.all(discovery.activeRuns.map(async run => ({ ...run, intent: await display(run) }))) : discovery.activeRuns;
+  return { ...discovery, activeRuns,
+    pausedHandoffs: await Promise.all(discovery.pausedHandoffs.map(async handoff => {
+    const { worktreeState, evidence, ...summary } = handoff;
+    return { ...summary, intent: await display(handoff), handoffId: `${handoff.intentId}-${handoff.revision}`,
+      evidenceCount: evidence.length,
+      ...(worktreeState ? { worktreeState: { head: worktreeState.head, tree: worktreeState.tree } } : {}) };
+  })) };
+}
+
+
+export async function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, action, request_kind, source_request_id }: CaptainIssueIntentArgs) {
+  if (task_title !== undefined && !safeTaskTitle(task_title)) throw new Error("task_title must be a concise public label without sensitive text or paths");
+  if (milestone !== undefined && !safeTaskTitle(milestone)) throw new Error("milestone must be a concise public label");
+  const source = await store.userRequestSource({ projectRoot: project_root, sessionId: session_id, turnId: turn_id, sourceId: source_request_id });
+  if (source_request_id && !source) throw new Error("Original user request source is unavailable for these exact selectors");
+  const adapterPrompt = prompt;
+  if (source) { prompt = source.originalText; request_kind = source.requestKind ?? request_kind; }
+  const directiveTarget = extractAuthorizedTargetBranch(prompt), directiveResume = extractCaptainResumeIntent(prompt);
+  if (target_branch !== undefined && (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(target_branch) || extractAuthorizedTargetBranch(`[Captain target: ${target_branch}]`) !== target_branch)) throw new Error("target_branch is invalid");
+  if (target_branch && directiveTarget && target_branch !== directiveTarget) throw new Error("target branch selectors conflict");
+  if (resume_of && directiveResume && resume_of !== directiveResume) throw new Error("resume selectors conflict");
+  target_branch ??= directiveTarget; resume_of ??= directiveResume;
+  if (action === "start" && resume_of) throw new Error("start action conflicts with resume selector");
+  const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, action, requestKind: request_kind, sourceRequestId: source_request_id, ...(source ? { adapterPrompt } : {}) }, async () => {
+  if (!resume_of && task_id && action !== "start") {
+    const selected = (await store.doctor()).activeRuns.filter(run => run.taskId === task_id && path.resolve(run.projectRoot) === path.resolve(project_root));
+    const candidates = await Promise.all(selected.map(run => store.status(run.intentId)));
+    const matching = candidates.filter(run => (run.status !== "green" || isPendingPlanReview(run)) && run.taskId === task_id && path.resolve(run.projectRoot) === path.resolve(project_root));
+    if (matching.length > 1) throw new Error("task resume is ambiguous; supply resume_of for the intended run");
+    resume_of = matching[0]?.intentId;
+  }
+  if (action === "resume" && !resume_of) throw new Error("no unfinished run found; supply task_id or resume_of");
+  if (resume_of) {
+    const run = await store.status(resume_of);
+    if ((run.status === "green" && !isPendingPlanReview(run)) || path.resolve(run.projectRoot) !== path.resolve(project_root)) throw new Error("resume target is completed or belongs to a different project");
+    if (task_id && run.taskId !== task_id) throw new Error("resume task_id conflicts with the existing run");
+    if (target_branch && run.branch !== target_branch) throw new Error("resume target branch conflicts with the existing worktree");
+    if (run.status !== "paused" && run.status !== "green" && run.sessionId !== session_id) {
+      const interruption = await store.sessionInterruptionStatus(run.intentId, run.sessionId);
+      if (!interruption.canRecover || !interruption.selectors) throw new Error("run is active in another session; its owner must pause before handoff (no verified interruption)");
+      await store.recoverInterruptedSession({ ...interruption.selectors,
+        summary: "Client interruption detected while resuming the retained task",
+        nextSteps: ["Resume the same run and worktree from its signed handoff; preserve unfinished task work and prior evidence"] });
+    }
+  }
+  let targetOid: string | undefined;
+  if (target_branch && !resume_of) {
+    targetOid = await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root);
+    await repositoryIdentity(project_root, target_branch, targetOid);
+  }
+  const intentId = `intent-${randomUUID()}`;
+  return { intentId, issuedAt: source?.recordedAt ?? new Date().toISOString(), sessionId: session_id, turnId: turn_id, projectRoot: path.resolve(project_root), prompt, ...(task_id ? { taskId: task_id } : {}), ...(resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId, task_id, task_title, milestone)), ...(targetOid ? { targetBranch: target_branch, targetOid } : {}) };
+  });
+  const intentId = issued.intentId; resume_of = issued.resumeOf;
+  const prior = resume_of ? await store.status(resume_of) : undefined;
+  await store.recordUserRequest({ projectRoot: issued.projectRoot, sessionId: issued.sessionId, turnId: issued.turnId, prompt: issued.prompt, source: source ? "UserPromptSubmit" : "client-adapter", sourceRecordedAt: source?.recordedAt ?? issued.issuedAt, sourceIntentId: intentId, intentId: resume_of ?? intentId, taskId: prior?.taskId ?? task_id, targetBranch: prior?.targetBranch ?? issued.targetBranch, requestKind: request_kind });
+  const user_request = await store.userRequests({ projectRoot: issued.projectRoot, intentId: resume_of ?? intentId });
+  await store.recordUserAuthorization({ projectRoot: project_root, sessionId: session_id, turnId: turn_id, prompt, intentId: resume_of ?? intentId, taskId: task_id, source: "client-adapter" });
+  const displayed = resume_of ? await store.intentRecord?.(resume_of) : issued;
+  return { intent_id: intentId, intent: formatIntentDisplay(displayed ?? { intentId: resume_of ?? intentId, projectRoot: issued.projectRoot, taskId: prior?.taskId }), user_request, ...(resume_of ? { resume_instruction: `Call captain_resume_implementation with resume_intent_id=${intentId}.` } : { begin_instruction: `Call captain_begin_implementation with intent_id=${intentId}.` }) };
+}
+async function bindClientOwner(store: LifecycleStore, run: { intentId: string; sessionId: string }, client: ClientOwnerArgs) {
+  if (client.client_pid !== undefined) {
+    const owner = await captureClientSessionOwner(client.client_pid, client.close_token_hash);
+    await store.bindSessionOwner(run.intentId, run.sessionId, owner);
+  }
+}
+export type CaptainCommitArgs = { intent_id: string; paths: string[]; subject: string; task_outcome?: "Implements" | "Completes" | "Needs-QA"; final: boolean; breaking_description?: string };
+export type CaptainResumeDependencies = { assertWorktreeBinding: typeof assertWorktreeBinding; git: typeof git; commitEvidence: typeof commitEvidence };
+const resumeDependencies: CaptainResumeDependencies = { assertWorktreeBinding, git, commitEvidence };
+export async function captainResume(store: LifecycleStore, resumeIntentId: string, dependencies: CaptainResumeDependencies = resumeDependencies, client: ClientOwnerArgs = {}) {
+  if (client.close_token_hash && client.client_pid === undefined) throw new Error("client close capability requires a real client PID");
+  const run = await store.resumeTarget(resumeIntentId), prepared = run.preparedCommit;
+  let recoverCandidate = false;
+  if (run.terminalCommit && prepared) {
+    await store.completedCommitFor(run.intentId, preparedRequest(prepared));
+  } else if (prepared) {
+    const binding = await dependencies.assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, undefined, false, run.gitDir);
+    recoverCandidate = binding.head === prepared.candidate;
+    if (binding.head !== prepared.preCommitHead && binding.head !== prepared.candidate) {
+      const firstParent = (await dependencies.git(["rev-list", "--first-parent", "--reverse", `${run.baseHead}..${binding.head}`], run.worktreePath)).split(/\r?\n/).filter(Boolean);
+      if (!firstParent.includes(prepared.candidate)) throw new Error("prepared candidate is not retained in the advanced first-parent history");
+      const candidateVerification = {
+        tree: await dependencies.git(["rev-parse", `${prepared.candidate}^{tree}`], run.worktreePath),
+        subject: await dependencies.git(["show", "-s", "--format=%s", prepared.candidate], run.worktreePath)
+      };
+      const evidence = await dependencies.commitEvidence(run.worktreePath, run.baseHead, run.policy, run.taskId, run.preparedMerges, run.committedState?.head);
+      await store.recoverAdvancedPreparedCommit(run.intentId, evidence, firstParent, candidateVerification);
+    }
+  }
+  const resumed = await store.resume(resumeIntentId);
+  await bindClientOwner(store, resumed, client);
+  const current = recoverCandidate && prepared && resumed.preparedCommit ? await captainCommit(store, {
+    intent_id: resumed.intentId, paths: prepared.paths, subject: prepared.subject,
+    task_outcome: prepared.taskOutcome, final: prepared.final, breaking_description: prepared.breakingDescription,
+  }) : await store.status(resumed.intentId);
+  return resumed.storage_compaction ? { ...current, storage_compaction: resumed.storage_compaction } : current;
+}
+export type CaptainCommitDependencies = { applyPreparedCommit: typeof applyPreparedCommit; assertWorktreeBinding: typeof assertWorktreeBinding; commitAtomic: typeof commitAtomic; commitEvidence: typeof commitEvidence; reconcilePreparedCommit: typeof reconcilePreparedCommit };
+const commitDependencies: CaptainCommitDependencies = { applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, reconcilePreparedCommit };
+export async function captainCommit(store: LifecycleStore, { intent_id, paths, subject, task_outcome, final, breaking_description }: CaptainCommitArgs, dependencies: CaptainCommitDependencies = commitDependencies) {
+  if (!final && task_outcome === "Completes") throw new Error("an intermediate phase commit cannot complete the governed task");
+  const request = { paths, subject, taskOutcome: task_outcome, final, ...(breaking_description !== undefined ? { breakingDescription: breaking_description } : {}) }, completed = await store.completedCommitFor(intent_id, request);
+  if (completed) return completed;
+  let run = await store.status(intent_id);
+  if (run.preparedCommit && run.status === "paused") throw new Error("resume the signed task before reconciling its prepared commit");
+  if (run.preparedCommit && JSON.stringify(preparedRequest(run.preparedCommit)) !== JSON.stringify(request))
+    throw new Error("a prepared commit is already active; recover it with the exact approved commit request before committing new work");
+  const operationToRecover = run.preparedCommit ? await store.commitOperationFor(intent_id, request) : undefined;
+  if (run.preparedCommit && operationToRecover) {
+    const bound = await dependencies.assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, undefined, false, run.gitDir);
+    if (![run.preparedCommit.preCommitHead, run.preparedCommit.candidate].includes(bound.head))
+      throw new Error("prepared commit recovery found a branch HEAD outside the signed transition");
+  }
+  const mutation = run.preparedCommit && run.mutationOperation
+    ? run.mutationOperation
+    : await store.acquireWorktreeMutation(intent_id, "commit", request);
+  if (mutation.kind !== "commit") throw new Error("prepared commit recovery is fenced by another worktree operation");
+  await store.assertWorktreeMutation(intent_id, mutation);
+  run = await store.status(intent_id);
+  if (!run.preparedCommit) {
+    const settled = await store.completedCommitFor(intent_id, request);
+    if (settled) {
+      if (settled.mutationOperation?.leaseToken === mutation.leaseToken) return store.releaseWorktreeMutation(intent_id, mutation);
+      return settled;
+    }
+    if (operationToRecover) throw new Error("prepared commit changed during recovery; inspect authoritative status before retrying");
+  }
+  const evidence = () => dependencies.commitEvidence(run.worktreePath, run.baseHead, run.policy, run.taskId, run.preparedMerges, run.accountedCommit?.head ?? run.committedState?.head);
+  let ownedCommitLeaseToken: string | undefined;
+  try {
+    if (run.preparedCommit) {
+      const prepared = run.preparedCommit, operation = operationToRecover ?? await store.commitOperationFor(intent_id, request);
+      if (JSON.stringify(prepared.paths) !== JSON.stringify(paths) || prepared.subject !== subject || prepared.taskOutcome !== task_outcome || prepared.final !== final || prepared.breakingDescription !== breaking_description) throw new Error("prepared commit recovery requires the exact approved commit request");
+      const binding = await dependencies.assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, undefined, false, run.gitDir);
+      if (binding.head === prepared.preCommitHead) await dependencies.applyPreparedCommit(run.worktreePath, prepared, run.branch, run.commonGitDir, run.gitDir, async value => { await store.assertWorktreeMutation(intent_id, mutation); await store.assertPreparedCommitAuthority(intent_id, value, operation); });
+      else if (binding.head === prepared.candidate) {
+        const inspect = () => dependencies.reconcilePreparedCommit(run.worktreePath, prepared, run.branch, run.commonGitDir, run.gitDir, true);
+        const pending = await inspect();
+        const commit = await evidence();
+        if (!prepared.scopedPaths && pending && hasPendingCommitChanges(pending)) {
+          return await store.recoverDirtyPreparedCommit(intent_id, operation, mutation, commit, inspect);
+        }
+        return await store.recordCommit(intent_id, commit, prepared.final);
+      }
+      else throw new Error("prepared commit recovery found a branch HEAD outside the signed transition");
+      return await store.recordCommit(intent_id, await evidence(), prepared.final);
+    }
+    const operation = await store.acquireCommitOperation(intent_id, request);
+    ownedCommitLeaseToken = operation.leaseToken;
+    run = await store.status(intent_id); const expectedHead = executionHead(run);
+    const written = await dependencies.commitAtomic(run.worktreePath, paths, subject, task_outcome, run.taskId, run.policy.commit, run.preparedMerges, run.branch, run.commonGitDir, expectedHead, run.gitDir, prepared => store.recordPreparedCommit(intent_id, { ...prepared, paths, subject, taskOutcome: task_outcome, final, ...(breaking_description !== undefined ? { breakingDescription: breaking_description } : {}) }, operation).then(() => undefined), prepared => store.discardPreparedCommit(intent_id, prepared.candidate).then(() => undefined), undefined, async prepared => { await store.assertWorktreeMutation(intent_id, mutation); await store.assertPreparedCommitAuthority(intent_id, prepared, await store.commitOperationFor(intent_id, request)); }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : undefined, !final);
+    const commit = await evidence();
+    if (written && !written.scopedPaths && !commit.clean && written.candidate === commit.head && written.tree === commit.tree)
+      throw new PreparedCommitCleanError(written.candidate, await dependencies.reconcilePreparedCommit(run.worktreePath, written, run.branch, run.commonGitDir, run.gitDir, true));
+    return await store.recordCommit(intent_id, commit, final);
+  } catch (error) {
+    if (error instanceof PreparedCommitCleanError) await store.recordPreparedCommitCleanFailure(intent_id, error.candidate, error.pending);
+    const latest = await store.status(intent_id);
+    if (ownedCommitLeaseToken && !latest.preparedCommit && latest.commitOperation?.leaseToken === ownedCommitLeaseToken)
+      await store.discardCommitOperation(intent_id, latest.commitOperation);
+    const afterDiscard = await store.status(intent_id); if (!afterDiscard.preparedCommit && afterDiscard.mutationOperation?.leaseToken === mutation.leaseToken) await store.releaseWorktreeMutation(intent_id, mutation);
+    throw error;
+  }
+}
+function dirtyCommitReply(run: Run, args?: CaptainCommitArgs) {
+  const options = args ? { paths: args.paths, subject: args.subject, taskOutcome: args.task_outcome, final: args.final, breakingDescription: args.breaking_description } : undefined;
+  const requestHash = options ? commitRequestSha256(options) : undefined;
+  const recorded = run.evidence.filter(event => event.kind === "dirty_prepared_commit_recovered"
+    && (requestHash ? event.requestSha256 === requestHash : event.candidate === run.accountedCommit?.head)).at(-1);
+  if (!recorded) return;
+  return {
+    candidate: recorded.candidate, transaction: "git_write_accounted", original_clean_check: recorded.originalCleanCheck,
+    recovery_clean_check: "failed", closeout_eligible: false, observed_at: recorded.observedAt, pending_changes: recorded.pending,
+    next_action: "Review the preserved changes and commit only separately scoped work with captain_commit. Require a clean post-commit check before proof or closeout.",
+  };
+}
+
+async function pendingCommitReply(run: Run) {
+  const prepared = run.preparedCommit;
+  if (!prepared) return;
+  const observation = run.evidence.filter(item => item.kind === "prepared_commit_clean_check" && item.candidate === prepared.candidate).at(-1);
+  const history = { candidate: prepared.candidate, expected_parent: prepared.preCommitHead, transaction: "prepared",
+    original_clean_check: run.terminalCommit ? (run.terminalCommit.dirtyRecovery?.originalCleanCheck ?? (run.terminalCommit.commit.clean ? "passed" : "unobserved")) : observation?.result ?? "unobserved",
+    closeout_eligible: false };
+  let head: string | undefined;
+  try {
+    head = (await assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, undefined, false, run.gitDir)).head;
+    if (head !== prepared.candidate && head !== prepared.preCommitHead) throw new Error("branch HEAD lies outside the signed parent/candidate transition");
+    const gitWrite = head === prepared.candidate;
+    const pending = gitWrite ? await reconcilePreparedCommit(run.worktreePath, prepared, run.branch, run.commonGitDir, run.gitDir, true) : undefined;
+    return {
+      ...history, git_write_observed: gitWrite, ...(pending ? { pending_changes: pending } : {}),
+      next_action: run.status === "paused" ? { tool: "captain_issue_intent", arguments: { action: "resume", resume_of: run.intentId, project_root: run.projectRoot },
+        caller_arguments: ["session_id", "turn_id", "prompt"], then: "captain_resume_implementation" }
+        : { tool: "captain_commit", arguments: { intent_id: run.intentId, paths: prepared.paths, subject: prepared.subject, task_outcome: prepared.taskOutcome,
+          final: prepared.final, breaking_description: prepared.breakingDescription } },
+    };
+  } catch (error) {
+    return { ...history, actual_head: head, git_write_observed: null, binding_failure: (error as Error).message,
+      next_action: "Inspect the exact bound worktree and retained preparation. Retry only after resolving the binding mismatch." };
+  }
+}
+export type CaptainMergeDependencies = { prepareMerge: typeof prepareMerge; abortMerge: typeof abortMerge; preparedMergeState: typeof preparedMergeState; assertWorktreeBinding: typeof assertWorktreeBinding; reconcilePreparedMerge: typeof reconcilePreparedMerge };
+const mergeDependencies: CaptainMergeDependencies = { prepareMerge, abortMerge, preparedMergeState, assertWorktreeBinding, reconcilePreparedMerge };
+export async function captainReconcileAuthorizedCommit(store: LifecycleStore, { intent_id, paths, subject, task_outcome, final, breaking_description }: CaptainCommitArgs, dependencies: Pick<CaptainCommitDependencies, "assertWorktreeBinding" | "commitEvidence"> & { git?: typeof git } = commitDependencies) {
+  const run = await store.status(intent_id);
+  await dependencies.assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, undefined, true, run.gitDir);
+  const request = { paths, subject, taskOutcome: task_outcome, final, ...(breaking_description !== undefined ? { breakingDescription: breaking_description } : {}) };
+  const evidence = await dependencies.commitEvidence(run.worktreePath, run.baseHead, run.policy, run.taskId, run.preparedMerges, run.committedState?.head);
+  if (run.policy.commit?.mode === "branch_driven" || breaking_description !== undefined) {
+    const message = await (dependencies.git ?? git)(["show", "-s", "--format=%B", evidence.head], run.worktreePath);
+    const descriptions = [...message.matchAll(/^BREAKING(?: CHANGE|-CHANGE):[ \t]*(.+)$/gm)].map(match => match[1].trim());
+    if (descriptions.length !== (breaking_description === undefined ? 0 : 1) || (breaking_description !== undefined && descriptions[0] !== breaking_description)) throw new Error("reconciled commit breaking description differs from signed request");
+  }
+  return store.reconcileAuthorizedCommit(intent_id, request, evidence);
+}
+export async function captainPrepareMerge(store: LifecycleStore, { intent_id, commit_oid, strategy }: { intent_id: string; commit_oid: string; strategy: "ort" | "ours" }, dependencies: CaptainMergeDependencies = mergeDependencies) {
+  const mutation = await store.acquireWorktreeMutation(intent_id, "merge", { commitOid: commit_oid, strategy });
+  try {
+    const run = await store.status(intent_id); if (run.phase !== "implement") throw new Error(`merge preparation requires implement phase, found ${run.phase}`); const expectedHead = executionHead(run);
+    const result = await dependencies.prepareMerge(run.worktreePath, commit_oid, strategy, prepared => store.recordPreparedMerge(intent_id, prepared).then(() => undefined), prepared => store.discardPreparedMerge(intent_id, prepared).then(() => undefined), run.branch, run.commonGitDir, expectedHead, run.gitDir, undefined, mutation.leaseToken, prepared => store.assertPreparedMergeAuthority(intent_id, prepared, mutation));
+    await store.releaseWorktreeMutation(intent_id, mutation); return result;
+  } catch (error) { const latest = await store.status(intent_id); if (!latest.preparedMerges?.some(value => value.operationToken === mutation.leaseToken) && latest.mutationOperation?.leaseToken === mutation.leaseToken) await store.releaseWorktreeMutation(intent_id, mutation); throw error; }
+}
+export async function captainAbortMerge(store: LifecycleStore, { intent_id }: { intent_id: string }, dependencies: CaptainMergeDependencies = mergeDependencies) {
+  const run = await store.status(intent_id), prepared = run.preparedMerges?.at(-1); if (!prepared) throw new Error("no signed prepared merge is available to abort");
+  await dependencies.assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, prepared.preMergeHead, false, run.gitDir); const state = await dependencies.preparedMergeState(run.worktreePath, prepared); if (state === "clean") throw new Error("signed merge is still at clean pre-merge recovery; retry the exact captain_prepare_merge request before aborting"); if (state !== "pinned") throw new Error("prepared merge worktree state diverged from its signed authority");
+  const mutation = await store.takeOverPreparedMergeForAbort(intent_id, prepared, true);
+  await dependencies.abortMerge(run.worktreePath, prepared, value => store.assertPreparedMergeAuthority(intent_id, value, mutation, "abort"));
+  const discarded = await store.discardPreparedMerge(intent_id, prepared); await store.releaseWorktreeMutation(intent_id, mutation); return discarded;
+}
+export async function startCaptainMcp() {
+const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
+const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
+const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessionOwner, retainedStorage: createRetainedLifecycleStorage(dataRoot) });
+const merges = new MergeWorkflowStore(dataRoot, gateRunner);
+const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
+const finalizations = new BookkeepingFinalizationStore(dataRoot);
+const server = new McpServer({ name: "captain-sdlc", version: "0.18.2" });
+const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
+  const intent = await store.intentRecord(run.intentId).catch(() => undefined);
+  return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
+};
+const reply = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }], structuredContent: value as Record<string, unknown> });
+const guarded = <T>(operation: () => Promise<T>) => operation().then(reply).catch((error: Error) => ({ isError: true, content: [{ type: "text" as const, text: error.message }] }));
+server.registerTool("captain_record_external_retirement", {
+  description: "Record a captured, signed user approval to retire one registered source integrated outside Captain. Verify exact source, destination and selected local evidence. Startup carries out the signed obligation.",
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { source_worktree: z.string().min(1), source_head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+    target_worktree: z.string().min(1), target_branch: z.string().min(1), integrated_head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+    authorization_id: z.string().regex(/^[a-f0-9]{64}$/), evidence_paths: z.array(z.string().min(1)).max(32).optional() },
+}, async args => guarded(async () => {
+  if (!operatorDiagnostics) throw new Error("External retirement reconciliation requires the OS-authorized local operator server.");
+  return recordExternalRetirement(dataRoot, args);
+}));
+const guardedFinalization = <T>(operation: () => Promise<T>, args: { finalization_id?: string; session_id: string; worktree: string }) => operation().then(reply).catch((error: Error) => {
+  const finalization_id = args.finalization_id ?? (error instanceof BookkeepingFinalizationError ? error.finalization_id : undefined);
+  const next_step = finalization_id ? { tool: "captain_bookkeeping_status", arguments: { finalization_id, session_id: args.session_id, worktree: args.worktree },
+    guidance: "Read the retained journal; repair the diagnosed cause and retry the same selection/id. A preflight refusal may have no durable record. Never drop a retained stash automatically." } : undefined;
+  return { isError: true, content: [{ type: "text" as const, text: error.message }], structuredContent: { error: error.message,
+    ...(finalization_id ? { finalization_id } : {}), ...(next_step ? { next_step } : {}) } };
+});
+const guardedMerge = <T>(operation: () => Promise<T>, args: { merge_id?: string; session_id: string; target_worktree?: string; target_branch?: string }) => operation().then(reply).catch((error: Error) => {
+  const merge_id = args.merge_id ?? (error instanceof MergeWorkflowError ? error.merge_id : undefined);
+  const next_step = merge_id ? {
+    tool: "captain_merge_status",
+    arguments: { merge_id, session_id: args.session_id },
+    guidance: "Read the signed source/target bindings and operation_lease recovery context. Repair the diagnosed cause and continue the same authorized operation; lease recovery is separate from abort/reset.",
+  } : undefined;
+  const target_diagnostic = args.target_worktree && args.target_branch && /target .*(?:leased|clean|dirty|unfinished)/i.test(error.message) ? {
+    tool: "captain_merge_target_diagnose",
+    arguments: { target_worktree: args.target_worktree, target_ref: `refs/heads/${args.target_branch}`, session_id: args.session_id },
+  } : undefined;
+  return { isError: true, content: [{ type: "text" as const, text: error.message + (next_step ? "\nInspect captain_merge_status with this same merge_id and session_id." : "") },
+    ...(target_diagnostic ? [{ type: "text" as const, text: "Use captain_merge_target_diagnose before trying additional sources for this destination." }] : [])],
+    structuredContent: { error: error.message, ...(merge_id ? { merge_id } : {}), ...(next_step ? { next_step } : {}),
+      ...(target_diagnostic ? { target_diagnostic } : {}) } };
+});
+server.registerTool("captain_begin_implementation", { description: "Mandatory first action for implementation requests. Consumes the hook-issued intent and creates or adopts its signed canonical target worktree.", inputSchema: { intent_id: z.string(), objective: z.string(), project_root: z.string(), client_pid: z.number().int().positive().optional(), close_token_hash: z.string().regex(/^[0-9a-f]{64}$/i).optional(), task_id: taskIdSchema.optional(), plan_paths: z.array(z.string().min(1)).optional(), hitl_checks: z.array(z.object({ id: z.string().trim().min(1), criterionId: z.string().trim().min(1), setup: z.string().trim().min(1), action: z.string().trim().min(1), expected: z.string().trim().min(1), evidence: z.string().trim().min(1) })).optional() } }, async args => guarded(async () => {
+  const run = await captainBegin(store, args, { ...beginDependencies, storageDataRoot: dataRoot });
+  return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run) };
+}));
+server.registerTool("captain_issue_intent", { description: "Issue one signed start or resume intent for the supplied client session and turn. Supply a concise public task_title suitable for display and a generated Git ref. Use task_id or resume_of to resume the existing run.", inputSchema: { session_id: z.string().min(1).max(256), turn_id: z.string().min(1).max(256), project_root: z.string().min(1), prompt: z.string().min(1).max(12000), task_id: taskIdSchema.optional(), task_title: z.string().max(72).optional(), milestone: z.string().max(72).optional(), resume_of: z.string().optional(), target_branch: z.string().min(1).optional(), action: z.enum(["start", "resume"]).optional(), request_kind: z.enum(["instruction", "goal"]).optional(), source_request_id: z.string().regex(/^[a-f0-9]{64}$/).optional() } }, async args => guarded(() => captainIssueIntent(store, args)));
+const interruptionSchema = {
+  intent_id: z.string(), session_id: z.string().min(1).max(256),
+  expected_run_revision: z.number().int().nonnegative(),
+  expected_session_lease_revision: z.number().int().nonnegative(),
+  resource_generation: z.string().regex(/^[0-9a-f]{64}$/i),
+  summary: z.string().trim().min(1).max(12000),
+  next_steps: z.array(z.string().trim().min(1)).min(1),
+};
+function interruptionArgs(args: { intent_id: string; session_id: string; expected_run_revision: number; expected_session_lease_revision: number; resource_generation: string; summary: string; next_steps: string[] }) {
+  return { intentId: args.intent_id, sessionId: args.session_id,
+    expectedRunRevision: args.expected_run_revision,
+    expectedSessionLeaseRevision: args.expected_session_lease_revision,
+    resourceGeneration: args.resource_generation, summary: args.summary, nextSteps: args.next_steps };
+}
+server.registerTool("captain_bind_session_owner", {
+  description: "Bind the current owned logical session to its actual client process, capturing host and process start from the OS. The adapter must supply the client PID, never a temporary MCP/helper PID. Optionally bind a private client-close capability by its SHA256; no owner is inferred from server lifetime.",
+  inputSchema: { intent_id: z.string(), session_id: z.string().min(1).max(256), client_pid: z.number().int().positive(), close_token_hash: z.string().regex(/^[0-9a-f]{64}$/i).optional() },
+}, async ({ intent_id, session_id, client_pid, close_token_hash }) => guarded(async () => {
+  const owner = await captureClientSessionOwner(client_pid, close_token_hash);
+  await store.bindSessionOwner(intent_id, session_id, owner);
+  return store.sessionInterruptionStatus(intent_id, session_id);
+}));
+server.registerTool("captain_session_interruption_status", {
+  description: "Read-only signed session interruption diagnosis. Return exact recovery selectors and verified client liveness without exposing close tokens or modifying ownership. Unknown, legacy, and foreign host states never mean crashed.",
+  inputSchema: { intent_id: z.string(), session_id: z.string().min(1).max(256) },
+}, async ({ intent_id, session_id }) => guarded(() => store.sessionInterruptionStatus(intent_id, session_id)));
+server.registerTool("captain_recover_interrupted_session", {
+  description: "Convert a positively verified stopped client session into a signed pause handoff. Fence the exact run and lease generation; retain run, worktree, dirty work, phase and evidence. Use ordinary resume afterward. Live, foreign, unknown and legacy owners are protected.",
+  inputSchema: interruptionSchema,
+}, async args => guarded(() => store.recoverInterruptedSession(interruptionArgs(args))));
+server.registerTool("captain_record_session_closed", {
+  description: "Client adapter notification of logical session close or crash, authenticated by its private pre-bound close token and exact signed ownership generation. This supports closed panels whose host process remains alive and writes the same signed pause handoff.",
+  inputSchema: { ...interruptionSchema, owner_token: z.string().min(16).max(1024), reason: z.enum(["closed", "crashed"]) },
+}, async args => guarded(() => store.recordSessionClosed({ ...interruptionArgs(args), ownerToken: args.owner_token, reason: args.reason })));
+
+server.registerTool("captain_user_request_status", { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Recollect signed original human objectives and expressed task consent. Reports ambiguity, withdrawal or scope/target mismatch; ordinary session changes do not expire approval. This evidence does not bypass ownership guards or extend consent to unrelated operations.", inputSchema: { project_root: z.string().min(1), intent_id: z.string().min(1), session_id: z.string().optional(), expected_scope_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(), expected_target_branch: z.string().optional() } }, async args => guarded(() => store.userRequests({ projectRoot: args.project_root, intentId: args.intent_id, sessionId: args.session_id, expectedScopeSha256: args.expected_scope_sha256, expectedTargetBranch: args.expected_target_branch })));
+server.registerTool("captain_user_authorization_status", { description: "Retrieve durable approval and revocation receipts, including original user wording, source turn, repository, task and target. External retirement lookup requires the OS-authorized local operator server.", inputSchema: { project_root: z.string().min(1), session_id: z.string().optional(), intent_id: z.string().optional(), operation: z.enum(["commit", "merge", "supersede-merge-prep", "external-worktree-retirement"]).optional(), target_branch: z.string().optional() } }, async args => guarded(async () => {
+  if (args.operation === "external-worktree-retirement" && !operatorDiagnostics) throw new Error("External retirement approval lookup requires the OS-authorized local operator server.");
+  const result = await store.userAuthorizations({ projectRoot: args.project_root, sessionId: args.session_id, intentId: args.intent_id, operation: args.operation, targetBranch: args.target_branch });
+  return operatorDiagnostics ? result : { ...result, receipts: result.receipts.filter(receipt => receipt.operation !== "external-worktree-retirement") };
+}));
+server.registerTool("captain_prepare_documentation", {
+  description: "Classify an exact planned or already-dirty documentation scope on the existing owned run. Pin HEAD, preserve captured policy and every proof gate, and record documentation evidence instead of fabricating a failing code test. Code/control changes remain prohibited.",
+  inputSchema: { intent_id: z.string(), paths: z.array(z.string().min(1).max(2000)).min(1).max(100), reason: z.string().min(1).max(4000), expected_head: z.string().regex(/^[0-9a-f]{40,64}$/) }
+}, async ({ intent_id, paths, reason, expected_head }) => guarded(() => store.prepareDocumentation(intent_id, paths, reason, expected_head)));
+server.registerTool("captain_record_red", { description: "Run the trusted ticket test and require it to fail before implementation.", inputSchema: { intent_id: z.string(), ticket_filter: z.string().min(1).max(512).regex(/^[A-Za-z_][A-Za-z0-9_.]*$/).optional() } }, async ({ intent_id, ticket_filter }) => guarded(() => store.recordRed(intent_id, undefined, ticket_filter)));
+server.registerTool("captain_run_check", { description: "Run a trusted ticket/smoke/regression check during the implementation loop.", inputSchema: { intent_id: z.string(), scope: z.enum(["ticket", "feature-smoke", "affected-regression"]), ticket_filter: z.string().min(1).max(512).regex(/^[A-Za-z_][A-Za-z0-9_.]*$/).optional() } }, async ({ intent_id, scope, ticket_filter }) => guarded(() => store.runCheck(intent_id, scope, ticket_filter)));
+  server.registerTool("captain_resume_implementation", { description: "Consume a hook-issued resume token for the same governed run. Account for an exact already-written prepared commit and report an outstanding clean check while preserving later edits.", inputSchema: { resume_intent_id: z.string(), client_pid: z.number().int().positive().optional(), close_token_hash: z.string().regex(/^[0-9a-f]{64}$/i).optional() } }, async ({ resume_intent_id, client_pid, close_token_hash }) => guarded(async () => {
+    const run = await captainResume(store, resume_intent_id, undefined, { client_pid, close_token_hash });
+    const recovery = dirtyCommitReply(run) ?? await pendingCommitReply(run);
+    return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run), ...(recovery ? { commit_recovery: recovery } : {}) };
+  }));
+  server.registerTool("captain_pause_implementation", { description: "Write a signed handoff and release session ownership only for an actual execution limit, explicit human stop, pending human review, or demonstrated external blocker. Keep working when an authorized next action exists; do not self-pause after one rejected tool call. Optionally supply a blocker task to start next.", inputSchema: { intent_id: z.string(), summary: z.string().min(1).max(4000), next_steps: z.array(z.string().min(1).max(1000)).min(1).max(20), blockers: z.array(z.string().min(1).max(1000)).max(20).optional(), plan_path: z.string().max(2000).optional(), phase_label: z.string().max(500).optional(), completed_steps: z.array(z.string().min(1).max(1000)).max(50).optional(), context: z.string().max(12000).optional(), redirect_task: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._#-]*$/).optional() } }, async ({ intent_id, summary, next_steps, blockers, plan_path, phase_label, completed_steps, context, redirect_task }) => guarded(() => store.pause(intent_id, { summary, nextSteps: next_steps, blockers, planPath: plan_path, phaseLabel: phase_label, completedSteps: completed_steps, context, redirectTask: redirect_task })));
+server.registerTool("captain_link_blocker", { description: "Append a signed dependency from a paused run to the active blocker run that must be completed before it can resume.", inputSchema: { blocked_intent_id: z.string(), blocker_intent_id: z.string() } }, async ({ blocked_intent_id, blocker_intent_id }) => guarded(() => store.linkBlocker(blocked_intent_id, blocker_intent_id)));
+server.registerTool("captain_doctor", { description: "List durable paused handoffs and unfinished Captain runs so a new agent can choose the correct resume or blocker task without rediscovery.", inputSchema: {} }, async () => guarded(() => captainDoctor(store)));
+server.registerTool("captain_migrate_plan_state", { description: "Migrate explicitly selected Markdown plans to Captain's bounded work-state block. This is the same backend used by the Captain dashboard and Codex skill.", inputSchema: { intent_id: z.string(), plan_paths: z.array(z.string().min(1).max(2000)).min(1).max(100) } }, async ({ intent_id, plan_paths }) => guarded(() => store.migratePlanState(intent_id, plan_paths)));
+server.registerTool("captain_begin_diagnose", {
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  description: "Read-only diagnosis of an exact caller-owned Begin intent and target lease. Authenticates existing signed records without migration, repair, key creation or lease release; foreign/missing ownership is generic and legacy owners require separate supported recovery.",
+  inputSchema: { intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/), session_id: z.string().min(1).max(256), project_root: z.string().min(1), target_worktree: z.string().min(1), target_branch: z.string().min(1) }
+}, async args => guarded(() => store.diagnoseBegin(args)));
+server.registerTool("captain_cancel_failed_begin", {
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  description: "Cancel only an exact authenticated terminal pre-workspace Begin after its logical request has returned and the caller confirms no same-intent attempt is active or planned. Uses a shared signed attempt gate and exact target-lease generation; never changes Git refs or retires progressed work.",
+  inputSchema: {
+    intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    session_id: z.string().min(1).max(256),
+    project_root: z.string().min(1),
+    target_worktree: z.string().min(1),
+    target_branch: z.string().min(1),
+    expected_lease_revision: z.number().int().nonnegative(),
+    resource_generation: z.string().regex(/^[0-9a-f]{64}$/i),
+    confirm_owner_stopped: z.boolean(),
+  },
+}, async args => guarded(() => captainCancelFailedBegin(store, args)));
+const branchLeaseBindingSchema = {
+  project_root: z.string().min(1), target_worktree: z.string().min(1),
+  target_branch: z.string().min(1), session_id: z.string().min(1).max(256)
+};
+server.registerTool("captain_branch_lease_diagnose", {
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  description: "Authenticate an exact target branch lease and diagnose strict orphan eligibility without writes. Return opaque generation/HEAD selectors; surviving authority, task workspaces, active/foreign owners and unfinished Git operations remain protected.",
+  inputSchema: branchLeaseBindingSchema
+}, async args => guarded(() => branchLeases.diagnose(args)));
+server.registerTool("captain_failed_begin_lease_diagnose", {
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  description: "Read-only full verification of a failed pre-workspace Begin reservation using its original signed root/session graph and the actual current target binding separately. Return exact operator-revocation selectors only when no task worktree, progressed work or active attempt exists.",
+  inputSchema: branchLeaseBindingSchema
+}, async args => guarded(() => branchLeases.diagnoseFailedBegin(args)));
+server.registerTool("captain_repossess_failed_begin", {
+  description: "Under explicit operator repossession direction, revoke only a fully verified unstarted failed Begin reservation and release its exact branch-lease generation. Preserve original records and both existing worktrees; never assert the original client stopped or adopt progressed/active work. Publish the standard cancellation fence for older supported runtimes.",
+  inputSchema: { ...branchLeaseBindingSchema,
+    old_intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    expected_lease_revision: z.number().int().nonnegative().nullable(),
+    resource_generation: z.string().regex(/^[0-9a-f]{64}$/i),
+    expected_head: z.string().regex(/^[0-9a-f]{40,64}$/i),
+    reason: z.string().trim().min(1).max(4000), user_authorization: z.string().trim().min(1).max(4096)
+  }
+}, async args => guarded(() => branchLeases.repossessFailedBegin(args)));
+server.registerTool("captain_repossess_branch_lease", {
+  description: "Record explicit operator-directed repossession and release only the diagnosed orphan legacy branch reservation generation. Preserve the same worktrees, Git refs/files and old evidence. Never assert an unknown owner stopped; refuse surviving ownership and stale selectors, and fence the retired intent from later Begin.",
+  inputSchema: { ...branchLeaseBindingSchema,
+    old_intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    expected_lease_revision: z.number().int().nonnegative().nullable(),
+    resource_generation: z.string().regex(/^[0-9a-f]{64}$/i),
+    expected_head: z.string().regex(/^[0-9a-f]{40,64}$/i),
+    reason: z.string().trim().min(1).max(4000), user_authorization: z.string().trim().min(1).max(4096)
+  }
+}, async args => guarded(() => branchLeases.repossess(args)));
+
+server.registerTool("captain_merge_diagnose", {
+  description: "Find this caller session's signed merge operations for one exact source/target pair. Use captain_merge_target_diagnose first for a blocked destination or a queue sharing one destination. A miss here does not establish absence of an owning operation.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { session_id: z.string().min(1).max(256), source_worktree: z.string().min(1), target_worktree: z.string().min(1), target_branch: z.string().min(1) }
+}, async args => guarded(() => merges.diagnose(args)));
+server.registerTool("captain_merge_target_diagnose", {
+  description: "Read-only destination preflight. Start with the target checkout and full refs/heads/ ref. Optionally include the waiting source refs once. Report the authenticated branch lease, coverage and independent checkout dirt. Private task details require the OS-authorized local operator diagnostic.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { target_worktree: z.string().min(1), target_ref: z.string().min(1),
+    session_id: z.string().min(1).max(256).optional(), source_refs: z.array(z.string().min(1)).max(256).optional() },
+}, async args => guarded(() => diagnoseMergeTarget(dataRoot, args, { operator: operatorDiagnostics })));
+server.registerTool("captain_repository_audit", {
+  description: "Read-only repository intent and Git inventory from a checkout. Supply a full refs/heads/ integration target to resolve ambiguity. A restricted transport reports its coverage gap. An operator-owned server can read all sessions in its authenticated store.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { checkout: z.string().min(1), target_ref: z.string().min(1).optional(), session_id: z.string().min(1).max(256).optional() },
+}, async args => guarded(() => auditRepository(dataRoot, args, { operator: operatorDiagnostics })));
+server.registerTool("captain_intent_lookup", {
+  description: "Resolve an intent in its repository by full ID, unique prefix, task label, branch or worktree. Cross-session evidence requires an operator-owned server or the local CLI.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { checkout: z.string().min(1), query: z.string().min(1).max(512) },
+}, async args => guarded(() => lookupRepositoryIntent(dataRoot, args, operatorDiagnostics)));
+const finalizationSelectionSchema = z.object({
+  paths: z.array(z.string().min(1)).min(1), subject: z.string().min(1), task_id: taskIdSchema,
+  disposition: z.enum(["commit", "stash"]), finalization_id: z.string().regex(/^[A-Za-z0-9_-]+$/).optional()
+}).strict();
+const mergeFinalizationSchema = z.object({ source: finalizationSelectionSchema.optional(), target: finalizationSelectionSchema.optional() }).strict().optional();
+server.registerTool("captain_finalize_bookkeeping", {
+  description: "Finalize exact Captain records using the committed captain.ignore opt-in. Create a version-neutral docs(captain) commit or a correlated retained stash with a separate signed receipt. Preserve completed implementation proof and all foreign ownership; reuse finalization_id after interruption.",
+  inputSchema: { ...finalizationSelectionSchema.shape, worktree: z.string().min(1), session_id: z.string().min(1).max(256),
+    expected_snapshot: z.object({
+      head: z.string().regex(/^[0-9a-f]{40,64}$/), branch: z.string().min(1),
+      common_git_dir: z.string().min(1), git_dir: z.string().min(1),
+      files: z.array(z.object({ path: z.string().min(1), working_sha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+        index_oid: z.string().regex(/^[0-9a-f]{40,64}$/).nullable() }).strict()).min(1),
+    }).strict().optional(),
+  }
+}, async args => guardedFinalization(() => finalizations.finalize(args), args));
+server.registerTool("captain_bookkeeping_status", {
+  description: "Read the independent signed bookkeeping finalization receipt without modifying implementation proof.",
+  inputSchema: { finalization_id: z.string().regex(/^[A-Za-z0-9_-]+$/), session_id: z.string().min(1).max(256), worktree: z.string().optional() }
+}, async args => guarded(() => finalizations.status(args)));
+const mergePrepConfig = {
+  description: "Merge Prep: temporarily stash ordinary untracked files, pin and pull the local target into the existing source worktree, retain conflicts for resolution, run captured merge-policy checks, and stop at signed readiness before integration. Reuse merge_id to continue.",
+  inputSchema: {
+    session_id: z.string().min(1).max(256), source_worktree: z.string().min(1), target_worktree: z.string().min(1), target_branch: z.string().min(1), merge_id: z.string().optional(), finalization: mergeFinalizationSchema,
+    commit: z.object({ paths: z.array(z.string().min(1)).min(1), subject: z.string().min(1), task_outcome: z.enum(["Implements", "Completes", "Needs-QA"]).optional(), task_id: taskIdSchema.optional() }).optional()
+  }
+};
+for (const name of ["captain_merge_prep", "captain_merge_begin"]) {
+  server.registerTool(name, mergePrepConfig, async args => guardedMerge(() => merges.prep(args), args));
+}
+const mergeBackConfig = {
+  description: "Under matching user integration authorization, verify signed Merge Prep and integrate the prepared source. A destination policy may opt into a specified GitHub squash. Retain Prep gates at their tested revision and resume existing retirement from the signed operation.",
+  inputSchema: { merge_id: z.string().min(1), session_id: z.string().min(1).max(256), source_worktree: z.string().optional(), target_worktree: z.string().optional(), target_branch: z.string().optional(), finalization: mergeFinalizationSchema,
+    hosted: z.union([
+      z.object({ mode: z.literal("prepare-external"), pull_request: z.number().int().positive() }).strict(),
+      z.object({ mode: z.literal("submit").optional(), pull_request: z.number().int().positive(),
+        title: z.string().min(1).max(256), message: z.string().max(12000) })
+    ]).optional() }
+};
+for (const name of ["captain_merge_back", "captain_merge_finish"]) {
+  server.registerTool(name, mergeBackConfig, async args => guardedMerge(() => merges.back(args), args));
+}
+server.registerTool("captain_reconcile_merge_implementation", {
+  description: "Associate an exact authenticated standalone Merge Prep candidate with its same-session active implementation as an intermediate phase. Derive authority from signed merge history; preserve prior proof and human feedback without granting completion or green proof.",
+  inputSchema: { merge_id: z.string().min(1), session_id: z.string().min(1).max(256), intent_id: z.string().min(1) }
+}, async args => guardedMerge(() => merges.reconcileImplementation(args), args));
+server.registerTool("captain_merge_status", {
+  description: "Read the signed Merge Prep/Back operation, source/target bindings, retained gate evidence, and authenticated operation lease owner/recovery context. Use operation_lease.recovery.args for exact-generation recovery after verifying its owner is stopped; no internal storage inspection is needed. Merge readiness and integration are separate from implementation complete/green.",
+  inputSchema: { merge_id: z.string().min(1), session_id: z.string().min(1).max(256), source_worktree: z.string().optional(), target_worktree: z.string().optional(), target_branch: z.string().optional() }
+}, async args => guarded(() => merges.status(args)));
+if (operatorDiagnostics) {
+  server.registerTool("captain_supersede_merge_prep", {
+    description: "Under a signed exact approval from the current operator session, verify that a released historical standalone Merge Prep was superseded by retained integration. Record one terminal supersession revision with its Git proof and optional authenticated PR result. This administrative tool leaves Git and host state untouched.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: { merge_id: z.string().min(1), session_id: z.string().min(1).max(256),
+      expected_revision: z.number().int().nonnegative(), operator_session_id: z.string().min(1).max(256),
+      authorization_id: z.string().regex(/^[a-f0-9]{64}$/), retained_worktree: z.string().min(1),
+      integration_branch: z.string().min(1), integrated_head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+      reason: z.string().trim().min(1).max(4000), pull_request: z.number().int().positive().optional(),
+      repository: z.string().optional(), repository_id: z.number().int().positive().optional(),
+      archived_replacement: z.object({ archived_ref: z.string().min(1), archived_head: z.string().min(1),
+        replacement_head: z.string().min(1), historical_common_git_dir: z.string().min(1) }).strict().optional() },
+  }, async args => guarded(() => merges.supersedeHistoricalPrep(args, { operator: operatorDiagnostics })));
+}
+server.registerTool("captain_recover_merge_lease", {
+  description: "Finish releasing the exact generations covered by a signed completed Merge Back, or recover an interrupted merge from verified stopped-owner evidence. Verify the signed revision, worktree bindings, session and operation token. Preserve competing and replacement generations. Legacy interruption recovery requires independent owner-stop verification. Use the recovery arguments returned by captain_merge_status.",
+  inputSchema: {
+    merge_id: z.string().min(1), session_id: z.string().min(1).max(256), source_worktree: z.string().min(1), target_worktree: z.string().min(1), target_branch: z.string().min(1),
+    expected_revision: z.number().int().nonnegative(), expected_lease_token: z.string().min(1), confirm_owner_stopped: z.boolean().optional()
+  }
+}, async args => guardedMerge(() => merges.recoverStaleLease(args), args));
+server.registerTool("captain_prepare_merge", { description: "Low-level audited no-commit implementation merge from a pinned full commit object id. Use captain_merge_prep for the complete Merge Prep workflow; this tool does not certify readiness or perform Merge Back.", inputSchema: { intent_id: z.string(), commit_oid: z.string().regex(/^[0-9a-f]{40,64}$/i), strategy: z.enum(["ort", "ours"]).default("ort") } }, async args => guarded(() => captainPrepareMerge(store, args)));
+server.registerTool("captain_abort_merge", { description: "Abort the latest signed merge, or reconcile an authorization left before Git started, and restore its clean pre-merge state.", inputSchema: { intent_id: z.string() } }, async args => guarded(() => captainAbortMerge(store, args)));
+server.registerTool("captain_commit", { description: "After explicit user approval, preflight and create one atomic Conventional Commit. Set final=false for an intermediate phase. If Git advanced before the reply, use the exact signed request once to reconcile it. Dirty recovery accounts for the Git write and keeps the clean gate open.", inputSchema: { intent_id: z.string(), paths: z.array(z.string()).min(1), subject: z.string(), task_outcome: z.enum(["Implements", "Completes", "Needs-QA"]).optional(), breaking_description: z.string().min(1).max(2000).regex(/^[^\r\n\x00-\x1f\x7f]+$/).optional(), final: z.boolean().default(true) } }, async args => {
+  try {
+    const run = await captainCommit(store, args), recovery = dirtyCommitReply(run, args);
+    return recovery ? { ...reply({ ...run, commit_recovery: recovery }), isError: true } : reply(run);
+  } catch (error) {
+    const recovery = await store.status(args.intent_id).then(pendingCommitReply).catch(() => undefined);
+    const message = (error as Error).message;
+    return recovery ? { ...reply({ error: message, commit_recovery: recovery }), isError: true }
+      : { isError: true, content: [{ type: "text" as const, text: message }] };
+  }
+});
+server.registerTool("captain_record_commit", { description: "Validate the exact clean atomic Conventional Commit, SemVer, changelog, task-trailer, and first-parent phase boundary.", inputSchema: { intent_id: z.string() } }, async ({ intent_id }) => guarded(async () => { const run = await store.status(intent_id); if (run.targetBranch) throw new Error("governed target integrations must create commits through captain_commit"); await assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, undefined, true, run.gitDir); return store.recordCommit(intent_id, await commitEvidence(run.worktreePath, run.baseHead, run.policy, run.taskId, run.preparedMerges, run.committedState?.head)); }));
+server.registerTool("captain_reconcile_authorized_commit", { description: "Reconcile one externally-created commit only when the same active task has a signed discarded Captain commit operation and matching expressed user request. Accepts only an exact clean single-parent task commit on its own task branch; unprepared merge-target commits remain forbidden.", inputSchema: { intent_id: z.string(), paths: z.array(z.string()).min(1), subject: z.string().min(1), task_outcome: z.enum(["Implements", "Completes", "Needs-QA"]).optional(), breaking_description: z.string().min(1).max(2000).regex(/^[^\r\n\x00-\x1f\x7f]+$/).optional(), final: z.boolean().default(true) } }, async args => guarded(() => captainReconcileAuthorizedCommit(store, args)));
+server.registerTool("captain_adjudicate_compatibility", {
+  description: "Record actual human compatibility feedback for the latest exact needs_human release report. Reuse the pinned native host and existing signed decision authority; never infer human acceptance from tests. Repeated unchanged feedback is idempotent and stale revisions are rejected.",
+  inputSchema: { intent_id: z.string(), choice: z.enum(["confirm-major", "reject-major", "revise"]), actor: z.string().trim().min(1).max(200),
+    human_feedback: z.string().trim().min(1).max(12000), all_findings: z.boolean(), report_digest: z.string().regex(/^[0-9a-f]{64}$/i), finding_digest: z.string().regex(/^[0-9a-f]{64}$/i), reviewed_revision: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i), compatibility_base: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i) }
+}, async ({ intent_id, choice, actor, human_feedback, all_findings, report_digest, finding_digest, reviewed_revision, compatibility_base }) => guarded(async () => {
+  const run = await store.adjudicateCompatibility(intent_id, { choice, actor, humanFeedback: human_feedback, allFindings: all_findings, reportDigest: report_digest, findingDigest: finding_digest, reviewedRevision: reviewed_revision, compatibilityBase: compatibility_base });
+  return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run) };
+}));
+server.registerTool("captain_prove", { description: "Run trusted scoped proof commands and bind trusted-policy build, smoke, and optional visual artifacts.", inputSchema: { intent_id: z.string() } }, async (args) => guarded(() => store.prove(args.intent_id)));
+server.registerTool("captain_record_hitl_feedback", { description: "Retain actual human feedback for declared HITL checks independently of automated proof. Does not complete the run or waive failed gates; recorded_source is receipt-time provenance, not a claim about the earlier reviewed state.", inputSchema: { intent_id: z.string(), decision: z.enum(["accept", "needs_changes"]), human_feedback: z.string().min(1).max(12000), check_ids: z.array(z.string()).min(1).max(50), evidence_references: z.array(z.string().min(1).max(2000)).max(50), reviewed_revision: z.string().regex(/^[0-9a-f]{40,64}$/i).optional() } }, async ({ intent_id, decision, human_feedback, check_ids, evidence_references, reviewed_revision }) => guarded(async () => { const run = await store.recordHitlFeedback(intent_id, { decision, humanFeedback: human_feedback, checkIds: check_ids, evidenceReferences: evidence_references, ...(reviewed_revision ? { reviewedRevision: reviewed_revision } : {}) }); return { ...run, effective_gates: effectiveGateDisclosure(run) }; }));
+server.registerTool("captain_record_plan_review", { description: "Record actual human feedback after signed proof is green. Copy the human feedback faithfully; never infer acceptance from agent tests or demonstrations. needs_changes retains HITL and records a bounded repair handoff.", inputSchema: { intent_id: z.string(), decision: z.enum(["accept", "needs_changes"]), human_feedback: z.string().trim().min(1) } }, async ({ intent_id, decision, human_feedback }) => guarded(async () => { const run = await store.recordPlanReview(intent_id, { decision, humanFeedback: human_feedback }); return { ...run, effective_gates: effectiveGateDisclosure(run) }; }));
+server.registerTool("captain_status", { description: "Return the task display name, authoritative lifecycle phase, evidence ledger, and any prepared commit recovery action or unresolved clean gate.", inputSchema: { intent_id: z.string() } }, async ({ intent_id }) => guarded(async () => {
+  const run = await store.status(intent_id);
+  const recovery = await pendingCommitReply(run) ?? dirtyCommitReply(run);
+  return { ...run, intent: await runDisplay(run),
+    effective_gates: effectiveGateDisclosure(run), ...(recovery ? { commit_recovery: recovery } : {}) };
+}));
+await server.connect(new StdioServerTransport());
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await startCaptainMcp();

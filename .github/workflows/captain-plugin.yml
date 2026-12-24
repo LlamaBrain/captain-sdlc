@@ -1,0 +1,97 @@
+name: Captain plugin
+
+on:
+  pull_request:
+    paths:
+      - 'plugins/captain-sdlc/**'
+      - '.captain-sdlc/codex-policy.json'
+      - '.captain-sdlc/project-policy.json'
+      - '.github/workflows/captain-plugin.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'plugins/captain-sdlc/**'
+      - '.captain-sdlc/codex-policy.json'
+      - '.captain-sdlc/project-policy.json'
+      - '.github/workflows/captain-plugin.yml'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: plugins/captain-sdlc
+
+jobs:
+  plugin-linux:
+    name: plugin (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: plugins/captain-sdlc/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run smoke
+      - run: npm run smoke:merge
+
+  plugin-windows:
+    name: >-
+      ${{ matrix.suite == 'native' && 'plugin (windows native)' ||
+          matrix.suite == '1/2' && 'plugin (windows-latest)' ||
+          'plugin (windows-latest, shard 2/2)' }}
+    runs-on: windows-latest
+    timeout-minutes: ${{ matrix.suite == 'native' && 25 || 120 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Preserve full independent Windows evidence before and after promotion to main.
+        suite: >-
+          ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'main' ||
+                        github.event_name == 'push' && github.ref == 'refs/heads/main') &&
+                       '["1/2","2/2"]' || '["native"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: plugins/captain-sdlc/package-lock.json
+      # Hosted Windows TEMP can be an 8.3 alias. Fixtures require canonical roots.
+      - name: Use canonical temporary roots
+        run: node -e "require('node:fs').appendFileSync(process.env.GITHUB_ENV, ['TMPDIR', 'TMP', 'TEMP'].map(key => key + '=' + process.env.RUNNER_TEMP).join('\n') + '\n')"
+      - uses: actions/setup-dotnet@v4
+        if: matrix.suite != 'native'
+        with:
+          dotnet-version: 8.0.x
+      - run: npm ci
+      - run: npm run typecheck
+      - if: matrix.suite == 'native'
+        run: npm run build
+      - if: matrix.suite == 'native'
+        run: npm run test:windows:hosted
+      - name: Run native Windows test shard
+        if: matrix.suite != 'native'
+        env:
+          CAPTAIN_TEST_SHARD: ${{ matrix.suite }}
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --import tsx --test --test-concurrency=4 "--test-shard=$env:CAPTAIN_TEST_SHARD" --test-reporter=tap 'tests/*.test.ts'
+          exit $LASTEXITCODE
+      - if: matrix.suite != '2/2'
+        run: npm run test:windows
+      - if: matrix.suite == 'native'
+        run: npm run smoke:lfs
+      - if: matrix.suite == '1/2'
+        run: npm run smoke
+      - if: matrix.suite == '1/2'
+        run: npm run smoke:merge

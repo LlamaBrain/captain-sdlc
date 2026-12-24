@@ -1,0 +1,54 @@
+import type { HostedMergeReceipt, HostedProvider, HostedPullRequest, HostedRepository } from "./hosted-squash.js";
+export interface GitHubPullRequest extends HostedPullRequest {
+    state: "open" | "closed";
+    draft: boolean;
+    source: HostedPullRequest["source"] & {
+        head: string;
+    };
+    target: HostedPullRequest["target"] & {
+        repository: HostedRepository;
+        head: string;
+    };
+}
+export interface GitHubSquashRequest {
+    repository: HostedRepository;
+    number: number;
+    sourceRef: string;
+    targetRef: string;
+    approvedHead: string;
+    nonce: string;
+    commitTitle: string;
+    commitMessage: string;
+}
+export interface GitHubHostTransport extends HostedProvider {
+    readPullRequest(repository: HostedRepository, number: number): Promise<GitHubPullRequest>;
+    readBranchHead(repository: HostedRepository, ref: string): Promise<string>;
+    readCommitTree?(repository: HostedRepository, oid: string): Promise<string>;
+    readTopicHead(repository: HostedRepository, ref: string): Promise<string | null>;
+    listOpenPullRequests(repository: HostedRepository): Promise<GitHubPullRequest[]>;
+    assertRequiredChecks(repository: HostedRepository, head: string, checks: readonly GitHubRequiredCheck[]): Promise<VerifiedGitHubCheck[]>;
+    mergeSquash(request: GitHubSquashRequest): Promise<HostedMergeReceipt>;
+}
+export type GitHubRequiredCheck = {
+    name: string;
+    appId: number;
+};
+export type VerifiedGitHubCheck = GitHubRequiredCheck & {
+    id: number;
+    head: string;
+};
+export type GitHubInvocation = (args: string[], input?: string) => Promise<{
+    stdout: string;
+    exitCode: number | null;
+}>;
+export type GitHubHostErrorKind = "read" | "refused" | "indeterminate";
+export declare class GitHubHostError extends Error {
+    readonly kind: GitHubHostErrorKind;
+    readonly status: number | undefined;
+    constructor(kind: GitHubHostErrorKind, message: string, status?: number);
+}
+/**
+ * The caller must bind this adapter to committed repository configuration and
+ * persist the approved squash attempt before requesting a mutation.
+ */
+export declare function createGitHubHostTransport(invoke?: GitHubInvocation): GitHubHostTransport;

@@ -1,0 +1,71 @@
+export type ExternalRetirementSelection = {
+    source_worktree: string;
+    source_head: string;
+    target_worktree: string;
+    target_branch: string;
+    integrated_head: string;
+    evidence_paths?: string[];
+};
+export type MergeSupersessionSelection = {
+    mergeId: string;
+    revision: number;
+    integratedHead: string;
+    pullRequest?: {
+        number: number;
+        repository: string;
+    };
+    archivedReplacement?: {
+        archivedRef: string;
+        archivedHead: string;
+        replacementHead: string;
+        historicalCommonGitDir: string;
+        repositoryId: number;
+    };
+};
+export type UserAuthorization = {
+    operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement";
+    decision: "approve" | "revoke";
+    targetBranch?: string;
+    quote: string;
+    supersession?: MergeSupersessionSelection;
+    externalRetirement?: ExternalRetirementSelection;
+};
+export type AuthorizationReceipt = UserAuthorization & {
+    schemaVersion: 1;
+    id: string;
+    source: "UserPromptSubmit" | "client-adapter";
+    sessionId: string;
+    turnId: string;
+    instructionIndex: number;
+    intentId?: string;
+    taskId?: string;
+    projectRoot: string;
+    commonGitDir: string;
+    sourceBranch: string;
+    recordedAt: string;
+};
+type RecordInput = {
+    projectRoot: string;
+    sessionId: string;
+    turnId: string;
+    prompt: string;
+    intentId?: string;
+    taskId?: string;
+    source: AuthorizationReceipt["source"];
+};
+export type AuthorizationQuery = {
+    projectRoot: string;
+    sessionId?: string;
+    intentId?: string;
+    operation?: UserAuthorization["operation"];
+    targetBranch?: string;
+    sourceBranch?: string;
+    externalRetirement?: ExternalRetirementSelection;
+};
+export declare function parseUserAuthorizations(prompt: string): UserAuthorization[];
+export declare function recordUserAuthorizations(data: string, input: RecordInput): Promise<AuthorizationReceipt[]>;
+export declare function userAuthorizationStatus(data: string, query: AuthorizationQuery): Promise<{
+    receipts: AuthorizationReceipt[];
+    guidance: string;
+}>;
+export {};

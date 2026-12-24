@@ -21,6 +21,12 @@ Two orthogonal axes (ADR-0002 — *SemVer is process, milestones are design*):
 - [ ] The DAG is acyclic.
 - [ ] Every MRC release milestone has a gate (M-cluster) and a criterion.
 
+## CAP-001 worktree lifecycle
+
+CAP-001 is in integration and qualification. The primary Captain checkout uses `dev`. Eight checkouts, thirteen local topic refs, and four hosted topic refs were retired after checking integration, local work, ownership, dependencies, and proof. G04 prepared commits landed through PR #14 at `c62d1fe05eabda455ab32cd49dbcf913cf29c301`. G05 Git LFS has an independent signed qualification scope. Historical sources with active reservations, unresolved scope, or missing exact proof remain protected. [Historical reconciliation](./.captain-sdlc/closeouts/cap-001-phase-a-20261222.md).
+
+PR #15 landed automatic retirement recovery on `dev` at `715708671dbc8bf91345b7f9d4966683e23b9f9e`. The development package recovered from real GitHub squash acceptance and each cleanup interruption. Two simultaneous unrelated starts converged on one signed result. Retained storage compaction adds separate byte accounting and recovery while keeping a dirty worktree resumable. Each open scope needs exact CI and integration before protected promotion, installation and installed-runtime qualification. [CAP-001 worktree retirement](./plugins/captain-sdlc/docs/cap-001-retirement.md).
+
 ## 1.0 Thesis
 Captain SDLC is a series of independently-versioned tools — like a swiss army knife — that enable creatives to smooth away the processy bits of solo Unity game development that do matter (SemVer maintenance, roadmaps, mechanical QA, contract enforcement) but don't deserve human attention. Each tool bridges idea-space to plan-space via Socratic interview. Tools eat the process; the human eats the design. — anchor: `./README.md`
 
@@ -186,3 +192,16 @@ Parallel track, keyed to MRC release milestones (not their own versions). None c
 
 - 0.1.1 (2026-04-08): Metadata, linkage, or narrow doc maintenance update.
 - 0.1.0 (2026-04-08): Metadata, linkage, or narrow doc maintenance update.
+
+## CIR implementation increments (2026-10-28)
+
+Collision check: M40 was already allocated; M41-M44 were unused. These are implementation increments, not evidence of release.
+
+| Milestone | Name | Status | Anchor |
+|---|---|---|---|
+| M41 | CIR_FUNCTIONAL_PREMERGE_GATE | In progress | captain-independent-review.md |
+| M42 | CIR_ADVERSARIAL_MECHANICAL_REVIEW | In progress | captain-independent-review.md |
+| M43 | CIR_CONTEXT_IMPACT_ANALYSIS | Planned | captain-independent-review.md |
+| M44 | CIR_REVIEW_QUALITY_EVALUATION | Planned | captain-independent-review.md |
+
+Dependency chain: M39 -> M41 -> M42 -> M43 -> M44. M3/M11/M12 remain unshipped; bounded CIR git/source context does not close their shared code-reading, constitution or drift criteria.
