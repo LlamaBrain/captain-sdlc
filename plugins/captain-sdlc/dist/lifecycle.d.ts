@@ -1,3 +1,4 @@
+import type { CheckpointGate } from "./metrics/checkpoint-observer.js";
 import { type ReleaseIntentChecker } from "./release-intent.js";
 import { type SessionOwner, type SessionOwnerProbe } from "./session-interruption.js";
 import type { BeginDiagnosticArgs } from "./begin-diagnostics.js";
@@ -375,6 +376,11 @@ export type SessionOwnerBinding = {
     owner: SessionOwner;
 };
 export type LifecycleHooks = {
+    metrics?: {
+        gate(event: CheckpointGate & {
+            run: Run;
+        }): Promise<void>;
+    };
     retainedStorage?: RetainedLifecycleStorage;
     sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>;
     probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>;
@@ -552,7 +558,7 @@ export declare class LifecycleStore {
         stage: string;
         target_lease: {
             state: "held" | "released" | "absent";
-            owner: "legacy" | "live" | "stopped" | "foreign_host" | "unknown" | "other";
+            owner: "legacy" | "unknown" | "live" | "stopped" | "foreign_host" | "other";
             bindings_match: boolean;
             generation_revisioned: boolean;
             revision: number | null;
@@ -753,6 +759,7 @@ export declare class LifecycleStore {
     verifyCheckpoint(intentId: string, expectedHead: string, scope: string, ticketFilter?: string): Promise<Run>;
     prove(intentId: string): Promise<Run>;
     private proveAttempt;
+    private observeCheckpointMetrics;
     private nativeReleaseIntent;
     adjudicateCompatibility(intentId: string, input: CompatibilityFeedbackInput): Promise<Run>;
     private isFrozenPlan;

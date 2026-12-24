@@ -4,6 +4,10 @@
 
 ### Added
 
+- Collect metrics from configured Captain checkpoints, report incremental history, and verify portable evidence bundles (v0.21.0).
+
+- Add local engineering metrics capture, receipt and test projections, throughput reports, and a measured qualification baseline (v0.20.0).
+
 - Discover signed tasks before Begin, unpublished Git branches, exact hosted draft bindings, and unresolved acceptance and retirement after integration (v0.19.0).
 - Support bounded recovery inventories and authorized draft publication with write-ahead receipts for branch updates, draft creation and checkpoint comments (v0.19.0).
 - Verify meaningful local checkpoint commits at their exact revision before authorized draft publication, and retain checkpoint status through pause and resume (v0.19.0).
