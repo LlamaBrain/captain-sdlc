@@ -9,6 +9,15 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const launcher = path.join(root, 'bin', 'captain-hook.exe');
 const run = (args, input = '') => spawnSync(launcher, args, { input, encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
+const config = JSON.parse(readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
+
+function runRegisteredMutationHook(input, pluginRoot = root) {
+  const [group] = config.hooks.PreToolUse;
+  const [handler] = group.hooks;
+  return spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', handler.commandWindows], {
+    env: { ...process.env, PLUGIN_ROOT: pluginRoot }, input, encoding: 'utf8', windowsHide: true, timeout: 15000,
+  });
+}
 
 test('launcher has the Windows GUI subsystem so it does not allocate a console', () => {
   const pe = readFileSync(launcher);
@@ -38,20 +47,43 @@ test('launcher drains large stdout and stderr without deadlocking', () => {
   assert.equal(result.stderr.length, 200000);
 });
 
-test('Windows overrides route every hook through the hidden launcher', () => {
-  const config = JSON.parse(readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
-  for (const handlers of Object.values(config.hooks)) for (const handler of handlers) {
-    assert.match(handler.commandWindows, /captain-hook\.exe/);
+test('Codex hook groups route every Windows hook through the hidden launcher', () => {
+  const scripts = {
+    UserPromptSubmit: 'user-prompt.mjs',
+    PreToolUse: 'mutation-gate.mjs',
+    Stop: 'completion-gate.mjs',
+  };
+  assert.deepEqual(Object.keys(config.hooks).sort(), Object.keys(scripts).sort());
+  for (const [event, script] of Object.entries(scripts)) {
+    const groups = config.hooks[event];
+    assert.equal(groups.length, 1, `${event} must have one Codex matcher group`);
+    assert.ok(Array.isArray(groups[0].hooks), `${event} must nest commands in a Codex hooks array`);
+    assert.equal(groups[0].hooks.length, 1, `${event} must dispatch exactly one command`);
+    const [handler] = groups[0].hooks;
+    assert.equal(handler.type, 'command');
+    assert.equal(handler.command, `node "\${PLUGIN_ROOT}/scripts/${script}"`);
+    assert.equal(handler.commandWindows, `try { $hook = Start-Process -FilePath (Join-Path $env:PLUGIN_ROOT 'bin/captain-hook.exe') -ArgumentList ('"{0}"' -f (Join-Path $env:PLUGIN_ROOT 'scripts/${script}')) -NoNewWindow -Wait -PassThru -ErrorAction Stop; exit $hook.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`);
     assert.equal(handler.async, undefined);
   }
 });
 
 test('actual mutation hook still denies mutations without a permit', () => {
-  const result = run([path.join(root, 'scripts', 'mutation-gate.mjs')], JSON.stringify({
+  const result = runRegisteredMutationHook(JSON.stringify({
     cwd: path.join(root, 'nonexistent-repository'), tool_name: 'apply_patch', tool_input: { command: '*** Add File: example.txt' }
   }));
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('the registered Windows hook reports launcher failure to Codex', () => {
+  const result = runRegisteredMutationHook('{');
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /SyntaxError/);
+  const missingLauncher = runRegisteredMutationHook('{}', path.join(root, 'nonexistent-plugin-root'));
+  assert.equal(missingLauncher.error, undefined);
+  assert.equal(missingLauncher.status, 1, missingLauncher.stderr);
+  assert.ok(missingLauncher.stderr.trim());
 });
 
 test('cancelling launcher terminates Node and its descendant', async () => {
