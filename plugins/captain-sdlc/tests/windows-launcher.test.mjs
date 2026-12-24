@@ -53,8 +53,8 @@ test('Codex hook groups route every Windows hook through the hidden launcher', (
     assert.equal(groups[0].hooks.length, 1, `${event} must dispatch exactly one command`);
     const [handler] = groups[0].hooks;
     assert.equal(handler.type, 'command');
-    assert.equal(handler.command, `node "\${CODEX_PLUGIN_ROOT}/scripts/${script}"`);
-    assert.equal(handler.commandWindows, `"\${CODEX_PLUGIN_ROOT}/bin/captain-hook.exe" "\${CODEX_PLUGIN_ROOT}/scripts/${script}"`);
+    assert.equal(handler.command, `node "\${PLUGIN_ROOT}/scripts/${script}"`);
+    assert.equal(handler.commandWindows, `"\${PLUGIN_ROOT}/bin/captain-hook.exe" "\${PLUGIN_ROOT}/scripts/${script}"`);
     assert.equal(handler.async, undefined);
   }
 });
