@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Discover signed tasks before Begin, unpublished Git branches, exact hosted draft bindings, and unresolved acceptance and retirement after integration (v0.19.0).
+- Support bounded recovery inventories and authorized draft publication with write-ahead receipts for branch updates, draft creation and checkpoint comments (v0.19.0).
+- Verify meaningful local checkpoint commits at their exact revision before authorized draft publication, and retain checkpoint status through pause and resume (v0.19.0).
+
 ### Changed
 
 - Isolate paired-startup recovery to one hydrated asset and allow more time for the full hosted Windows release suite (v0.18.2).
@@ -12,8 +18,9 @@
 
 ### Fixed
 
+- Integrate the verified task lookup and native Windows retirement fixture fixes with task continuity (v0.19.2).
 - Scope automatic task lookup to the selected Git repository and qualify external retirement fixtures from deep Windows worktrees (v0.18.4).
-
+- Keep checkpoint projections outside signed status records and preserve exact target-specific task identity and retry generations (v0.19.1).
 - Register the prompt, mutation, and completion hooks in Codex matcher groups, preserve Windows hook process status, and start MCP from the selected installed package (v0.18.3).
 
 - Identify a dirty source in worktree retirement while preserving the existing cleanliness diagnostic (v0.18.1).

@@ -4,17 +4,126 @@ import { mkdtemp, mkdir, readFile, readdir, rm, unlink, writeFile } from "node:f
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { LifecycleStore, type GateRunner, type StateProbe } from "../src/lifecycle.js";
+import * as lifecycle from "../src/lifecycle.js";
+import type { GateRunner, SourceState, StateProbe } from "../src/lifecycle.js";
 import { ensureAuthorizedLease, readAuthorized, readAuthorizedLease, releaseAuthorizedLease, writeAuthorized } from "../src/authority.js";
 import { captainIssueIntent } from "../src/server.js";
 import { git } from "../src/workspace.js";
 
 const temp = () => mkdtemp(path.join(tmpdir(), "captain-codex-"));
+const { checkpointStatus, LifecycleStore } = lifecycle;
 const runner = (codes: Record<string, number>): GateRunner => async (command) => ({ exitCode: codes[command] ?? 0, stdout: command, stderr: "" });
 const policy = { profile: "feature" as const, visualRequired: false, commands: { build: "build", ticket: "ticket", "feature-smoke": "smoke", "affected-regression": "affected", "super-smoke": "super", visual: "visual" }, artifactPaths: { build: "build.zip", smoke: "smoke.json", visual: "proof.png" }, redGate: { expectedExitCodes: [1], outputPattern: "ticket" } };
 const binding = (root: string, worktree: string, branch = `captain/${path.basename(worktree)}`) => ({ branch, commonGitDir: path.join(root, ".git"), gitDir: path.join(root, ".git", "worktrees", path.basename(worktree)) });
 const boundState = (root: string, worktree: string, head: string, tree: string, status = "", branch = `captain/${path.basename(worktree)}`) => ({ head, tree, status, branch, branchHead: head, commonGitDir: path.join(root, ".git"), topLevel: worktree, gitDir: path.join(root, ".git", "worktrees", path.basename(worktree)) });
 const probe: StateProbe = async (cwd) => { const root = path.resolve(cwd, "..", "..", ".."); return boundState(root, cwd, "a".repeat(40), "c".repeat(40)); };
+
+async function checkpointFixture(t: import("node:test").TestContext) {
+  const container = await temp(), root = path.join(container, "repo"), data = path.join(container, "authority");
+  t.after(async () => {
+    assert.equal(path.dirname(container), path.resolve(tmpdir()));
+    assert.ok(path.basename(container).startsWith("captain-codex-"));
+    await rm(container, { recursive: true });
+  });
+  const worktree = path.join(root, ".captain-sdlc", "worktrees", "checkpoint");
+  await mkdir(worktree, { recursive: true });
+  const id = "checkpoint";
+  const source: SourceState = boundState(root, worktree, "a".repeat(40), "c".repeat(40));
+  const commands: string[] = [];
+  let exitCode = 1, onRun: (() => void) | undefined;
+  const store = new LifecycleStore(data, async command => {
+    commands.push(command);
+    onRun?.();
+    return { exitCode, stdout: command, stderr: "" };
+  }, async () => ({ ...source }));
+  await store.markIntent({ intentId: id, sessionId: "checkpoint-first", turnId: "start", projectRoot: root, prompt: "implement checkpoint" });
+  const started = await store.begin({ intentId: id, objective: "retained checkpoint", projectRoot: root, worktreePath: worktree,
+    baseHead: source.head, ...binding(root, worktree), policy });
+  await store.recordRed(id);
+  async function commit(final = false) {
+    Object.assign(source, { head: "b".repeat(40), branchHead: "b".repeat(40), tree: "d".repeat(40) });
+    return store.recordCommit(id, { head: source.head, tree: source.tree, commitCount: 1, clean: true,
+      subject: "fix(checkpoint): keep the verified scope (v1.0.1)", versionChanged: true, changelogChanged: true,
+      preparedMergesValid: true, phaseCommitsValid: true }, final);
+  }
+  return { id, root, worktree, source, store, started, commands, commit,
+    gate(code: number, sideEffect?: () => void) { exitCode = code; onRun = sideEffect; } };
+}
+
+test("signed phase checkpoint stores exact focused verification and reuses a passing receipt", async t => {
+  const f = await checkpointFixture(t);
+  await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "ticket"), /signed.*checkpoint/i);
+  f.source.manifest = "c".repeat(64);
+  await f.commit();
+  const unverified = checkpointStatus(await f.store.status(f.id), f.source);
+  assert.deepEqual([unverified.kind, unverified.verification, unverified.full_proof], ["phase", "unverified", false]);
+  f.gate(0);
+  const passed = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  assert.equal(passed.phase, "implement");
+  const checkpoint = checkpointStatus(passed, f.source);
+  assert.deepEqual([checkpoint.head, checkpoint.tree, checkpoint.verification, checkpoint.full_proof],
+    [f.source.head, f.source.tree, "passed", false]);
+  assert.deepEqual(checkpoint.verification_receipt, { kind: "checkpoint_verification", checkpointKind: "phase", head: f.source.head,
+    tree: f.source.tree, scope: "ticket", commandSha256: createHash("sha256").update("ticket").digest("hex"), sourceManifest: "c".repeat(64), exitCode: 0 });
+  assert.equal((await f.store.verifyCheckpoint(f.id, f.source.head, "ticket")).revision, passed.revision);
+  f.source.manifest = "e".repeat(64);
+  await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "ticket"), /clean signed source and input manifest/i);
+  assert.deepEqual(f.commands, ["ticket", "ticket"]);
+});
+
+test("checkpoint verification refuses dirty or superseded source and preserves it across signed pause and resume", async t => {
+  const f = await checkpointFixture(t);
+  await f.commit();
+  await assert.rejects(f.store.verifyCheckpoint(f.id, "e".repeat(40), "ticket"), /checkpoint.*head|revision/i);
+  const authored = path.join(f.worktree, "authored.txt");
+  await writeFile(authored, "Local work after the checkpoint\n");
+  f.source.status = " M authored.txt";
+  await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "ticket"), /clean.*checkpoint|checkpoint.*clean/i);
+  assert.deepEqual(f.commands, ["ticket"]);
+  const exactSource = { ...f.source };
+  const paused = await f.store.pause(f.id, { summary: "Retain local edits", nextSteps: ["Finish the narrow follow-up"] });
+  assert.equal(paused.checkpoint?.worktree, "dirty");
+  assert.match(paused.checkpoint!.next_action, /preserve/i);
+  assert.deepEqual(paused.worktreeState, exactSource);
+  const signedStatus = await f.store.status(f.id);
+  assert.equal(Object.hasOwn(signedStatus, "checkpoint"), false);
+  assert.equal((await f.store.checkpointProjection(signedStatus)).worktree, "dirty");
+  await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "ticket"), /resume|ownership/i);
+  await f.store.markIntent({ intentId: "checkpoint-resume", sessionId: "checkpoint-second", turnId: "resume", projectRoot: f.root,
+    prompt: "resume the same task", resumeOf: f.id });
+  const resumed = await f.store.resume("checkpoint-resume");
+  assert.equal(resumed.runId, f.started.runId);
+  assert.equal(resumed.worktreePath, f.worktree);
+  assert.equal(resumed.checkpoint?.worktree, "dirty");
+  assert.deepEqual((await f.store.resume("checkpoint-resume")).checkpoint, resumed.checkpoint);
+  assert.deepEqual(f.source, exactSource);
+  assert.equal(await readFile(authored, "utf8"), "Local work after the checkpoint\n");
+  f.source.status = "";
+  f.gate(0, () => { f.source.status = "?? unexpected.txt"; });
+  await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "ticket"), /clean.*checkpoint|checkpoint.*clean/i);
+  assert.equal((await f.store.status(f.id)).evidence.some(item => item.kind === "checkpoint_verification"), false);
+});
+
+test("final checkpoint verification may fail and retry without satisfying the full proof gate", async t => {
+  const f = await checkpointFixture(t);
+  await f.commit(true);
+  await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "build"), /trusted.*focused|trusted.*checkpoint/i);
+  const failed = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  assert.equal(checkpointStatus(failed).verification, "failed");
+  assert.equal(failed.phase, "prove");
+  f.gate(0);
+  const checked = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  assert.equal(checkpointStatus(checked).kind, "final_candidate");
+  assert.equal(checkpointStatus(checked).verification, "passed");
+  assert.equal(checkpointStatus(checked).full_proof, false);
+  assert.doesNotMatch(JSON.stringify(checked.evidence), /proof_passed/);
+  await writeFile(path.join(f.worktree, "build.zip"), "synthetic build");
+  await writeFile(path.join(f.worktree, "smoke.json"), "synthetic smoke");
+  const completed = await f.store.prove(f.id);
+  assert.equal(completed.status, "green");
+  assert.equal(checkpointStatus(completed).full_proof, true);
+  assert.deepEqual(f.commands.slice(-4), ["build", "ticket", "smoke", "affected"]);
+});
 
 test("repository-scoped intent discovery isolates foreign history and rejects local invalid history", async t => {
   const container = await temp(), foreign = path.join(container, "foreign"), data = path.join(container, "authority");

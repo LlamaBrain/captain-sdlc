@@ -119,6 +119,29 @@ Pause once with a concise signed handoff and the next concrete action. On resume
 check the recorded identity and relevant invalidators, and continue. Finish against frozen
 criteria, with separate honest proof status and non-blocking follow-ups for the human.
 
+## Checkpoint and publication cadence
+
+Make a meaningful local checkpoint before prolonged verification, an intentional pause, or a handoff.
+Select only the authorized task paths for the existing `captain_commit` workflow. Use `final: false`
+for an intermediate checkpoint and the normal final commit when the implementation is ready for proof.
+Reuse the exact checkpoint if no meaningful changes have accumulated. During Red or an immediate stop,
+preserve the existing source and record the remaining changes, the reason a checkpoint could not be made,
+and the next action in the signed handoff.
+
+Call `captain_verify_checkpoint` with the checkpoint commit in `expected_head` and the smallest
+applicable captured check in `scope`. The signed result records local verification at that revision.
+Once the first substantive checkpoint verifies, apply the existing publication permission and create or
+update the same draft promptly. For manual publication, preview the exact selection and its approved
+public text and apply the verified authorization. Configured solo publication can continue from its
+existing signed selection. Local-only tasks retain their local commit and next action without network
+publication. Full implementation proof, Merge Prep, hosted checks and release approval continue under
+their captured requirements.
+
+After an interruption, read the original task and its checkpoint and publication results before taking
+any action. Continue the same branch, exact prepared commit and draft. Reconcile a pending provider
+effect by its original signed attempt. Keep any newer authored changes and failed or unavailable
+verification visible. Report the exact last local checkpoint, last published head and next action.
+
 Do not pause or end the turn just because a step is difficult, a tool rejected one attempt,
 the run is long, or an approval receipt needs checking. Continue the authorized next action.
 Pause only for a human stop request, a required human review or decision, a demonstrated

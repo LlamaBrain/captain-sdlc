@@ -8,9 +8,11 @@ import { promisify } from "node:util";
 import test, { type TestContext } from "node:test";
 import { acquireAuthorizedLease, putAuthorizedOnceExact } from "../src/authority.js";
 import { BranchLeaseRecoveryStore } from "../src/branch-lease-recovery.js";
+import { invalidateRepositoryContinuity, observeRepositoryContinuity } from "../src/continuity-summary.js";
 import { LifecycleStore } from "../src/lifecycle.js";
-import { auditRepository } from "../src/repository-audit.js";
+import { auditRepository, continuityEvidenceDigest, type ContinuityEvidence, type RepositoryHostedSnapshot } from "../src/repository-audit.js";
 import { captainBegin, captainIssueIntent } from "../src/server.js";
+import { completeWorktreeCreation, reserveWorktreeCreation, storageRegistrationId } from "../src/worktree-storage.js";
 import { repositoryIdentity } from "../src/workspace.js";
 
 const exec = promisify(execFile);
@@ -159,6 +161,244 @@ test("restricted scope and uninitialized authority produce explicit coverage gap
   assert.equal(operator.coverage, "incomplete");
   assert.equal(operator.summary.counts, null);
   assert.ok(operator.coverage_gaps.some(item => item.code === "authority_unavailable"));
+});
+
+test("an operator can discover unpublished Git work without an authority store", async t => {
+  const f = await fixture(t), legacy = await f.worktree("legacy-unpublished");
+  await writeFile(path.join(legacy, "unfinished.txt"), "An unpublished implementation\n");
+  await git(legacy, "add", "unfinished.txt");
+  await git(legacy, "commit", "-m", "preserve unfinished implementation");
+  const head = await git(legacy, "rev-parse", "HEAD");
+  await git(f.root, "worktree", "remove", legacy);
+  const before = await snapshot(f.folder);
+
+  const report = await auditRepository(f.data, { checkout: f.root, target_ref: f.target }, { operator: true });
+  assert.equal(report.coverage, "incomplete");
+  assert.ok(report.coverage_gaps.some(item => item.code === "authority_unavailable"));
+  const observed = report.unmatched_git.branches.find(item => item.ref === "refs/heads/legacy-unpublished");
+  assert.ok(observed, "The branch survives its checkout and belongs in the local report");
+  assert.equal(observed.oid, head);
+  assert.deepEqual(observed.work.unique_commits, [head]);
+  assert.equal(report.safe_to_retire.length, 0);
+  const restricted = await auditRepository(f.data, { checkout: f.root, target_ref: f.target }, { operator: false });
+  assert.equal(restricted.unmatched_git.branches.length, 0);
+  assert.deepEqual(await snapshot(f.folder), before);
+});
+
+test("an explicit tracking ref provides cached comparison without granting retirement eligibility", async t => {
+  const f = await fixture(t), source = await f.worktree("source");
+  await writeFile(path.join(source, "task.txt"), "A locally committed change\n");
+  await git(source, "add", "task.txt");
+  await git(source, "commit", "-m", "commit source change");
+  const head = await git(source, "rev-parse", "HEAD");
+  const intentId = await f.run("source", source);
+  const targetRef = "refs/remotes/origin/integration";
+  await git(f.root, "update-ref", targetRef, head);
+  const before = await snapshot(f.folder);
+
+  const report = await auditRepository(f.data, { checkout: f.root, target_ref: targetRef }, { operator: true });
+  assert.equal(report.target?.ref, targetRef);
+  assert.equal(report.target?.oid, head);
+  const observed = report.intents.find(item => item.intent_id === intentId);
+  assert.equal(observed?.work?.integration, "ancestral");
+  assert.notEqual(observed?.verdict, "safe_to_retire");
+  assert.deepEqual(await snapshot(f.folder), before);
+});
+
+test("host observations distinguish changed pull heads from a signed draft and cached tracking refs", async t => {
+  const f = await fixture(t), source = await f.worktree("draft-source");
+  const intentId = await f.run("draft-source", source);
+  await writeFile(path.join(source, "changes.txt"), "New local commit\n");
+  await git(source, "add", "changes.txt");
+  await git(source, "commit", "-m", "preserve follow-up changes");
+  const localHead = await git(source, "rev-parse", "HEAD");
+  const sourceRef = "refs/heads/draft-source", tracking = "refs/remotes/origin/draft-source";
+  const repository = { id: 37, fullName: "fixtures/continuity" };
+  const scope = { intentId, commonGitDir: process.platform === "win32" ? f.common.toLowerCase() : f.common,
+    repository, sourceRef, targetRef: f.target };
+  await git(f.root, "update-ref", tracking, f.head);
+  await putAuthorizedOnceExact(f.data, "draft-publication-states", digest(JSON.stringify([repository.id, intentId])) + "-0", {
+    schemaVersion: 1, revision: 0, previousDigest: null, pullNumber: 5, publishedHead: f.head,
+    targetHead: f.head, state: "draft", authority: "fixture-private-publication", observedAt: f.iso, scope,
+  });
+  const attemptId = "push-" + digest(JSON.stringify([scope, localHead, f.head]));
+  await putAuthorizedOnceExact(f.data, "draft-publication-attempts", attemptId, { schemaVersion: 1, id: attemptId, scope,
+    effect: "push", sourceHead: localHead, targetHead: f.head, expectedRemoteHead: f.head, authorization: "fixture-private-publication",
+    correlation: digest(attemptId), pullNumber: 5 });
+  const before = await snapshot(f.folder);
+  const report = await auditRepository(f.data, { checkout: f.root, target_ref: f.target }, { operator: true,
+    hostedSnapshot: { state: "verified", observed_at: f.iso, repository,
+      branches: [{ ref: sourceRef, head: localHead }], pull_requests: [
+        { number: 5, state: "open", draft: true, source_repository_id: repository.id, source_ref: sourceRef,
+          source_head: localHead, target_ref: f.target, target_head: f.head },
+        { number: 6, state: "open", draft: true, source_repository_id: 99, source_ref: sourceRef,
+          source_head: localHead, target_ref: f.target, target_head: f.head },
+      ],
+    } });
+  assert.deepEqual(report.cached_tracking_refs, [{ ref: tracking, oid: f.head, cache_only: true }]);
+  assert.equal(report.hosted.pull_requests[0].binding?.kind, "signed_draft");
+  assert.equal(report.hosted.pull_requests[0].binding?.source_changed, true);
+  assert.deepEqual(report.hosted.unmatched_pull_requests, [6]);
+  const task = report.task_continuity.find(item => item.intent_id === intentId);
+  assert.equal(task?.last_published_head, f.head);
+  assert.equal(task?.live_pull_head, localHead);
+  assert.equal(task?.state, "blocked");
+  assert.equal(task?.publication_state, "uncertain");
+  assert.deepEqual(task?.pending_publication_attempts, [attemptId]);
+  const offline = await auditRepository(f.data, { checkout: f.root, target_ref: f.target }, { operator: true, hostedSnapshot: { state: "offline" } });
+  assert.equal(offline.hosted.state, "offline");
+  assert.equal(offline.task_continuity.find(item => item.intent_id === intentId)?.last_published_head, f.head);
+  assert.equal(offline.task_continuity.find(item => item.intent_id === intentId)?.publication_state, "uncertain");
+  assert.doesNotMatch(JSON.stringify(report), /fixture-private-publication/);
+  assert.deepEqual(await snapshot(f.folder), before);
+});
+
+test("an authorized ordinary retirement stays pending after its source checkout disappears without a completion receipt", async t => {
+  const f = await fixture(t), intentId = "ordinary-retirement";
+  const source = path.join(f.root, ".captain-sdlc", "worktrees", intentId), branch = "captain/" + intentId;
+  const creation = await reserveWorktreeCreation(f.data, { schema_version: 1, intent_id: intentId, project_root: f.root,
+    common_git_dir: f.common, worktree_path: source, branch, base_head: f.head });
+  await git(f.root, "worktree", "add", "-b", branch, source, f.head);
+  const registration = await completeWorktreeCreation(f.data, creation,
+    path.resolve(await git(source, "rev-parse", "--path-format=absolute", "--git-dir")));
+  const registrationId = storageRegistrationId(f.common, source);
+  await putAuthorizedOnceExact(f.data, "ordinary-worktree-completions", registrationId, { schema_version: 1,
+    registration_id: registrationId, worktree_path: source, branch, git_dir: registration.git_dir, head: f.head,
+    evidence_paths: [], retirement_target: { topLevel: f.root, commonGitDir: f.common, gitDir: f.common, branch: f.branch, head: f.head },
+    prune_local_topic: true,
+  });
+  const cleanupId = digest(`${registrationId}\0${f.head}`);
+  await putAuthorizedOnceExact(f.data, "worktree-cleanup-attempts", cleanupId, { schema_version: 1, cleanup_id: cleanupId, registration, head: f.head });
+  await putAuthorizedOnceExact(f.data, "worktree-cleanup-plans", cleanupId, { schema_version: 1, cleanup_id: cleanupId, registration, head: f.head,
+    target_worktree: f.root, target_branch: f.branch, target_common_git_dir: f.common, target_head: f.head, evidence: [] });
+  await git(f.root, "worktree", "remove", source);
+  const before = await snapshot(f.folder);
+
+  const report = await auditRepository(f.data, { checkout: f.root, target_ref: f.target }, { operator: true });
+  const pending = report.retirement_obligations.find(obligation => obligation.id === registrationId);
+  assert.deepEqual([pending?.kind, pending?.state, pending?.owner_id, pending?.source_checkout, pending?.source_head,
+    pending?.target_ref, pending?.target_head], ["ordinary", "pending", intentId, source, f.head, f.target, f.head]);
+  assert.ok(pending?.evidence.some(entry => entry.bucket === "ordinary-worktree-completions"));
+  assert.deepEqual(await snapshot(f.folder), before);
+});
+
+test("a fresh repository scan and full audit retain the same exact continuity manifest", async t => {
+  const f = await fixture(t);
+  const draft = await f.worktree("prior-draft"), qa = await f.worktree("awaiting-qa"), retirement = await f.worktree("pending-retirement");
+  async function commit(cwd: string, file: string, text: string) {
+    await writeFile(path.join(cwd, file), text + "\n");
+    await git(cwd, "add", file);
+    await git(cwd, "commit", "-m", text);
+    return git(cwd, "rev-parse", "HEAD");
+  }
+  const published = await commit(draft, "draft.txt", "previous authorized draft revision");
+  const local = await commit(draft, "draft.txt", "newer unpublished draft work");
+  const qaHead = await commit(qa, "qa.txt", "integrated foundation awaiting QA");
+  await git(f.root, "merge", "--ff-only", qaHead);
+  const draftId = await f.run("prior-draft", draft, { phase: "implement", status: "paused", committedState: { head: published } });
+  const qaId = await f.run("awaiting-qa", qa, { phase: "hitl", status: "green", committedState: { head: qaHead },
+    evidence: [{ kind: "proof_passed", head: qaHead }] });
+  const retirementId = await f.run("pending-retirement", retirement, { committedState: { head: f.head },
+    evidence: [{ kind: "proof_passed", head: f.head }] });
+  for (const intentId of [draftId, qaId, retirementId]) {
+    await putAuthorizedOnceExact(f.data, "intents", intentId, { intentId, consumed: true, projectRoot: f.root,
+      targetBranch: f.branch, sessionId: "original-session", createdAt: f.iso });
+  }
+  const repository = { id: 810, fullName: "fixtures/fresh-session" };
+  const publicationId = digest(JSON.stringify([repository.id, draftId])) + "-0";
+  await putAuthorizedOnceExact(f.data, "draft-publication-states", publicationId, {
+    schemaVersion: 1, revision: 0, previousDigest: null, pullNumber: 73, publishedHead: published, targetHead: f.head,
+    state: "draft", authority: "fixture-authorization", observedAt: f.iso,
+    scope: { intentId: draftId, commonGitDir: process.platform === "win32" ? f.common.toLowerCase() : f.common,
+      repository, sourceRef: "refs/heads/prior-draft", targetRef: f.target },
+  });
+  for (const [merge_id, source, branch, head] of [
+    ["merge-qa", qa, "awaiting-qa", qaHead], ["merge-retirement", retirement, "pending-retirement", f.head],
+  ]) {
+    const record = { schema_version: 1, revision: 0, merge_id, session_id: "original-session", state: "merged",
+      source_worktree: source, target_worktree: f.root, target_branch: f.branch,
+      source_binding: { branch, topLevel: source, commonGitDir: f.common, head },
+      target_binding: { branch: f.branch, topLevel: f.root, commonGitDir: f.common, head: qaHead },
+      integrated_head: head, ...(merge_id === "merge-qa" ? { cleanup: { removed_worktrees: [qa], retained_worktrees: [] } } : {}),
+    };
+    await putAuthorizedOnceExact(f.data, "merge-revisions", merge_id + "-0", record);
+    await putAuthorizedOnceExact(f.data, "merge-watermarks", merge_id + "-0", { merge_id, revision: 0, sha256: digest(JSON.stringify(record)) });
+  }
+  await git(f.root, "worktree", "remove", qa);
+  await git(f.root, "worktree", "remove", retirement);
+
+  const manifest: { state: string; evidence: ContinuityEvidence }[] = [
+    { state: "draft", evidence: { intent_id: draftId, local_ref: "refs/heads/prior-draft", local_head: local, last_published_head: published } },
+    { state: "integrated_with_open_requirements", evidence: { intent_id: qaId, local_ref: "refs/heads/awaiting-qa", local_head: qaHead,
+      last_verified_head: qaHead, integrated_head: qaHead, acceptance_pending: true } },
+    { state: "retirement_pending", evidence: { intent_id: retirementId, local_ref: "refs/heads/pending-retirement", local_head: f.head,
+      last_verified_head: f.head, integrated_head: f.head, pending_retirements: ["merge-retirement"] } },
+  ];
+  const before = await snapshot(f.folder);
+  const startup = await observeRepositoryContinuity(f.data, f.root);
+  assert.equal(startup.coverage, "verified");
+  const audit = await auditRepository(f.data, { checkout: f.root, target_ref: f.target }, { operator: true });
+  for (const { state, evidence } of manifest) {
+    const detailed = audit.task_continuity.find(item => item.intent_id === evidence.intent_id);
+    assert.ok(detailed, "The full audit accounts for each independently seeded identity");
+    assert.equal(detailed.state, state);
+    assert.equal(detailed.evidence_digest, continuityEvidenceDigest(evidence));
+  }
+  for (const { state, evidence } of manifest) {
+    const compact = startup.tasks.find(item => item.intent_id === evidence.intent_id);
+    assert.ok(compact, "The fresh scan keeps each recorded scope visible after checkout removal");
+    assert.equal(compact.state, state);
+    assert.equal(compact.evidence_digest, continuityEvidenceDigest(evidence));
+  }
+  assert.equal(audit.task_continuity.filter(item => item.intent_id === draftId)[0]?.published_comparison, "local_ahead");
+  assert.deepEqual(await snapshot(f.folder), before);
+
+  const hosted: RepositoryHostedSnapshot = { state: "verified", repository, observed_at: f.iso,
+    branches: [{ ref: "refs/heads/prior-draft", head: local }], pull_requests: [{ number: 73,
+      state: "open", draft: true, source_repository_id: repository.id, source_ref: "refs/heads/prior-draft",
+      source_head: local, target_ref: f.target, target_head: qaHead }] };
+  const draftFrom = <T extends { intent_id: string }>(tasks: T[]) => tasks.find(item => item.intent_id === draftId);
+  const args = { checkout: f.root, target_ref: f.target };
+  const detailed = draftFrom((await auditRepository(f.data, args, { operator: true, hostedSnapshot: hosted })).task_continuity);
+  const projected = draftFrom((await observeRepositoryContinuity(f.data, f.root, hosted)).tasks);
+  assert.equal(detailed?.state, "blocked");
+  assert.deepEqual([projected?.state, projected?.live_pull_head, projected?.live_branch_head, projected?.publication_receipt],
+    [detailed?.state, local, local, detailed?.publication_receipt]);
+  assert.equal(projected?.last_published_head, published);
+
+  const staleHosted = { ...hosted, state: "stale" } as const;
+  const staleFull = draftFrom((await auditRepository(f.data, args, { operator: true, hostedSnapshot: staleHosted })).task_continuity);
+  const staleStartup = draftFrom((await observeRepositoryContinuity(f.data, f.root, staleHosted)).tasks);
+  assert.deepEqual([staleStartup?.state, staleFull?.state, staleStartup?.live_pull_head, staleFull?.live_pull_head],
+    ["blocked", "blocked", undefined, undefined]);
+  assert.equal(staleStartup?.last_published_head, published);
+
+  const foreign = { ...hosted, repository: { ...repository, id: 99 } };
+  const foreignFull = draftFrom((await auditRepository(f.data, args, { operator: true, hostedSnapshot: foreign })).task_continuity);
+  const foreignStartup = draftFrom((await observeRepositoryContinuity(f.data, f.root, foreign)).tasks);
+  assert.deepEqual([foreignStartup?.state, foreignFull?.state, foreignStartup?.live_branch_head, foreignFull?.live_branch_head],
+    ["draft", "draft", undefined, undefined]);
+  const lastVerified = await observeRepositoryContinuity(f.data, f.root, { state: "offline" });
+  const offline = draftFrom(lastVerified.tasks);
+  assert.equal(offline?.state, "draft");
+  assert.equal(offline?.last_published_head, published);
+  assert.equal(offline?.live_pull_head, undefined);
+  assert.deepEqual(await snapshot(f.folder), before);
+
+  const receiptPath = path.join(f.data, "draft-publication-states", publicationId + ".json");
+  const receiptBytes = await readFile(receiptPath);
+  try {
+    await writeFile(receiptPath, "{}");
+    invalidateRepositoryContinuity(f.data, f.common);
+    const incomplete = await observeRepositoryContinuity(f.data, f.root);
+    assert.equal(incomplete.coverage, "incomplete");
+    assert.equal(incomplete.last_verified_snapshot?.observed_at, lastVerified.observed_at);
+    assert.equal(incomplete.last_verified_snapshot?.tasks.find(item => item.intent_id === draftId)?.last_published_head, published);
+  } finally {
+    await writeFile(receiptPath, receiptBytes);
+    invalidateRepositoryContinuity(f.data, f.common);
+  }
+  assert.deepEqual(await snapshot(f.folder), before);
 });
 
 test("the existing failed Begin revocation proves safe retirement after a replacement lease", async t => {

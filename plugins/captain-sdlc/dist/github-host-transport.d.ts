@@ -1,4 +1,5 @@
 import type { HostedMergeReceipt, HostedProvider, HostedPullRequest, HostedRepository } from "./hosted-squash.js";
+import { type DraftPublicationHost } from "./draft-publication.js";
 export interface GitHubPullRequest extends HostedPullRequest {
     state: "open" | "closed";
     draft: boolean;
@@ -9,6 +10,15 @@ export interface GitHubPullRequest extends HostedPullRequest {
         repository: HostedRepository;
         head: string;
     };
+}
+export interface GitHubRepositoryObservation {
+    repository: HostedRepository;
+    branches: ReadonlyArray<{
+        ref: string;
+        head: string;
+    }>;
+    pulls: readonly GitHubPullRequest[];
+    complete: boolean;
 }
 export interface GitHubSquashRequest {
     repository: HostedRepository;
@@ -51,4 +61,7 @@ export declare class GitHubHostError extends Error {
  * The caller must bind this adapter to committed repository configuration and
  * persist the approved squash attempt before requesting a mutation.
  */
-export declare function createGitHubHostTransport(invoke?: GitHubInvocation): GitHubHostTransport;
+export declare function createGitHubHostTransport(invoke?: GitHubInvocation): GitHubHostTransport & {
+    observeRepository(fullName: string): Promise<GitHubRepositoryObservation>;
+    draft: Omit<DraftPublicationHost, "pushRef">;
+};

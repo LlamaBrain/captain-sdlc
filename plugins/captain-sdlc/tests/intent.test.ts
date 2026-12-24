@@ -15,6 +15,14 @@ test("does not route read-only questions", () => {
     assert.equal(classifyImplementationIntent(prompt), false, prompt);
 });
 
+test("routes an explicit short cooperative implementation request without requiring a plan marker", () => {
+  assert.equal(classifyImplementationIntent("let's work on water performance"), true);
+  assert.equal(classifyImplementationIntent("let’s tweak the UI on the Settings menu"), true);
+  assert.equal(classifyImplementationIntent("let's work on water performance?"), false);
+  assert.equal(classifyImplementationIntent("let's tweak the UI without editing files"), false);
+  assert.equal(classifyImplementationIntent("Example: let's work on water performance"), false);
+});
+
 test("extracts only one standalone explicit Captain target directive", () => {
   assert.equal(extractAuthorizedTargetBranch("integrate everything\n[Captain target: colony/spike]"), "colony/spike");
   assert.equal(extractAuthorizedTargetBranch("integrate [Captain target: colony/spike]"), undefined);

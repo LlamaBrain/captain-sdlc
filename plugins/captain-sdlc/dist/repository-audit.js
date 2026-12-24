@@ -1,19 +1,50 @@
 import { createHash } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly } from "./authority.js";
 import { branchLeaseGeneration, branchLeaseResourceId, readAuthorityInventory, readLeaseInventory, } from "./branch-lease-recovery.js";
 import { verifiedFailedBeginCancellationMarker } from "./failed-begin-cancellation.js";
+import { readRepositoryDraftAttempts, readRepositoryDraftPublications } from "./draft-publication.js";
 import { formatIntentDisplay } from "./intent-display.js";
 import { LifecycleStore } from "./lifecycle.js";
 import { recordedRetirement } from "./merge-workflow.js";
+import { captureOrdinaryActivity } from "./storage-activity.js";
 import { diagnoseMergeTarget } from "./target-diagnostics.js";
+import { externalRetirementBucket } from "./worktree-cleanup.js";
+import { WorktreeCompaction } from "./worktree-compaction.js";
+import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { gitRaw, readOnlyWorktreeStatus, withReadOnlyGit } from "./workspace.js";
+export function sameHostedRepository(observed, signed) {
+    return observed?.id === signed.id && observed.fullName.toLowerCase() === signed.fullName.toLowerCase();
+}
+export function draftPublicationReceipt(publication) {
+    return { repository: publication.scope.repository, number: publication.pullNumber,
+        source_ref: publication.scope.sourceRef, target_ref: publication.scope.targetRef, target_head: publication.targetHead,
+        revision: publication.revision, observed_at: publication.observedAt };
+}
+function matchesHostedPull(repository, pull, claim) {
+    return sameHostedRepository(repository, claim.repository) && pull.source_repository_id === claim.repository.id &&
+        pull.number === claim.number && pull.source_ref === claim.source_ref && pull.target_ref === claim.target_ref;
+}
+export function hostedPullBlocker(state, pull) {
+    if (!(pull?.state === "closed" || pull?.binding?.source_changed || pull?.binding?.target_changed))
+        return;
+    if (state === "stale")
+        return "Refresh the hosted observation and recheck the previously observed changed or closed pull request.";
+    if (state === "verified" || state === "partial")
+        return "Review the changed hosted binding or closed pull request before any authorized update.";
+}
+export function continuityEvidenceDigest(evidence) {
+    return digest([evidence.intent_id, evidence.local_ref ?? null, evidence.local_head ?? null,
+        evidence.last_verified_head ?? null, evidence.last_published_head ?? null, evidence.integrated_head ?? null,
+        Boolean(evidence.acceptance_pending), [...new Set(evidence.pending_retirements ?? [])].sort()]);
+}
 const hash = (input) => createHash("sha256").update(input).digest("hex");
 const digest = (value) => hash(JSON.stringify(value));
 const samePath = (a, b) => process.platform === "win32"
     ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
     : path.resolve(a) === path.resolve(b);
+const pathKey = (value) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
 const oid = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
 const id = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]+$/.test(value);
 const absolute = (value) => typeof value === "string" && path.isAbsolute(value) && !value.includes("\0");
@@ -170,8 +201,9 @@ async function commitWork(checkout, worktree, target, refs, shallow) {
 function readTarget(refs, ref) {
     if (!ref)
         return null;
-    const resolved = refs.find(candidate => candidate.ref === localRef(ref));
-    return resolved ? { ref: resolved.ref, oid: resolved.oid } : null;
+    const cached = ref.startsWith("refs/remotes/");
+    const resolved = refs.find(candidate => candidate.ref === (cached ? ref : localRef(ref)));
+    return resolved ? { ref: resolved.ref, oid: resolved.oid, ...(cached ? { cache_only: true } : {}) } : null;
 }
 async function readCaptainInventory(dataRoot, probeResource) {
     // The existing lease reader verifies the authority key even for a missing ID.
@@ -331,6 +363,8 @@ function blockersForWork(work) {
         findings.push(finding("outside_target", "The target does not establish that all source commit changes are integrated.", "Integrate the remaining source work or retain it under an accepted handoff."));
     if (work.upstream && (!work.upstream.oid || work.upstream.behind))
         findings.push(finding("upstream_changed", "Cached upstream information is missing or has commits outside the inspected checkout.", "Verify publication and upstream movement with the owner."));
+    if (work.target?.cache_only)
+        findings.push(finding("target_cache_only", "The target is a local snapshot of a remote branch.", "Verify the current integration destination before authorizing retirement."));
     if (!work.target || work.integration === "unknown")
         findings.push(finding("integration_unverified", "Integration at the proposed target could not be verified.", "Supply the intended local target ref and complete Git evidence."));
     return findings;
@@ -457,7 +491,17 @@ async function intentRows(context, tasks, registrations, resources, operations) 
             intentId, projectRoot: state.worktrees[0]?.checkout ?? repository.checkout, taskId: run?.taskId ?? begin?.taskId ?? intent?.taskId,
             taskTitle: intent?.taskTitle ?? run?.taskTitle ?? begin?.taskTitle, milestone: intent?.milestone ?? run?.milestone,
         });
-        return { ...label, phase: run?.phase, status: run?.status, branch, checkout: absolute(location) ? location : undefined,
+        const failedCheck = run?.status === "red" && Array.isArray(run.evidence) ? run.evidence.filter(item => ["build", "ticket", "feature-smoke", "affected-regression", "super-smoke"].includes(item.scope) &&
+            Number.isInteger(item.exitCode) && item.exitCode !== 0).at(-1) : undefined;
+        return { ...label, task_id: [run?.taskId, begin?.taskId, intent?.taskId].find((value) => typeof value === "string"),
+            phase: run?.phase, status: run?.status, branch, checkout: absolute(location) ? location : undefined,
+            local_head: !bindingChanged && found?.inspection === "verified" ? found.head :
+                !found && typeof branch === "string" ? state.refs.find(ref => ref.ref === localRef(branch))?.oid : undefined,
+            local_base_head: [run?.baseHead, begin?.targetOid, intent?.targetOid].find(oid),
+            last_verified_head: Array.isArray(run?.evidence) ? run.evidence.filter(item => item.kind === "proof_passed" && oid(item.head)).at(-1)?.head : undefined,
+            ...(cancelled ? { intent_cancelled: true } : {}),
+            failure: failedCheck ? { scope: failedCheck.scope, exit_code: failedCheck.exitCode,
+                command_sha256: oid(failedCheck.commandSha256) ? failedCheck.commandSha256 : undefined } : undefined,
             last_verified_activity: lastActivity(run, begin, intent), target, recorded_target_ref: rowTargetRef ? localRef(rowTargetRef) : undefined,
             recorded_target_oid: [begin?.targetOid, intent?.targetOid].find(oid), holdings, work, retained_stashes, verdict, blockers,
             next_action: verdict === "safe_to_retire" ? "Revalidate the current snapshot before any separately authorized retirement." :
@@ -468,6 +512,305 @@ async function intentRows(context, tasks, registrations, resources, operations) 
 const noCounts = { total: null, counts: null };
 const emptyGit = { worktrees: [], branches: [], stashes: [], checkpoint_refs: [], recorded_missing_checkouts: [] };
 const operatorCommand = "Run node plugins/captain-sdlc/scripts/repository-diagnostics.mjs audit --checkout <checkout> using the local identity authorized to read that Captain authority store.";
+function unassigned(common, kind, key, next_action) {
+    return { observation_id: "git-" + digest([pathKey(common), kind, key]), owner: "unassigned", next_action };
+}
+export function projectHostedObservation(snapshot, operations, publications) {
+    const state = snapshot?.state ?? "unavailable";
+    const repository = snapshot?.repository;
+    const observations = (snapshot?.pull_requests ?? []).map(pull => {
+        const drafts = publications.filter(draft => matchesHostedPull(repository, pull, draftPublicationReceipt(draft)));
+        const matching = operations.map(operation => operation).filter(operation => {
+            const signed = operation.retirement_authorization?.hosted;
+            return signed?.repository && matchesHostedPull(repository, pull, { repository: signed.repository,
+                number: signed.number, source_ref: signed.sourceRef, target_ref: signed.targetRef });
+        });
+        const draft = drafts.length === 1 ? drafts[0] : undefined;
+        const operation = matching.length === 1 ? matching[0] : undefined;
+        const signed = operation?.retirement_authorization?.hosted;
+        const binding = draft ? { kind: "signed_draft", intent_id: draft.scope.intentId,
+            recorded_source_head: draft.publishedHead, recorded_target_head: draft.targetHead,
+            source_changed: draft.publishedHead !== pull.source_head, target_changed: draft.targetHead !== pull.target_head } :
+            drafts.length === 0 && operation && signed ? { kind: "signed_merge", merge_id: operation.merge_id,
+                recorded_source_head: signed.approvedHead, recorded_target_head: signed.approvedBase,
+                source_changed: signed.approvedHead !== pull.source_head, target_changed: signed.approvedBase !== pull.target_head } : null;
+        return { number: pull.number, state: pull.state, draft: pull.draft,
+            observation_id: repository ? `hosted-pr-${repository.id}-${pull.number}` : undefined,
+            source_repository_id: pull.source_repository_id, source_ref: pull.source_ref, source_head: pull.source_head,
+            target_ref: pull.target_ref, target_head: pull.target_head, integrated_head: pull.integrated_head,
+            binding,
+            next_action: binding ? "Compare observed heads with the signed publication and integration pins before continuing." :
+                "Verify the repository, branch and signed task history before associating this pull request." };
+    });
+    return {
+        state,
+        source: state === "stale" ? "provider_cache" : state === "verified" || state === "partial" ? "host" : "unavailable",
+        repository: repository ? { id: repository.id, fullName: repository.fullName } : undefined,
+        observed_at: snapshot?.observed_at,
+        branches: snapshot?.branches?.map(branch => ({ ref: branch.ref, head: branch.head })),
+        pull_requests: observations,
+        unmatched_pull_requests: observations.filter(pull => !pull.binding).map(pull => pull.number),
+    };
+}
+async function comparePublishedHead(checkout, local, published) {
+    if (!local || !published)
+        return "unknown";
+    if (local === published)
+        return "same";
+    async function ancestor(older, newer) {
+        return readGit(checkout, "merge-base", "--is-ancestor", older, newer).then(() => true, error => {
+            if (exitOne(error))
+                return false;
+            throw error;
+        });
+    }
+    try {
+        if (await ancestor(published, local))
+            return "local_ahead";
+        if (await ancestor(local, published))
+            return "published_ahead";
+        return "diverged";
+    }
+    catch {
+        return "different_unverified";
+    }
+}
+async function projectTaskContinuity(checkout, intents, publications, attempts, publicationCoverage, hosted, retirements, operations) {
+    const live = hosted.state === "verified" || hosted.state === "partial";
+    return Promise.all(intents.map(async (row) => {
+        const matches = publications.filter(publication => publication.scope.intentId === row.intent_id);
+        const publication = matches.length === 1 ? matches[0] : undefined;
+        const pendingPublication = attempts.filter(attempt => attempt.state === "pending" && attempt.scope.intentId === row.intent_id);
+        const responsibility = retirements.filter(item => item.owner_id === row.intent_id || Boolean(row.checkout && item.source_checkout && samePath(row.checkout, item.source_checkout)));
+        const mergeOperations = operations.map(operation => operation)
+            .filter(operation => row.checkout && operation.source_worktree && samePath(row.checkout, operation.source_worktree) &&
+            (!row.branch || operation.source_binding?.branch && localRef(operation.source_binding.branch) === localRef(row.branch)));
+        const pulls = hosted.pull_requests.filter(pull => pull.binding?.kind === "signed_draft" ? pull.binding.intent_id === row.intent_id :
+            pull.binding?.kind === "signed_merge" && mergeOperations.some(merge => pull.binding?.kind === "signed_merge" && merge.merge_id === pull.binding.merge_id));
+        const observed = pulls.length === 1 ? pulls[0] : undefined;
+        const publishedHead = publication?.publishedHead;
+        const liveBranch = publication && live && sameHostedRepository(hosted.repository, publication.scope.repository)
+            ? hosted.branches?.find(ref => ref.ref === publication.scope.sourceRef) : undefined;
+        const liveHead = liveBranch?.head ?? (live ? observed?.source_head : undefined);
+        const pending = responsibility.find(item => item.state === "pending" || item.state === "blocked");
+        const revalidate = row.blockers.some(blocker => ["snapshot_changed", "resource_conflict"].includes(blocker.code));
+        const integrated = mergeOperations.find(merge => merge.state === "merged" && oid(merge.integrated_head))?.integrated_head;
+        const postIntegration = integrated || row.last_verified_head && !row.target?.cache_only && ["ancestral", "equivalent"].includes(row.work?.integration ?? "");
+        const acceptance = row.blockers.some(blocker => blocker.code === "review_pending");
+        const hostBlocker = hostedPullBlocker(hosted.state, observed);
+        const relationship = await comparePublishedHead(checkout, row.local_head, liveHead ?? publishedHead);
+        let state;
+        let next_action = row.next_action;
+        if (revalidate || matches.length > 1 || pulls.length > 1) {
+            state = "unknown";
+            next_action = "Reconcile the conflicting signed identities and exact branch or pull request bindings.";
+        }
+        else if (row.intent_cancelled) {
+            state = "superseded";
+            next_action = "Retain the verified cancellation and its released reservation evidence.";
+        }
+        else if (postIntegration && acceptance) {
+            state = "integrated_with_open_requirements";
+            next_action = "Return to the outstanding review recorded for this integrated task.";
+        }
+        else if (pending) {
+            state = "retirement_pending";
+            next_action = pending.next_action;
+        }
+        else if (postIntegration) {
+            state = "integrated";
+        }
+        else if (hostBlocker || row.status === "red") {
+            state = "blocked";
+            if (hostBlocker)
+                next_action = hostBlocker;
+            else
+                next_action = row.failure ? `Investigate the recorded ${row.failure.scope} gate failure before resuming proof.` :
+                    "Use the recorded verification failure to resume proof for this task.";
+        }
+        else if (pendingPublication.length) {
+            state = "blocked";
+            next_action = "Reconcile the original authorized publication attempt with the host before any retry.";
+        }
+        else if (live && observed?.state === "open") {
+            state = observed.draft ? "draft" : "ready";
+            next_action = relationship === "local_ahead" ? "Verify the newer local work before an authorized publication update." : observed.next_action;
+        }
+        else if (publication) {
+            state = publication.state;
+            next_action = "Refresh the exact hosted binding before publication or integration.";
+        }
+        else if (!publicationCoverage && row.local_head && row.local_head !== row.local_base_head) {
+            state = "unknown";
+            next_action = "Recover the signed publication evidence before classifying this local revision or attempting a hosted write.";
+        }
+        else if (row.local_head && row.local_base_head && row.local_head !== row.local_base_head) {
+            state = "awaiting_publication";
+            next_action = "Verify the unpublished local revision and its existing publication policy.";
+        }
+        else if (!row.phase || row.local_head === row.local_base_head && !row.last_verified_head) {
+            state = "awaiting_first_commit";
+        }
+        else if (mergeOperations.some(merge => merge.state === "superseded")) {
+            state = "superseded";
+        }
+        else {
+            state = row.status === "running" || row.status === "paused" ? "active" : "unknown";
+        }
+        const evidence = { intent_id: row.intent_id, local_ref: row.branch ? localRef(row.branch) : undefined, local_head: row.local_head,
+            last_verified_head: row.last_verified_head, last_published_head: publishedHead, integrated_head: integrated, acceptance_pending: acceptance,
+            pending_retirements: responsibility.filter(item => item.state === "pending" || item.state === "blocked").map(item => item.id) };
+        return { ...evidence, evidence_digest: continuityEvidenceDigest(evidence), task_id: row.task_id, state, next_action,
+            local_changes: row.work ? Boolean(row.work.staged.length || row.work.unstaged.length || row.work.untracked.length) : undefined,
+            live_branch_head: liveBranch?.head,
+            failure: row.failure,
+            live_pull_head: live ? observed?.source_head : undefined, published_comparison: relationship,
+            publication_state: pendingPublication.length ? "uncertain" : publication?.state ??
+                (hosted.state === "offline" ? "offline" : publicationCoverage ? "unpublished_local" : "unknown"),
+            pending_publication_attempts: pendingPublication.map(attempt => attempt.attemptId),
+            publication_receipt: publication ? draftPublicationReceipt(publication) : undefined,
+            retirement_obligations: responsibility.map(item => item.id) };
+    }));
+}
+function cleanupEvidence(context, registration, head, target) {
+    const cleanupId = hash(`${storageRegistrationId(registration.common_git_dir, registration.worktree_path)}\0${head}`);
+    const attempt = groups(context.records, "worktree-cleanup-attempts").find(entry => entry.id === cleanupId);
+    const plan = groups(context.records, "worktree-cleanup-plans").find(entry => entry.id === cleanupId);
+    const completion = groups(context.records, "worktree-cleanup-completions").find(entry => entry.id === cleanupId);
+    const matchesSource = (entry) => Boolean(entry && entry.value.schema_version === 1 &&
+        entry.value.cleanup_id === cleanupId && entry.value.head === head && entry.value.registration && digest(entry.value.registration) === digest(registration));
+    const planValid = matchesSource(plan) && Boolean(plan && absolute(target.topLevel) && absolute(plan.value.target_worktree) &&
+        samePath(plan.value.target_worktree, target.topLevel) && plan.value.target_branch === target.branch &&
+        absolute(plan.value.target_common_git_dir) && samePath(plan.value.target_common_git_dir, registration.common_git_dir));
+    const valid = completion && plan && planValid && completion.value.schema_version === 1 &&
+        completion.value.cleanup_id === cleanupId && completion.value.worktree === registration.worktree_path && completion.value.head === head &&
+        completion.value.plan_sha256 === digest(plan.value);
+    return { evidence: [attempt, plan, completion].flatMap(record => record ? [entryEvidence(record)] : []),
+        attempt: matchesSource(attempt), plan: planValid, completion: valid ? completion.value : undefined,
+        conflict: Boolean(attempt && !matchesSource(attempt) || plan && !planValid || completion && !valid) };
+}
+function retirementSourceBlocker(context, source, head, removalJournal) {
+    const row = context.worktrees.find(work => samePath(work.checkout, source));
+    if (!row)
+        return removalJournal ? undefined : "The source checkout is absent without a signed cleanup attempt and plan.";
+    if (row.inspection !== "verified" || row.head !== head)
+        return "The bound source checkout is unreadable or its head has changed.";
+    if (row.locked || row.prunable || row.operations.length)
+        return "Git reports a worktree protection or an unfinished source operation.";
+    if (row.staged.length || row.unstaged.length || row.untracked.length)
+        return "The bound source still contains local authored changes.";
+    return undefined;
+}
+function mergeRetirementObligations(operations) {
+    return operations.flatMap(item => {
+        const merge = item;
+        if (!merge.merge_id)
+            return [];
+        const retirement = recordedRetirement(merge);
+        if (!retirement)
+            return [];
+        const archiveFailure = retirement.state === "complete" ? undefined : merge.reference_archive?.failure;
+        return [{ id: merge.merge_id, kind: "merge", state: archiveFailure ? "blocked" : retirement.state,
+                source_checkout: merge.source_worktree, source_ref: merge.source_binding?.branch ? localRef(merge.source_binding.branch) : undefined,
+                source_head: merge.retirement_authorization?.source_head ?? merge.source_binding?.head,
+                target_ref: localRef(merge.target_branch), target_head: merge.retirement_authorization?.target_head ?? merge.target_binding?.head,
+                integrated_head: merge.integrated_head, blocker: archiveFailure ?? retirement.reason,
+                next_action: archiveFailure ? "Resolve the signed reference archive failure and resume the existing retirement." :
+                    retirement.next_action ?? "Retain the signed retirement receipt.",
+                evidence: [{ bucket: "merge-revisions", id: merge.merge_id, revision: merge.revision }] }];
+    });
+}
+async function ordinaryRetirementObligations(context) {
+    const common = context.repository.common_git_dir;
+    const records = groups(context.records, "ordinary-worktree-completions").filter(({ value }) => absolute(value.retirement_target?.commonGitDir) && samePath(value.retirement_target.commonGitDir, common));
+    return Promise.all(records.map(async (entry) => {
+        const record = entry.value, target = record.retirement_target;
+        const registration = absolute(record.worktree_path)
+            ? await readWorktreeRegistration(context.dataRoot, common, record.worktree_path).catch(() => undefined) : undefined;
+        const binding = registration && record.registration_id === entry.id && record.schema_version === 1 && oid(record.head) &&
+            storageRegistrationId(common, record.worktree_path) === entry.id && registration.branch === record.branch && registration.git_dir === record.git_dir;
+        const base = { id: entry.id, kind: "ordinary", state: "unknown", owner_id: registration?.intent_id,
+            source_checkout: record.worktree_path, source_ref: typeof record.branch === "string" ? localRef(record.branch) : undefined,
+            source_head: record.head, target_ref: typeof target.branch === "string" ? localRef(target.branch) : undefined, target_head: target.head,
+            next_action: "Verify the exact ordinary retirement and its signed worktree creation before continuing.", evidence: [entryEvidence(entry)] };
+        if (!binding || !registration)
+            return base;
+        const cleanup = cleanupEvidence(context, registration, record.head, target);
+        const lease = context.leases.find(entry => entry.id === branchLeaseResourceId(common, localRef(registration.branch)))?.snapshot;
+        const activity = lease?.state === "held" ? await captureOrdinaryActivity(context.dataRoot, registration)
+            .then(generation => generation ? "active" : "unknown", () => "reserved") : "inactive";
+        const refPending = record.prune_local_topic === true && (activity === "reserved" || !["retired", "already-absent"].includes(record.local_ref_receipt?.state));
+        const blocker = cleanup.conflict ? "The cleanup receipt does not match its signed plan." : cleanup.completion
+            ? record.local_ref_receipt?.state === "blocked" ? record.local_ref_receipt.detail ?? "The signed local ref retirement is blocked." : undefined
+            : retirementSourceBlocker(context, registration.worktree_path, record.head, cleanup.attempt && cleanup.plan);
+        const reason = blocker ?? (activity === "active" ? "The ordinary task still has an active reservation." :
+            activity === "reserved" ? "Another signed operation still reserves the source branch." :
+                activity === "unknown" ? "The ordinary task reservation could not be verified." : undefined);
+        return { ...base, state: reason ? "blocked" : cleanup.completion && !refPending ? "complete" : "pending", blocker: reason,
+            next_action: reason ? "Resolve this blocker before resuming the original ordinary retirement." : cleanup.completion
+                ? refPending ? "Resume the approved local topic retirement from the retained repository." : "Retain the signed cleanup and topic disposition."
+                : "Resume the signed ordinary retirement from the retained repository.",
+            evidence: [...base.evidence, ...cleanup.evidence] };
+    }));
+}
+async function externalRetirementObligations(context) {
+    const common = context.repository.common_git_dir;
+    const bucket = externalRetirementBucket(common);
+    const names = await readdir(path.join(context.dataRoot, bucket)).catch(error => {
+        if (absent(error))
+            return [];
+        throw error;
+    });
+    return Promise.all(names.sort().flatMap(name => {
+        const id = /^([a-f0-9]{64})\.json$/.exec(name)?.[1];
+        if (!id)
+            return [];
+        return [externalObligation(id)];
+    }));
+    async function externalObligation(id) {
+        const base = { id, kind: "external", state: "unknown",
+            next_action: "Verify the signed external retirement in the retained repository.", evidence: [{ bucket, id }] };
+        try {
+            const record = await readAuthorizedReadOnly(context.dataRoot, bucket, id);
+            if (record.schema_version !== 1 || record.operation_id !== id || record.operation !== "external-registered-worktree-retirement" ||
+                !absolute(record.common_git_dir) || !samePath(record.common_git_dir, common) || !absolute(record.source?.topLevel) || !oid(record.source?.head) ||
+                !absolute(record.destination?.commonGitDir) || !samePath(record.destination.commonGitDir, common))
+                return base;
+            const registration = await readWorktreeRegistration(context.dataRoot, common, record.source.topLevel);
+            if (!registration || !record.registration || digest(registration) !== digest(record.registration))
+                return base;
+            const cleanup = cleanupEvidence(context, registration, record.source.head, record.destination);
+            const completionBucket = "external-retirement-completions";
+            const done = await readAuthorizedReadOnly(context.dataRoot, completionBucket, id).catch(error => {
+                if (absent(error))
+                    return undefined;
+                throw error;
+            });
+            const complete = done && done.schema_version === 1 && done.operation_id === id && done.obligation_sha256 === digest(record) && done.cleanup &&
+                cleanup.completion && digest(done.cleanup) === digest(cleanup.completion);
+            const blocker = cleanup.conflict || done && !complete ? "The external completion conflicts with its original signed obligation or cleanup plan." :
+                complete ? undefined : retirementSourceBlocker(context, registration.worktree_path, record.source.head, cleanup.attempt && cleanup.plan);
+            return { ...base, state: blocker ? "blocked" : complete ? "complete" : "pending", blocker, owner_id: registration.intent_id,
+                source_checkout: registration.worktree_path, source_ref: localRef(registration.branch), source_head: record.source.head,
+                target_ref: typeof record.destination.branch === "string" ? localRef(record.destination.branch) : undefined,
+                target_head: record.destination.head, integrated_head: record.destination.head,
+                next_action: blocker ? "Resolve the reported dispute before retrying the authorized external retirement." : complete
+                    ? "Retain the signed external completion and cleanup receipt." : "Resume the original external retirement from the retained checkout.",
+                evidence: [...base.evidence, ...cleanup.evidence, ...(done ? [{ bucket: completionBucket, id }] : [])] };
+        }
+        catch {
+            return { ...base, blocker: "The exact external obligation or its completion record could not be authenticated." };
+        }
+    }
+}
+async function compactionObligations(context) {
+    const common = context.repository.common_git_dir;
+    const pending = await new WorktreeCompaction(context.dataRoot).pendingOperations(common);
+    const bucket = "worktree-compaction-plans-" + hash(pathKey(common));
+    return pending.map(item => ({ id: item.id, kind: "compaction", state: "pending", owner_id: item.ownerId,
+        source_checkout: item.worktreePath, next_action: "Resume the original authorized compaction and validate custody before removing generated files.",
+        evidence: [{ bucket, id: item.id }] }));
+}
 export function auditRepository(dataRoot, args, access) {
     return withReadOnlyGit(() => auditBoundRepository(dataRoot, args, access));
 }
@@ -478,12 +821,18 @@ async function auditBoundRepository(dataRoot, args, access) {
     const baseTarget = readTarget(git.refs, args.target_ref);
     const gaps = [];
     if (args.target_ref && !baseTarget)
-        gaps.push(finding("requested_target_missing", "The requested target is not an existing local ref.", "Choose an exact local refs/heads/ target."));
+        gaps.push(finding("requested_target_missing", "The requested target is not an existing local ref.", "Choose an exact local branch or cached tracking ref."));
     const empty = (coverage) => ({
         read_only: true, coverage, coverage_gaps: gaps, repository, target: baseTarget, snapshot_at,
         summary: noCounts, safe_to_retire: [], at_risk: [],
         shared_blockers: [], intents: [], resources: [],
         unmatched_git: emptyGit, merge_operations: [], target_diagnostics: [],
+        cached_tracking_refs: [], hosted: projectHostedObservation(undefined, [], []),
+        retirement_obligations: [],
+        publication_attempts: [],
+        task_continuity: [],
+        reconciliation_counts: { signed_tasks: null, unassigned_local_scopes: null, signed_drafts: null,
+            local_awaiting_publication: null, unresolved_tasks: null, unassigned_pull_requests: null },
         changed_during_inspection: false,
     });
     if (!access.operator) {
@@ -498,13 +847,12 @@ async function auditBoundRepository(dataRoot, args, access) {
     catch (error) {
         const code = error?.code;
         gaps.push(finding(code === "EACCES" || code === "EPERM" ? "authority_access_denied" : code === "ENOENT" ? "authority_unavailable" : "authority_inconsistent", "The Captain authority store or signed history could not be verified.", operatorCommand));
-        return empty("incomplete");
     }
-    const authorityAtStart = authorityFingerprint(authority);
+    const authorityAtStart = authority && authorityFingerprint(authority);
     const worktrees = await Promise.all(git.worktrees.map(item => inspectWorktree(item, repository.common_git_dir)));
     if (worktrees.some(item => item.inspection !== "verified"))
         gaps.push(finding("worktree_coverage_gap", "At least one registered Git worktree could not be fully inspected.", "Review the affected checkout rows and verify their original paths."));
-    const context = { dataRoot, repository, git, records: authority.entries, leases: authority.leases, worktrees, target: baseTarget, targetOverride: Boolean(args.target_ref) };
+    const context = { dataRoot, repository, git, records: authority?.entries ?? [], leases: authority?.leases ?? [], worktrees, target: baseTarget, targetOverride: Boolean(args.target_ref) };
     const registeredValues = [...groups(context.records, "worktree-creations"), ...groups(context.records, "worktree-registrations")]
         .filter(entry => boundToRepo(entry.value, repository.common_git_dir, git.worktrees))
         .map(entry => entry.value);
@@ -528,7 +876,7 @@ async function auditBoundRepository(dataRoot, args, access) {
     }));
     const shared_blockers = resources.filter(resource => resource.dependents.length > 0);
     const targetRefs = new Set(merge_operations.filter(operation => operation.state !== "merged").map(operation => operation.target_ref));
-    if (context.target)
+    if (context.target && !context.target.cache_only)
         targetRefs.add(context.target.ref);
     const target_diagnostics = [];
     for (const ref of targetRefs) {
@@ -548,32 +896,70 @@ async function auditBoundRepository(dataRoot, args, access) {
             gaps.push(finding("target_diagnosis_unavailable", "The checked-out target could not be verified for " + ref + ".", "Rerun the read-only target diagnostic with the exact checkout and full ref."));
         }
     }
-    const gitUnmatched = worktrees.filter(item => !intents.some(row => row.checkout && samePath(row.checkout, item.checkout)));
-    const branchUnmatched = git.refs.filter(ref => ref.ref.startsWith("refs/heads/") && !git.worktrees.some(tree => tree.ref === ref.ref));
+    const gitUnmatched = worktrees.filter(item => !intents.some(row => row.checkout && samePath(row.checkout, item.checkout) &&
+        (!item.ref || typeof row.branch === "string" && localRef(row.branch) === item.ref)));
+    const branchUnmatched = git.refs.filter(ref => ref.ref.startsWith("refs/heads/") && !git.worktrees.some(tree => tree.ref === ref.ref) &&
+        !intents.some(row => typeof row.branch === "string" && localRef(row.branch) === ref.ref && row.local_head === ref.oid &&
+            !row.blockers.some(blocker => blocker.code === "resource_conflict")));
     const assignedStashes = new Set(intents.flatMap(row => row.retained_stashes.map(stash => stash.oid)));
+    const common = repository.common_git_dir;
     const unmatched_git = {
-        worktrees: await Promise.all(gitUnmatched.map(item => commitWork(repository.checkout, item, context.target, git.refs, git.shallow))),
+        worktrees: await Promise.all(gitUnmatched.map(async (item) => ({
+            ...await commitWork(repository.checkout, item, context.target, git.refs, git.shallow),
+            ...unassigned(common, item.ref ? "branch" : "checkout", item.ref ?? pathKey(item.checkout), "Preserve this checkout and verify its task ownership and integration."),
+        }))),
         branches: await Promise.all(branchUnmatched.map(async (ref) => ({ ...ref,
+            ...unassigned(common, "branch", ref.ref, "Preserve the local branch and compare its exact head with the intended target before adopting or retiring it."),
             work: await commitWork(repository.checkout, { checkout: repository.checkout, head: ref.oid, ref: ref.ref,
                 locked: false, prunable: false, detached: false, inspection: "verified", staged: [], unstaged: [], untracked: [], ignored: [], operations: [] }, context.target, git.refs, git.shallow) }))),
-        stashes: git.stashes.filter(object => !assignedStashes.has(object)).map(object => ({ oid: object, owner: "unassigned" })),
+        stashes: git.stashes.filter(object => !assignedStashes.has(object)).map(object => ({ oid: object,
+            ...unassigned(common, "stash", object, "Preserve this stash and identify its owner before taking action.") })),
         checkpoint_refs: git.refs.filter(ref => !ref.ref.startsWith("refs/heads/") && !ref.ref.startsWith("refs/remotes/") && !ref.ref.startsWith("refs/tags/") && ref.ref !== "refs/stash"),
         recorded_missing_checkouts: registrations.filter(record => !worktrees.some(tree => samePath(tree.checkout, record.worktree_path)))
             .map(record => ({ intent_id: record.intent_id, checkout: record.worktree_path })),
     };
+    const retirement_obligations = mergeRetirementObligations(operations);
+    let publications = [];
+    let publication_attempts = [];
+    let publicationsReadable = Boolean(authorityAtStart);
+    let attemptsReadable = Boolean(authorityAtStart);
+    if (authorityAtStart) {
+        publications = await readRepositoryDraftPublications(dataRoot, common).catch(() => {
+            publicationsReadable = false;
+            gaps.push(finding("publication_records_unavailable", "The signed publication records could not be verified.", "Reconcile the exact local task and its signed publication before attempting to reuse a hosted binding."));
+            return [];
+        });
+        publication_attempts = await readRepositoryDraftAttempts(dataRoot, common).catch(() => {
+            attemptsReadable = false;
+            gaps.push(finding("publication_attempts_unavailable", "The signed publication attempts could not be verified.", "Check the original authorized attempts before retrying any hosted writes."));
+            return [];
+        });
+        const observed = await Promise.allSettled([ordinaryRetirementObligations(context), externalRetirementObligations(context), compactionObligations(context)]);
+        for (const [index, result] of observed.entries()) {
+            if (result.status === "fulfilled")
+                retirement_obligations.push(...result.value);
+            else {
+                const kind = ["ordinary", "external", "compaction"][index];
+                gaps.push(finding(kind + "_retirement_unavailable", `The signed ${kind} retirement records could not be checked.`, "Recheck the recorded obligation from the retained repository before taking action."));
+            }
+        }
+    }
     context.records = [];
     context.leases = [];
     authority = undefined;
     let changed_during_inspection = false;
     try {
         await access.afterSnapshot?.();
-        const [afterGit, afterAuthority, afterWorktrees] = await Promise.all([
-            readGitInventory(repository.checkout), readCaptainInventory(dataRoot, probeResource),
+        const [afterGit, afterAuthority, afterWorktrees, afterPublications, afterAttempts] = await Promise.all([
+            readGitInventory(repository.checkout), authorityAtStart ? readCaptainInventory(dataRoot, probeResource) : undefined,
             Promise.all(git.worktrees.map(item => inspectWorktree(item, repository.common_git_dir))),
+            publicationsReadable ? readRepositoryDraftPublications(dataRoot, common) : undefined,
+            attemptsReadable ? readRepositoryDraftAttempts(dataRoot, common) : undefined,
         ]);
-        changed_during_inspection = digest(afterGit) !== digest(git) || authorityFingerprint(afterAuthority) !== authorityAtStart ||
+        changed_during_inspection = digest(afterGit) !== digest(git) || (afterAuthority && authorityFingerprint(afterAuthority)) !== authorityAtStart ||
             digest(afterWorktrees) !== digest(worktrees) || worktrees.some(item => item.inspection === "changed") ||
-            target_diagnostics.some(item => item.changed_during_inspection);
+            target_diagnostics.some(item => item.changed_during_inspection) || Boolean(afterPublications && digest(afterPublications) !== digest(publications)) ||
+            Boolean(afterAttempts && digest(afterAttempts) !== digest(publication_attempts));
     }
     catch {
         changed_during_inspection = true;
@@ -588,15 +974,32 @@ async function auditBoundRepository(dataRoot, args, access) {
             row.verdict = "unknown";
             row.next_action = blocker.next_action;
         }
+        for (const obligation of retirement_obligations) {
+            obligation.state = "unknown";
+            obligation.blocker = blocker.reason;
+            obligation.next_action = blocker.next_action;
+        }
     }
     const counts = { safe_to_retire: 0, preserve_work_first: 0, recover_first: 0, keep_active: 0, unknown: 0 };
     for (const row of intents)
         counts[row.verdict]++;
+    const hosted = projectHostedObservation(access.hostedSnapshot, changed_during_inspection ? [] : operations, changed_during_inspection ? [] : publications);
+    const task_continuity = await projectTaskContinuity(repository.checkout, intents, publications, publication_attempts, publicationsReadable && attemptsReadable, hosted, retirement_obligations, operations);
+    const legacyIds = new Set([...unmatched_git.worktrees, ...unmatched_git.branches].map(item => item.observation_id));
+    const reconciliation_counts = {
+        signed_tasks: authorityAtStart ? task_continuity.length : null, unassigned_local_scopes: legacyIds.size,
+        signed_drafts: publicationsReadable ? publications.filter(publication => publication.state === "draft").length : null,
+        local_awaiting_publication: publicationsReadable ? task_continuity.filter(task => task.state === "awaiting_publication" || task.state === "awaiting_first_commit").length : null,
+        unresolved_tasks: authorityAtStart ? task_continuity.filter(task => task.state === "unknown").length : null,
+        unassigned_pull_requests: access.hostedSnapshot?.pull_requests ? hosted.unmatched_pull_requests.length : null,
+    };
     return {
         read_only: true, coverage: gaps.length ? "incomplete" : "verified",
-        coverage_gaps: gaps, repository, target: context.target, snapshot_at, summary: { total: intents.length, counts },
+        coverage_gaps: gaps, repository, target: context.target, snapshot_at, summary: authorityAtStart ? { total: intents.length, counts } : noCounts,
         safe_to_retire: intents.filter(row => row.verdict === "safe_to_retire"),
         at_risk: intents.filter(row => row.verdict === "preserve_work_first"),
         shared_blockers, intents, resources, unmatched_git, merge_operations, target_diagnostics, changed_during_inspection,
+        cached_tracking_refs: git.refs.filter(ref => ref.ref.startsWith("refs/remotes/")).map(ref => ({ ref: ref.ref, oid: ref.oid, cache_only: true })),
+        hosted, retirement_obligations, task_continuity, reconciliation_counts, publication_attempts,
     };
 }

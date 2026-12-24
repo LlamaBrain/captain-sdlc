@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCaptainPlanTask, extractCaptainResumeIntent } from "../dist/intent.js";
-import { formatIntentDisplay, newIntentDisplay } from "../dist/intent-display.js";
+import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCaptainPlanTask, extractCaptainResumeIntent, shortImplementationScope } from "../dist/intent.js";
+import { formatIntentDisplay, newIntentDisplay, safeTaskTitle } from "../dist/intent-display.js";
 import { putAuthorizedOnceExact, readAuthorized, writeAuthorized } from "../dist/authority.js";
 import { recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-authorization.js";
 import { recordUserRequest, userRequestStatus } from "../dist/user-request.js";
@@ -20,6 +20,7 @@ const promptRoot = path.resolve(input.cwd || process.cwd());
 const data = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA;
 if (!data) throw new Error("PLUGIN_DATA is required");
 if (!await hooksEnabled(data)) process.exit(0);
+const checkpointCadence = " Make an authorized local checkpoint before prolonged verification, intentional pause, or handoff. Verify its exact revision with captain_verify_checkpoint and continue the authorized draft. On resume, reconcile the existing checkpoint and draft first.";
 
 let requestSource;
 async function captureSourceRecord(projectRoot) {
@@ -139,11 +140,26 @@ if (lowStrictness || governed) {
   const sourceRoot = (activeRun || resumedRun || pendingBegin)?.projectRoot || (await repositoryContext(promptRoot))?.projectRoot;
   if (sourceRoot && await repositoryContext(sourceRoot)) await captureSourceRecord(sourceRoot);
 }
+const shortScope = !plannedTaskId && !explicitResumeOf && !activeRun && !pendingBegin ? shortImplementationScope(prompt) : undefined;
+if (shortScope && requestSource && (governed || lowStrictness)) {
+  const taskId = "scope-" + createHash("sha256").update(shortScope.toLowerCase()).digest("hex").slice(0, 20);
+  const context = await captureUserContext(undefined, true);
+  const current = await repositoryContext(promptRoot);
+  await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired: true,
+    ...(lowStrictness ? { lowStrictness: true, projectRoot: promptRoot } : {}) });
+  const proposed = { project_root: current.projectRoot, task_id: taskId, task_title: safeTaskTitle(shortScope),
+    session_id: requestSource.sessionId, turn_id: requestSource.turnId, source_request_id: requestSource.id, prompt, action: "start" };
+  emitContext("CAPTAIN SCOPED IMPLEMENTATION: Reconcile related repository work, then call captain_issue_intent with " +
+    JSON.stringify(proposed) + ". Continue the returned exact task. Preserve a competing owner or unclear match." + checkpointCadence + "\n" + context);
+  process.exit(0);
+}
 if (lowStrictness) {
+  const implementationRequired = Boolean(classifyImplementationIntent(prompt));
   await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, {
-    implementationRequired: Boolean(classifyImplementationIntent(prompt)), lowStrictness: true, projectRoot: promptRoot,
+    implementationRequired, lowStrictness: true, projectRoot: promptRoot,
   });
-  emitContext(await captureUserContext(existingBinding));
+  const context = await captureUserContext(existingBinding);
+  emitContext(implementationRequired || existingBinding ? checkpointCadence.trimStart() + "\n" + context : context);
   process.exit(0);
 }
 
@@ -159,7 +175,7 @@ if (pendingBegin) {
   const task = pendingBegin.taskId ? " and task_id=" + pendingBegin.taskId : "";
   emitContext("CAPTAIN SDLC ENFORCEMENT: Retry the incomplete signed begin by calling captain_begin_implementation with intent_id="
     + pendingBegin.intentId + ", objective=" + JSON.stringify(pendingBegin.objective) + ", project_root="
-    + pendingBegin.projectRoot + task + ". Do not mint or use a competing intent. Work only in the returned worktree. Follow red → implement → versioned atomic commit → scoped proof. Do not claim completion unless captain_status is green.\n" + context);
+    + pendingBegin.projectRoot + task + ". Do not mint or use a competing intent. Work only in the returned worktree. Follow red → implement → versioned atomic commit → scoped proof. Do not claim completion unless captain_status is green." + checkpointCadence + "\n" + context);
   process.exit(0);
 }
 
@@ -185,7 +201,7 @@ async function replayIssuedIntent(record) {
       ? "Resume Captain run " + record.resumeOf + " by calling captain_resume_implementation with resume_intent_id=" + record.intentId + " before mutation."
       : "Before mutation, call captain_begin_implementation with intent_id=" + record.intentId + ", the original objective, project_root=" + record.projectRoot
         + (record.taskId ? ", and task_id=" + record.taskId : "") + ".";
-  emitContext("CAPTAIN SDLC ENFORCEMENT: " + instruction + " Work only in the returned worktree.\n" + context);
+  emitContext("CAPTAIN SDLC ENFORCEMENT: " + instruction + " Work only in the returned worktree." + checkpointCadence + "\n" + context);
 }
 const requestedProfile = /\b(pre[- ]?release|release candidate|ship (?:the )?release)\b/i.test(prompt) ? "pre-release" : "feature";
 const requestedTargetBranch = activeRun || explicitResumeOf ? undefined : extractAuthorizedTargetBranch(prompt);
@@ -237,4 +253,4 @@ const instruction = resumeOf
     + "The trusted repository policy owns feature/pre-release and visual requirements.";
 emitContext("CAPTAIN SDLC ENFORCEMENT: " + instruction
   + (!resumeOf ? " Task " + formatIntentDisplay(record).label + "." : "")
-  + " Work only in the returned worktree. Follow red → implement → versioned atomic commit → scoped proof. Do not claim completion unless captain_status is green.\n" + context + ownershipContext);
+  + " Work only in the returned worktree. Follow red → implement → versioned atomic commit → scoped proof. Do not claim completion unless captain_status is green." + checkpointCadence + "\n" + context + ownershipContext);

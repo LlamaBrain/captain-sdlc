@@ -393,6 +393,11 @@ test("actual completion's unrelated session tombstone does not block retirement 
     const retired = await cancel(f.store, args);
     assert.equal(retired.cancelled, true);
     assert.deepEqual(await authority.readAuthorizedReadOnly(f.dataRoot, "active", f.sessionId), tombstone, "unrelated completed session projection must remain intact");
+    const [retry, sameRetry] = await Promise.all([issue(f), issue(f)]);
+    assert.notEqual(retry, intentId, "a new request can select a fresh generation of the cancelled scope");
+    assert.equal(sameRetry, retry, "concurrent requests converge on the same retry generation");
+    assert.notEqual((await f.store.intentRecord(retry))?.generatedBranch, (await f.store.intentRecord(intentId))?.generatedBranch);
+    await assert.rejects(f.store.validateIntent(intentId, f.projectRoot), /cancelled/);
     const freshBranch = "feature/fresh-after-retirement";
     await git(f.projectRoot, "branch", freshBranch);
     const freshIntent = await issue(f, { target_branch: freshBranch });

@@ -23,12 +23,13 @@ export type MergeSupersessionSelection = {
     };
 };
 export type UserAuthorization = {
-    operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement";
+    operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft";
     decision: "approve" | "revoke";
     targetBranch?: string;
     quote: string;
     supersession?: MergeSupersessionSelection;
     externalRetirement?: ExternalRetirementSelection;
+    draftPublicationDigest?: string;
 };
 export type AuthorizationReceipt = UserAuthorization & {
     schemaVersion: 1;

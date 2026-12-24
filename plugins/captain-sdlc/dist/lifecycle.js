@@ -16,6 +16,15 @@ import { captureProducerOutputs, retainedStorageOptions } from "./lifecycle-stor
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { assertDocumentationScope, captureDocumentationScope } from "./documentation-scope.js";
 import { assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
+import { namedIntentBranch } from "./intent-display.js";
+function deterministicIntentId(binding) {
+    const scope = digest(JSON.stringify(binding));
+    return `intent-${scope.slice(0, 8)}-${scope.slice(8, 12)}-${scope.slice(12, 16)}-${scope.slice(16, 20)}-${scope.slice(20, 32)}`;
+}
+export function scopedTaskIntentId(commonGitDir, taskId, targetBranch) {
+    const repository = path.resolve(commonGitDir);
+    return deterministicIntentId([process.platform === "win32" ? repository.toLowerCase() : repository, taskId, targetBranch ?? null]);
+}
 class ProofSourceDivergenceError extends Error {
     fence;
     constructor(fence) {
@@ -101,6 +110,71 @@ function taskTicketCommand(run, scope, requestedFilter) {
     if (run.taskTicket && (run.taskTicket.filter !== binding.filter || run.taskTicket.command !== binding.command || run.taskTicket.commandSha256 !== binding.commandSha256 || run.taskTicket.policyCommandSha256 !== binding.policyCommandSha256))
         throw new Error("ticket filter or command differs from the immutable task binding");
     return { command, binding };
+}
+export const checkpointScopes = ["ticket", "feature-smoke", "affected-regression"];
+function checkpointScope(scope) {
+    return checkpointScopes.some(allowed => allowed === scope);
+}
+function checkpointCommit(run) {
+    const evidence = run.evidence.filter(entry => (entry.kind === "phase_commit" || entry.kind === "commit") && entry.bookkeepingOnly !== true).at(-1);
+    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+    if (!evidence || typeof evidence.head !== "string" || !oid.test(evidence.head) ||
+        typeof evidence.tree !== "string" || !oid.test(evidence.tree) || evidence.head === run.baseHead)
+        return;
+    return { kind: evidence.kind === "phase_commit" ? "phase" : "final_candidate", head: evidence.head, tree: evidence.tree };
+}
+function recordedResumeCheckpointSource(run, token) {
+    const entry = run.evidence.filter(item => item.kind === "checkpoint_resume_source" && item.operationToken === token).at(-1);
+    if (!entry || typeof entry.head !== "string" || typeof entry.tree !== "string" || typeof entry.dirty !== "boolean")
+        return;
+    return { head: entry.head, tree: entry.tree, status: entry.dirty ? "dirty" : "" };
+}
+function trustedCheckpointReceipt(run, entry) {
+    if (!checkpointScope(entry.scope) || !Number.isInteger(entry.exitCode) ||
+        (entry.ticketFilter !== undefined && typeof entry.ticketFilter !== "string"))
+        return false;
+    try {
+        const { command } = taskTicketCommand(run, entry.scope, entry.ticketFilter);
+        return Boolean(command) && entry.commandSha256 === digest(command);
+    }
+    catch {
+        return false;
+    }
+}
+export function checkpointStatus(run, source) {
+    const checkpoint = checkpointCommit(run);
+    const entry = checkpoint && run.evidence.filter(item => item.kind === "checkpoint_verification" && item.checkpointKind === checkpoint.kind &&
+        item.head === checkpoint.head && item.tree === checkpoint.tree).at(-1);
+    const receipt = entry && trustedCheckpointReceipt(run, entry) ? entry : undefined;
+    const fullProof = Boolean(checkpoint && (run.phase === "hitl" || run.phase === "complete") &&
+        run.evidence.some(item => item.kind === "proof_passed" && item.head === checkpoint.head && item.tree === checkpoint.tree));
+    const worktree = !source ? "unobserved" : source.status ? "dirty" : checkpoint &&
+        (source.head !== checkpoint.head || source.tree !== checkpoint.tree) ? "different" : "clean";
+    const operationPending = Boolean(run.preparedCommit || run.commitOperation || run.terminalCommit || run.mutationOperation);
+    let nextAction;
+    if (operationPending)
+        nextAction = "Reconcile the pending signed worktree operation and preserve local changes before continuing.";
+    else if (run.phase === "tdd_red")
+        nextAction = "Record the required failing test before creating a substantive implementation checkpoint.";
+    else if (worktree === "dirty")
+        nextAction = "Preserve the authored changes and continue the original task before verifying a clean signed checkpoint.";
+    else if (worktree === "different")
+        nextAction = "Reconcile the observed source and the signed checkpoint before verification or publication.";
+    else if (!checkpoint)
+        nextAction = "Create a substantive signed local checkpoint before prolonged verification or handoff.";
+    else if (fullProof)
+        nextAction = "Continue the required review or release workflow using the full proof for this exact checkpoint.";
+    else if (!receipt)
+        nextAction = "Run a trusted focused local check at this exact signed checkpoint.";
+    else if (receipt.exitCode !== 0)
+        nextAction = "Investigate the failed local check and verify the exact source before publication.";
+    else if (checkpoint.kind === "final_candidate")
+        nextAction = "Apply the existing publication policy to this checkpoint and run the mandatory full proof.";
+    else
+        nextAction = "Publish this exact verified checkpoint under existing authority or continue the task locally.";
+    return { ...(checkpoint ?? { kind: "none" }), verification: !receipt ? "unverified" : receipt.exitCode === 0 ? "passed" : "failed",
+        full_proof: fullProof, worktree, ...(source ? { observed_head: source.head, observed_tree: source.tree } : {}),
+        operation_pending: operationPending, ...(receipt ? { verification_receipt: receipt } : {}), next_action: nextAction };
 }
 const beginAttemptQueues = new Map();
 export class LifecycleStore {
@@ -467,6 +541,78 @@ export class LifecycleStore {
             throw new Error("signed Begin cancellation marker is invalid");
     }
     async markIntent(intent) { await this.save("intents", intent.intentId, intent); }
+    async claimScopedTaskIntent(candidate) {
+        const commonGitDir = candidate.commonGitDir;
+        if (!candidate.taskId || !commonGitDir || candidate.resumeOf)
+            throw new Error("A scoped task start requires an exact repository and task identity");
+        const matchesScope = (existing) => !existing.resumeOf && existing.taskId === candidate.taskId &&
+            existing.targetBranch === candidate.targetBranch && (existing.commonGitDir ? samePath(existing.commonGitDir, commonGitDir) :
+            samePath(existing.projectRoot, candidate.projectRoot));
+        const verify = (existing) => {
+            if (!matchesScope(existing)) {
+                throw new Error("Existing signed task identity conflicts with the requested repository, scope or branch");
+            }
+            return existing;
+        };
+        const cancelled = async (existing) => {
+            const marker = await this.beginCancellationFor(existing.intentId);
+            if (!marker)
+                return false;
+            if (marker.schemaVersion !== 1 || marker.kind !== "failed_begin_cancelled" || marker.intentId !== existing.intentId ||
+                marker.sessionId !== existing.sessionId || marker.turnId !== existing.turnId) {
+                throw new Error("Signed task cancellation does not match the exact previous intent");
+            }
+            const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, marker.leaseId);
+            if (lease?.state === "held" && lease.payload?.intentId === existing.intentId) {
+                throw new Error("Finish releasing the cancelled Begin target lease before retrying the task");
+            }
+            return true;
+        };
+        const previous = await this.intentRecord(candidate.intentId);
+        if (previous && !await cancelled(verify(previous)))
+            return previous;
+        let names = [];
+        try {
+            names = await readdir(path.join(this.dataRoot, "intents"));
+        }
+        catch (error) {
+            if (error.code !== "ENOENT")
+                throw error;
+        }
+        const matches = [];
+        const cancelledIds = previous ? [previous.intentId] : [];
+        const ids = names.filter(name => /^[a-zA-Z0-9_-]+\.json$/.test(name)).map(name => name.slice(0, -5));
+        for (let offset = 0; offset < ids.length; offset += 16) {
+            const batch = await Promise.all(ids.slice(offset, offset + 16).map(id => this.intentRecord(id).catch(() => undefined)));
+            for (const item of batch) {
+                if (!item || item.intentId === previous?.intentId || !matchesScope(item))
+                    continue;
+                if (await cancelled(item))
+                    cancelledIds.push(item.intentId);
+                else
+                    matches.push(item);
+            }
+        }
+        if (matches.length > 1)
+            throw new Error("Multiple authenticated intents match the task. Resolve the existing ownership before starting another checkout.");
+        if (matches.length === 1)
+            return matches[0];
+        const nextId = cancelledIds.includes(candidate.intentId) ? deterministicIntentId([candidate.intentId, cancelledIds.sort()]) : candidate.intentId;
+        const next = nextId === candidate.intentId ? candidate : { ...candidate, intentId: nextId,
+            ...(candidate.generatedBranch ? { generatedBranch: namedIntentBranch(nextId, candidate.taskTitle ?? candidate.taskId) } : {}) };
+        try {
+            return await putAuthorizedOnceExact(this.dataRoot, "intents", nextId, next);
+        }
+        catch (error) {
+            const competing = await this.intentRecord(nextId);
+            if (!competing)
+                throw error;
+            verify(competing);
+            if (await cancelled(competing))
+                throw new Error("The new task selection was cancelled concurrently; select it in a new turn");
+            return competing;
+        }
+    }
     async issueIdempotentIntent(request, factory) {
         const normalized = JSON.parse(JSON.stringify({ ...request, projectRoot: path.resolve(request.projectRoot) }));
         const id = digest(JSON.stringify([normalized.projectRoot, request.sessionId, request.turnId]));
@@ -508,6 +654,14 @@ export class LifecycleStore {
     }
     async recordUserAuthorization(input) { return recordUserAuthorizations(this.dataRoot, input); }
     async userAuthorizations(query) { return userAuthorizationStatus(this.dataRoot, query); }
+    async draftPublicationRun(intentId, sessionId) {
+        const run = await this.run(intentId);
+        if (run.sessionId !== sessionId)
+            throw new Error("Draft publication belongs to the recorded task owner");
+        if (run.status !== "green" && run.status !== "paused")
+            await this.assertSessionLease(run);
+        return run;
+    }
     async recordUserRequest(input) { return recordUserRequest(this.dataRoot, input); }
     async userRequests(query) { return userRequestStatus(this.dataRoot, query); }
     async userRequestSource(query) { return readUserRequestSource(this.dataRoot, query); }
@@ -887,7 +1041,7 @@ export class LifecycleStore {
             await this.assertSessionLease(run);
             const resumed = await this.retainedStorageResult(run, run, "resume");
             await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run));
-            return resumed;
+            return { ...resumed, checkpoint: checkpointStatus(run, recordedResumeCheckpointSource(run, operation.operationToken)) };
         }
         catch (error) {
             if (error.code !== "ENOENT")
@@ -902,8 +1056,8 @@ export class LifecycleStore {
             else
                 await this.assertSessionLease(run);
         }
-        if (this.probe) {
-            const current = await this.probe(run.worktreePath, run.policy);
+        const current = this.probe ? await this.probe(run.worktreePath, run.policy) : undefined;
+        if (current) {
             this.assertWorktreeBinding(run, current);
             if (run.preparedCommit) {
                 if (![run.preparedCommit.preCommitHead, run.preparedCommit.candidate].includes(current.head))
@@ -916,14 +1070,18 @@ export class LifecycleStore {
                 run = { ...run, continuityState: handoff.worktreeState, evidence: [...run.evidence, { kind: "resume_source_reconciled", pauseRevision: handoff.revision, previousExpectedHead: this.expectedHead(run), head: current.head, tree: current.tree, proofRecorded: false }] };
             }
         }
+        const previousObservation = recordedResumeCheckpointSource(run, operation.operationToken);
+        const resumeEvidence = current && !previousObservation ? { kind: "checkpoint_resume_source", operationToken: operation.operationToken,
+            head: current.head, tree: current.tree, dirty: Boolean(current.status) } : undefined;
+        const evidence = resumeEvidence ? [...run.evidence, resumeEvidence] : run.evidence;
         if (run.status !== "paused" && run.sessionId === operation.sessionId && run.sessionLeaseId && run.sessionLeaseToken) {
-            if (run.turnId !== operation.turnId)
-                run = await this.update({ ...run, turnId: operation.turnId });
+            if (run.turnId !== operation.turnId || resumeEvidence)
+                run = await this.update({ ...run, turnId: operation.turnId, evidence });
         }
         else {
             const previousLease = run.status === "paused" || !run.sessionLeaseId || !run.sessionLeaseToken ? undefined : { id: run.sessionLeaseId, token: run.sessionLeaseToken }, sessionLeaseId = digest(`session-active\0${operation.sessionId}`), sessionLeaseToken = operation.operationToken;
             await ensureAuthorizedLease(this.dataRoot, sessionLeaseId, { intentId: run.intentId, leaseToken: sessionLeaseToken, operationToken: operation.operationToken, runId: run.runId, sessionId: operation.sessionId, operation: "session-active" });
-            run = await this.update({ ...run, sessionId: operation.sessionId, turnId: operation.turnId, activationToken: operation.operationToken, sessionLeaseId, sessionLeaseToken, status: "running" });
+            run = await this.update({ ...run, sessionId: operation.sessionId, turnId: operation.turnId, activationToken: operation.operationToken, sessionLeaseId, sessionLeaseToken, status: "running", evidence });
             if (previousLease)
                 await releaseAuthorizedLease(this.dataRoot, previousLease.id, run.intentId, previousLease.token);
         }
@@ -936,7 +1094,7 @@ export class LifecycleStore {
         await putAuthorizedOnceExact(this.dataRoot, "resume-activated", operation.operationToken, { schemaVersion: 1, operationToken: operation.operationToken, intentId: run.intentId, runId: run.runId, turnId: run.turnId });
         const resumed = await this.retainedStorageResult(run, run, "resume");
         await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run));
-        return resumed;
+        return { ...resumed, checkpoint: checkpointStatus(run, previousObservation ?? current) };
     }
     async pause(intentId, input) {
         return this.pauseWithSessionFence(intentId, input);
@@ -953,6 +1111,7 @@ export class LifecycleStore {
         const worktreeState = this.probe ? await this.probe(run.worktreePath, run.policy) : undefined;
         if (worktreeState)
             this.assertWorktreeBinding(run, worktreeState);
+        const checkpoint = checkpointStatus(run, worktreeState);
         if (fence) {
             await this.assertInterruptionSelectors(fence.args);
             if (fence.requireStopped) {
@@ -964,7 +1123,7 @@ export class LifecycleStore {
             }
         }
         if (fence) {
-            const draft = { user_request, schemaVersion: 1, intentId: run.intentId, runId: run.runId,
+            const draft = { user_request, checkpoint, schemaVersion: 1, intentId: run.intentId, runId: run.runId,
                 revision: run.revision + 1, sessionId: run.sessionId, turnId: run.turnId, projectRoot: run.projectRoot,
                 worktreePath: run.worktreePath, branch: run.branch, ...(run.taskId ? { taskId: run.taskId } : {}),
                 objective: run.objective, phase: run.phase, status: "paused", ...(planPath ? { planPath } : {}),
@@ -977,7 +1136,7 @@ export class LifecycleStore {
         }
         const paused = await this.update({ ...run, status: "paused", evidence: [...run.evidence,
                 ...(fence ? [{ kind: "session_interruption", reason: fence.reason, sessionId: run.sessionId, selectorHash: this.interruptionSelectorId(fence.args), retainedWorktree: run.worktreePath }] : []), { kind: "pause", summarySha256: digest(summary), nextSteps, blockers, ...(planPath ? { planPath } : {}), ...(phaseLabel ? { phaseLabel } : {}) }] });
-        const handoff = { user_request, schemaVersion: 1, intentId: paused.intentId, runId: paused.runId, revision: paused.revision, sessionId: paused.sessionId, turnId: paused.turnId, projectRoot: paused.projectRoot, worktreePath: paused.worktreePath, branch: paused.branch, ...(paused.taskId ? { taskId: paused.taskId } : {}), objective: paused.objective, phase: paused.phase, status: paused.status, ...(planPath ? { planPath } : {}), ...(phaseLabel ? { phaseLabel } : {}), completedSteps, summary, nextSteps, blockers, ...(context ? { context } : {}), ...(worktreeState ? { worktreeState } : {}), evidence: paused.evidence, resumeDirective: `[Captain resume: ${paused.intentId}]`, ...(redirectTask ? { redirectPrompt: `[Captain plan: ${redirectTask}]` } : {}) };
+        const handoff = { user_request, checkpoint, schemaVersion: 1, intentId: paused.intentId, runId: paused.runId, revision: paused.revision, sessionId: paused.sessionId, turnId: paused.turnId, projectRoot: paused.projectRoot, worktreePath: paused.worktreePath, branch: paused.branch, ...(paused.taskId ? { taskId: paused.taskId } : {}), objective: paused.objective, phase: paused.phase, status: paused.status, ...(planPath ? { planPath } : {}), ...(phaseLabel ? { phaseLabel } : {}), completedSteps, summary, nextSteps, blockers, ...(context ? { context } : {}), ...(worktreeState ? { worktreeState } : {}), evidence: paused.evidence, resumeDirective: `[Captain resume: ${paused.intentId}]`, ...(redirectTask ? { redirectPrompt: `[Captain plan: ${redirectTask}]` } : {}) };
         const saved = await putAuthorizedOnceExact(this.dataRoot, "pause-handoffs", `${paused.intentId}-${paused.revision}`, handoff);
         if (planPath)
             await this.projectPlanState(paused, planPath, { status: blockers.length ? "blocked" : redirectTask ? "redirected" : "paused", phase: phaseLabel ?? paused.phase, handoff: `${paused.intentId}-${paused.revision}`, blocker: blockers.join("; ") || "none", next: nextSteps });
@@ -1608,7 +1767,7 @@ export class LifecycleStore {
             throw new Error("prepared commit recovery must complete before iteration checks");
         await assertDocumentationScope(run);
         const command = run.policy.commands[scope];
-        if (!command || !["ticket", "feature-smoke", "affected-regression"].includes(scope))
+        if (!command || !checkpointScope(scope))
             throw new Error("iteration check must be a trusted implementation scope");
         const selected = taskTicketCommand(run, scope, ticketFilter);
         if (this.probe)
@@ -1620,6 +1779,63 @@ export class LifecycleStore {
         const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
         const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
         return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
+    }
+    async verifyCheckpoint(intentId, expectedHead, scope, ticketFilter) {
+        await this.assertFrozenScope(intentId);
+        const run = await this.run(intentId);
+        if (run.status === "paused")
+            throw new Error("resume the owned run before verifying a checkpoint");
+        if ((run.phase !== "implement" && run.phase !== "prove") || (run.status !== "running" && run.status !== "red"))
+            throw new Error("checkpoint verification requires an active signed implementation checkpoint or final candidate");
+        if (!checkpointScope(scope) || !run.policy.commands[scope])
+            throw new Error("checkpoint verification requires a trusted focused command");
+        const checkpoint = checkpointStatus(run);
+        const committed = run.committedState;
+        if (checkpoint.operation_pending)
+            throw new Error("reconcile the pending signed operation before verifying a checkpoint");
+        if (checkpoint.kind === "none")
+            throw new Error("verify a substantive signed checkpoint commit first");
+        if (checkpoint.head !== expectedHead || !checkpoint.tree || !committed ||
+            committed.head !== expectedHead || committed.tree !== checkpoint.tree || this.expectedHead(run) !== expectedHead)
+            throw new Error("checkpoint head must match the current substantive signed commit and exact tree");
+        const probe = this.probe;
+        if (!probe)
+            throw new Error("checkpoint verification requires a source-state probe");
+        const selected = taskTicketCommand(run, scope, ticketFilter);
+        const commandSha256 = digest(selected.command);
+        const verifySource = async () => {
+            await assertDocumentationScope(run, expectedHead);
+            const source = await probe(run.worktreePath, run.policy);
+            this.assertWorktreeBinding(run, source, expectedHead);
+            if (source.status || source.tree !== checkpoint.tree ||
+                (!committed.status && committed.manifest && committed.manifest !== source.manifest))
+                throw new Error("checkpoint verification requires the exact clean signed source and input manifest");
+            return source;
+        };
+        const fence = await this.proofSourceRepairFence(run);
+        const before = await verifySource();
+        const prior = checkpoint.verification_receipt;
+        if (prior?.exitCode === 0 && prior.scope === scope && prior.commandSha256 === commandSha256 && prior.sourceManifest === before.manifest) {
+            if (JSON.stringify(await this.proofSourceRepairFence(run)) !== JSON.stringify(fence))
+                throw new Error("checkpoint verification session ownership changed");
+            return { ...run, checkpoint: checkpointStatus(run, before) };
+        }
+        const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command, () => this.runner(selected.command, run.worktreePath), authority));
+        const after = await verifySource();
+        if (after.manifest !== before.manifest || after.productManifest !== before.productManifest)
+            throw new Error("checkpoint verification inputs changed while the command ran");
+        await this.assertFrozenScope(intentId);
+        if (JSON.stringify(await this.proofSourceRepairFence(run)) !== JSON.stringify(fence))
+            throw new Error("checkpoint verification session ownership changed");
+        const receipt = { kind: "checkpoint_verification", checkpointKind: checkpoint.kind, head: expectedHead,
+            tree: checkpoint.tree, scope, commandSha256, ...(after.manifest ? { sourceManifest: after.manifest } : {}),
+            ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}),
+            exitCode: result.exitCode };
+        const verified = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}),
+            evidence: [...run.evidence, receipt] });
+        const reported = await this.retainedStorageResult(verified, verified, "checkpoint");
+        return { ...reported, checkpoint: checkpointStatus(verified, after),
+            ...(storageIssue ? { storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : {}) };
     }
     async prove(intentId) {
         await this.assertFrozenScope(intentId);
@@ -1823,6 +2039,9 @@ export class LifecycleStore {
         const review = { ...normalized, kind: "hitl_feedback", recordedAt: new Date().toISOString(), recordedSource };
         return this.update({ ...run, evidence: [...run.evidence, review] });
     }
+    async checkpointProjection(run) {
+        return checkpointStatus(run, (await this.resumeHandoff(run))?.worktreeState);
+    }
     async status(intentId) {
         const run = await this.run(intentId);
         await this.reconcileRunProjections(run);
@@ -1922,7 +2141,7 @@ export class LifecycleStore {
     } const watermarks = watermarkNames.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match) => Boolean(match)).map(match => Number(match[1])); if (watermarks.some(revision => revision > latest.revision))
         throw new Error("signed run revision tail regressed behind its monotonic watermark"); return latest; }
     async update(run) { const current = await this.run(run.intentId); if (current.revision !== run.revision || current.runId !== run.runId)
-        throw new Error("Captain run changed concurrently; retry from authoritative status"); const { user_request: _context, storage_compaction: _storage, ...persistedRun } = run; const next = { ...persistedRun, revision: current.revision + 1, previousRevisionSha256: digest(JSON.stringify(current)) }; const stored = await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${run.intentId}-${next.revision}`, next); await this.writeRunWatermark(stored); await this.hooks?.afterRunRevision?.(stored); await this.reconcileRunProjections(await this.run(run.intentId)); return stored; }
+        throw new Error("Captain run changed concurrently; retry from authoritative status"); const { user_request: _context, storage_compaction: _storage, checkpoint: _checkpoint, ...persistedRun } = run; const next = { ...persistedRun, revision: current.revision + 1, previousRevisionSha256: digest(JSON.stringify(current)) }; const stored = await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${run.intentId}-${next.revision}`, next); await this.writeRunWatermark(stored); await this.hooks?.afterRunRevision?.(stored); await this.reconcileRunProjections(await this.run(run.intentId)); return stored; }
     async writeRunWatermark(run) { await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", `${run.intentId}-${run.revision}`, { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 }); }
     async reconcileRunProjections(run) { const latest = await this.run(run.intentId); await this.project("runs", latest.intentId, latest); if (latest.status !== "green" && latest.status !== "paused" && latest.sessionLeaseId && latest.sessionLeaseToken)
         try {
