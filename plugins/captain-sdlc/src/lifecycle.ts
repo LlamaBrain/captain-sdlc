@@ -1,3 +1,4 @@
+import type { CheckpointGate } from "./metrics/checkpoint-observer.js";
 import { runReleaseIntentChecker, type ReleaseIntentChecker, type NativeCompatibilityDecision } from "./release-intent.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir, stat, writeFile } from "node:fs/promises";
@@ -71,7 +72,7 @@ export type CommitEvidence = { head: string; tree?: string; firstParent?: string
 export type SessionInterruptionArgs = { intentId: string; sessionId: string; expectedRunRevision: number; expectedSessionLeaseRevision: number; resourceGeneration: string; summary: string; nextSteps: string[] };
 type SessionInterruptionDraft = { handoff: Omit<PauseHandoff, "evidence">; selectors: Omit<SessionInterruptionArgs, "summary" | "nextSteps"> };
 export type SessionOwnerBinding = { schemaVersion: 1; intentId: string; runId: string; sessionId: string; activationToken: string; sessionLeaseId: string; sessionLeaseToken: string; owner: SessionOwner };
-export type LifecycleHooks = { retainedStorage?: RetainedLifecycleStorage; sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>; probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>; afterTerminalCommit?: (run: Run) => Promise<void>; afterRunCompleted?: (run: Run) => Promise<void>; afterResumeReserved?: (operation: ResumeOperation) => Promise<void>; afterRunRevision?: (run: Run) => Promise<void> };
+export type LifecycleHooks = { metrics?: { gate(event: CheckpointGate & { run: Run }): Promise<void> }; retainedStorage?: RetainedLifecycleStorage; sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>; probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>; afterTerminalCommit?: (run: Run) => Promise<void>; afterRunCompleted?: (run: Run) => Promise<void>; afterResumeReserved?: (operation: ResumeOperation) => Promise<void>; afterRunRevision?: (run: Run) => Promise<void> };
 export function approvedPlanDigest(content: string): string { return digest(content.replaceAll("\r\n", "\n")); }
 export function proofScopes(run: Pick<Run, "profile" | "visualRequired"> & { policy?: ProjectPolicy }): string[] { return [...(run.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...(run.profile === "pre-release" ? ["super-smoke"] : [])]), ...(run.visualRequired ? ["visual"] : []), ...(run.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : [])]; }
 export { executionHead } from "./run-validation.js";
@@ -1326,8 +1327,13 @@ export class LifecycleStore {
         throw new Error("checkpoint verification session ownership changed");
       return { ...run, checkpoint: checkpointStatus(run, before) };
     }
+    const measuring = this.hooks?.metrics;
+    const startedAt = measuring ? new Date().toISOString() : undefined;
+    const started = measuring ? performance.now() : 0;
     const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command,
       () => this.runner(selected.command, run.worktreePath), authority));
+    const elapsedMs = measuring ? performance.now() - started : 0;
+    const endedAt = measuring ? new Date().toISOString() : undefined;
     const after = await verifySource();
     if (after.manifest !== before.manifest || after.productManifest !== before.productManifest)
       throw new Error("checkpoint verification inputs changed while the command ran");
@@ -1340,6 +1346,9 @@ export class LifecycleStore {
       exitCode: result.exitCode };
     const verified = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}),
       evidence: [...run.evidence, receipt] });
+    if (startedAt && endedAt) await this.observeCheckpointMetrics({
+      run: verified, stage: "checkpoint", scope, startedAt, endedAt, elapsedMs, exitCode: result.exitCode, stdout: result.stdout,
+    });
     const reported = await this.retainedStorageResult(verified, verified, "checkpoint");
     return { ...reported, checkpoint: checkpointStatus(verified, after),
       ...(storageIssue ? { storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : {}) };
@@ -1389,22 +1398,32 @@ export class LifecycleStore {
     const proof = [];
     const artifacts: Record<string, unknown> = {};
     let storageIssue: RetainedStorageReport | undefined;
+    const metricsInvocation = this.hooks?.metrics ? randomUUID() : undefined;
     for (const scope of scopes) {
       const command = run.policy.commands[scope];
       const checker = run.policy.releaseIntentChecker;
+      const measuring = this.hooks?.metrics;
+      const startedAt = measuring ? new Date().toISOString() : undefined;
+      const started = measuring ? performance.now() : 0;
       const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent"
         ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker!, run.worktreePath, [run.worktreePath, run.projectRoot])
         : this.runner(command, run.worktreePath), producerAuthority);
       const { result } = gate;
+      const measurement = startedAt ? {
+        stage: "proof" as const, scope, invocationId: metricsInvocation, startedAt, endedAt: new Date().toISOString(), elapsedMs: performance.now() - started,
+        exitCode: result.exitCode, stdout: result.stdout,
+      } : undefined;
       storageIssue ??= gate.storageIssue;
       proof.push({ scope, commandSha256: digest(command), exitCode: result.exitCode,
         ...(scope === "release-intent" ? { checkerSha256: checker!.sha256, outputSha256: digest(result.stdout + "\n" + result.stderr),
           ...("summary" in result && result.summary ? { releaseIntent: result.summary } : {}) } : {}) });
       if (result.exitCode !== 0) {
-        await this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, ...proof] });
+        const failed = await this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, ...proof] });
+        if (measurement) await this.observeCheckpointMetrics({ run: failed, ...measurement });
         throw new Error(`${scope} proof failed; run returned to implement for repair`);
       }
       await this.assertCommitted(run, repairFence);
+      if (measurement) await this.observeCheckpointMetrics({ run, ...measurement });
       const role = bindings[scope];
       if (role) {
         const relative = run.policy.artifactPaths![role], absolute = await safeArtifact(run.worktreePath, relative), after = await hashPath(absolute);
@@ -1417,6 +1436,13 @@ export class LifecycleStore {
     const completed = await this.update({ ...run, phase: awaitsReview ? "hitl" : "complete", status: awaitsReview ? "running" : "green", evidence: [...run.evidence, ...proof, { kind: "artifacts", artifacts }, { kind: "proof_passed", head: run.committedState.head, tree: run.committedState.tree }] });
     if (!awaitsReview) await this.hooks?.afterRunCompleted?.(completed);
     return storageIssue ? { ...completed, storage_compaction: storageIssue } : completed;
+  }
+  private async observeCheckpointMetrics(event: CheckpointGate & { run: Run }) {
+    try {
+      await this.hooks?.metrics?.gate(event);
+    } catch {
+      process.stderr.write("Captain metrics: the local checkpoint measurement could not be recorded.\n");
+    }
   }
   private async nativeReleaseIntent(run: Run, decision?: NativeCompatibilityDecision) {
     const checker = run.policy.releaseIntentChecker;

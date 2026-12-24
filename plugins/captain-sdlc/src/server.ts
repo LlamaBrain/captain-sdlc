@@ -1,3 +1,4 @@
+import { createCheckpointObserver } from "./metrics/checkpoint-runtime.js";
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -331,11 +332,15 @@ export async function captainAbortMerge(store: LifecycleStore, { intent_id }: { 
 export async function startCaptainMcp() {
 const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
 const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
-const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessionOwner, retainedStorage: createRetainedLifecycleStorage(dataRoot) });
+const checkpointMetrics = createCheckpointObserver(process.env.CAPTAIN_METRICS_CONFIG, dataRoot);
+const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
+  probeSessionOwner, retainedStorage: createRetainedLifecycleStorage(dataRoot),
+  ...(checkpointMetrics ? { metrics: checkpointMetrics, afterRunCompleted: checkpointMetrics.task } : {}),
+});
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.20.0" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.21.0" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

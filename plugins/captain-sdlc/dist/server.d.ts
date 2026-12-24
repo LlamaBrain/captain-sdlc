@@ -162,7 +162,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
 }>;
 export { captainCancelFailedBegin };
 export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
-    activeRuns: Pick<Run, "status" | "intentId" | "branch" | "projectRoot" | "worktreePath" | "phase" | "sessionId" | "turnId" | "taskId">[];
+    activeRuns: Pick<Run, "status" | "intentId" | "taskId" | "phase" | "branch" | "projectRoot" | "worktreePath" | "sessionId" | "turnId">[];
     pausedHandoffs: {
         worktreeState?: {
             head: string;

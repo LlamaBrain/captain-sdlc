@@ -181,3 +181,30 @@ export async function readCaptainObservations(options) {
         observations.push(terminal);
     return observations;
 }
+/** Summarize a task from a Run already authenticated by LifecycleStore. */
+export function projectAuthenticatedTaskMarker(run, repository) {
+    if (!run.taskId)
+        return [];
+    const artifactId = revisionBucket + "/" + run.intentId + "-" + run.revision;
+    const completion = acceptance(run);
+    const common = {
+        schemaVersion: 1, kind: "task",
+        producer: { name: "captain", version: "authority-v" + run.schemaVersion },
+        evidence: { id: artifactId, authority: "captain", sha256: digest(run) },
+        confidence: "exact",
+    };
+    const reference = {
+        schemaVersion: 1, repository, taskId: run.taskId, runId: run.runId,
+        attemptId: "captain-task-boundary", revision: run.baseHead, revisionRole: "base",
+    };
+    const approved = observationSchema.parse({
+        ...common, id: "captain-task-start", reference, outcome: "approved-start", timestamp: run.startedAt,
+    });
+    const current = observationSchema.parse({
+        ...common, id: "captain-task-status", outcome: completion ? "accepted" : "unfinished",
+        reference: { ...reference, revision: completion ? run.committedState.head : run.baseHead,
+            revisionRole: completion ? "tested" : "base" },
+        ...completion,
+    });
+    return [approved, current];
+}

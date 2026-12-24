@@ -2,6 +2,8 @@
 
 Captain metrics project operator-selected engineering evidence into a local, versioned format. The CLI is read-only for imported evidence. Command capture writes at most two compact files per invocation. Metrics are advisory. Captain lifecycle and release authority stay with the existing signed receipts and checks.
 
+See the [operations guide](engineering-metrics-operations.md) for automated checkpoints, cumulative history, and portable custody.
+
 ## Commands
 
 Run these from the repository root in PowerShell after the normal plugin build. To use an installed copy, set the entry point to that package's `dist/metrics/cli.js`. Write exports to an operator-owned evidence directory that survives source worktree retirement. The commands run directly against local files.
@@ -102,4 +104,3 @@ IDs are deduplicated by scoped producer identity. Conflicting facts for the same
 - The blocked-chain field reports observed blocked time on validated dependency edges with known order. A global critical path remains unknown without graph completeness through acceptance.
 - Verification summaries group by exact revision, workload, suite, case, phase and timing role. Pareto share is within the selected workload stratum and is based on measured cumulative burden. Confidence, recurrence, retries and evidence help interpret the ranking. Tail percentiles are shown at 20 samples for p95 and 100 for p99, using nearest rank.
 - Measurements support the assessment of qualification cost. Preserve verification coverage, outcomes and the existing release gates when using the [baseline](engineering-metrics-baseline.md) for a matched comparison.
-

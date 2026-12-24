@@ -126,3 +126,5 @@ Use one record per matched workload. The fields below define the record shape. T
 }
 ~~~
 
+
+See the [CAP-005 investigation note](engineering-metrics-cap005-audit.md) for measured Git recurrence, the local audit timeout, and the next matched workloads.

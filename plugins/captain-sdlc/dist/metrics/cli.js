@@ -24,9 +24,9 @@ function decodeKey(value) {
   if (decoded.length !== 32 || decoded.toString("base64") !== normalized) throw new Error("Captain authority key must decode to exactly 32 bytes");
   return decoded;
 }
-async function readAuthorizedReadOnly(root, bucket, id2, readText = (file) => readFile(file, "utf8")) {
+async function readAuthorizedReadOnly(root, bucket2, id5, readText = (file) => readFile(file, "utf8")) {
   const secret = decodeKey(await readText(path.join(root, "authority.key"), "key"));
-  const envelope = JSON.parse(await readText(path.join(root, bucket, safe(id2) + ".json"), "envelope"));
+  const envelope = JSON.parse(await readText(path.join(root, bucket2, safe(id5) + ".json"), "envelope"));
   if (typeof envelope.tag !== "string" || !/^[0-9a-f]{64}$/i.test(envelope.tag)) throw new Error("Captain authority tag is invalid");
   const expected = Buffer.from(tag(envelope.payload, secret), "hex"), actual = Buffer.from(envelope.tag, "hex");
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw new Error("Captain authority tag is invalid");
@@ -38,16 +38,16 @@ var init_authority = __esm({
     "use strict";
     init_release_intent();
     tag = (payload, secret) => createHmac("sha256", secret).update(JSON.stringify(payload)).digest("hex");
-    safe = (id2) => {
-      if (!/^[a-zA-Z0-9_-]+$/.test(id2)) throw new Error("unsafe id");
-      return id2;
+    safe = (id5) => {
+      if (!/^[a-zA-Z0-9_-]+$/.test(id5)) throw new Error("unsafe id");
+      return id5;
     };
   }
 });
 
 // src/run-validation.ts
-import { createHash as createHash2 } from "node:crypto";
-import path2 from "node:path";
+import { createHash as createHash5 } from "node:crypto";
+import path4 from "node:path";
 function executionHead(run2) {
   return run2.continuityState?.head ?? run2.accountedCommit?.head ?? run2.committedState?.head ?? run2.baseHead;
 }
@@ -64,7 +64,7 @@ function assertRevisionTransition(previous, current, ownershipOnly) {
   const hydration = scope && "verifiedUnityHydration" in scope ? scope.verifiedUnityHydration : void 0;
   const historicalHydration = ownershipOnly && scopeVersion === 2 && typeof hydration === "object" && hydration !== null && "schemaVersion" in hydration && hydration.schemaVersion === 1;
   const recognizedScope = scopeVersion === 1 && (!ownershipOnly || hydration === void 0) || historicalHydration;
-  const documentationMigration = previous.schemaVersion === 1 && current.schemaVersion === 2 && previous.phase === "tdd_red" && current.phase === "implement" && previous.status === "running" && current.status === "running" && !previous.documentationScope && scope !== void 0 && recognizedScope && scope.expectedHead === executionHead(previous) && scope.policySha256 === digest(JSON.stringify(previous.policy)) && scope.sessionId === previous.sessionId && scope.turnId === previous.turnId && current.sessionId === previous.sessionId && current.turnId === previous.turnId && current.activationToken === previous.activationToken && current.sessionLeaseId === previous.sessionLeaseId && current.sessionLeaseToken === previous.sessionLeaseToken && current.evidence.length === previous.evidence.length + 1 && JSON.stringify(current.evidence.slice(0, -1)) === JSON.stringify(previous.evidence) && JSON.stringify(current.evidence.at(-1)) === JSON.stringify({ kind: "documentation_scope", ...scope });
+  const documentationMigration = previous.schemaVersion === 1 && current.schemaVersion === 2 && previous.phase === "tdd_red" && current.phase === "implement" && previous.status === "running" && current.status === "running" && !previous.documentationScope && scope !== void 0 && recognizedScope && scope.expectedHead === executionHead(previous) && scope.policySha256 === digest3(JSON.stringify(previous.policy)) && scope.sessionId === previous.sessionId && scope.turnId === previous.turnId && current.sessionId === previous.sessionId && current.turnId === previous.turnId && current.activationToken === previous.activationToken && current.sessionLeaseId === previous.sessionLeaseId && current.sessionLeaseToken === previous.sessionLeaseToken && current.evidence.length === previous.evidence.length + 1 && JSON.stringify(current.evidence.slice(0, -1)) === JSON.stringify(previous.evidence) && JSON.stringify(current.evidence.at(-1)) === JSON.stringify({ kind: "documentation_scope", ...scope });
   if (![1, 2].includes(current.schemaVersion) || current.schemaVersion === 2 !== Boolean(scope) || ownershipOnly && current.schemaVersion === 2 && !recognizedScope || previous.schemaVersion !== current.schemaVersion && !documentationMigration)
     throw new Error("signed run documentation schema transition is invalid");
   const stable = (run2) => ({
@@ -73,13 +73,13 @@ function assertRevisionTransition(previous, current, ownershipOnly) {
     intentId: run2.intentId,
     taskId: run2.taskId,
     objective: run2.objective,
-    projectRoot: path2.resolve(run2.projectRoot),
-    worktreePath: path2.resolve(run2.worktreePath),
+    projectRoot: path4.resolve(run2.projectRoot),
+    worktreePath: path4.resolve(run2.worktreePath),
     baseHead: run2.baseHead,
     branch: run2.branch,
     targetBranch: run2.targetBranch,
-    commonGitDir: path2.resolve(run2.commonGitDir),
-    gitDir: path2.resolve(run2.gitDir),
+    commonGitDir: path4.resolve(run2.commonGitDir),
+    gitDir: path4.resolve(run2.gitDir),
     profile: run2.profile,
     visualRequired: run2.visualRequired,
     startedAt: run2.startedAt,
@@ -96,11 +96,11 @@ function assertRevisionTransition(previous, current, ownershipOnly) {
       throw new Error("signed dirty commit accounting changed outside its prepared transaction");
   }
 }
-var digest;
+var digest3;
 var init_run_validation = __esm({
   "src/run-validation.ts"() {
     "use strict";
-    digest = (value) => createHash2("sha256").update(value).digest("hex");
+    digest3 = (value) => createHash5("sha256").update(value).digest("hex");
   }
 });
 
@@ -169,8 +169,8 @@ var init_lifecycle_storage = __esm({
 });
 
 // src/lfs.ts
-import { createHash as createHash3, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
+import { constants as constants2 } from "node:fs";
 function checkedPointer(value) {
   if (!value || !/^[0-9a-f]{64}$/.test(value.oid) || !Number.isSafeInteger(value.size) || value.size < 0) throw new Error("invalid Git LFS object pointer");
   if (value.size === 0 && value.oid !== emptyOid) throw new Error("invalid Git LFS empty object hash");
@@ -199,19 +199,19 @@ var init_lfs = __esm({
     currentVersion = "https://git-lfs.github.com/spec/v1";
     legacyVersion = "https://hawser.github.com/spec/v1";
     alphaVersion = "http://git-media.io/v/2";
-    emptyOid = createHash3("sha256").update(Buffer.alloc(0)).digest("hex");
+    emptyOid = createHash6("sha256").update(Buffer.alloc(0)).digest("hex");
     pointerLimit = 1024;
-    noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+    noFollow = typeof constants2.O_NOFOLLOW === "number" ? constants2.O_NOFOLLOW : 0;
   }
 });
 
 // src/git-safe-status.ts
 import { spawn } from "node:child_process";
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { lstat, mkdir as mkdir2, mkdtemp, open, readFile as readFile2, readdir as readdir2, realpath, rename as rename2, rm, unlink as unlink2, utimes, writeFile as writeFile2 } from "node:fs/promises";
+import { lstat as lstat2, mkdir as mkdir4, mkdtemp, open as open4, readFile as readFile2, readdir as readdir2, realpath as realpath3, rename as rename2, rm, unlink as unlink4, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import path3 from "node:path";
+import path5 from "node:path";
 function assertMergeTreeGitVersion(value) {
   const match = /^git version (\d+)\.(\d+)\.(\d+)(?:\.[^\s]+)?\s*$/.exec(value);
   if (!match) throw new Error("cannot verify Git version; isolated LFS merge requires Git 2.43 or newer");
@@ -264,20 +264,20 @@ async function invoke(args, cwd, env, input) {
 }
 function binaryAttributeRule(relative) {
   const parts = relative.split("/");
-  if (!relative || /[\x00-\x1f\x7f\\]/.test(relative) || relative.includes("\uFFFD") || path3.isAbsolute(relative) || parts.some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) throw new Error("unsafe LFS merge path");
+  if (!relative || /[\x00-\x1f\x7f\\]/.test(relative) || relative.includes("\uFFFD") || path5.isAbsolute(relative) || parts.some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) throw new Error("unsafe LFS merge path");
   const literal = relative.replace(/[\*?\[\]]/g, (value) => `\\${value}`).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   return `"/${literal}" -merge
 `;
 }
 async function metadata(file) {
   try {
-    const info = await lstat(file, { bigint: true });
-    if (info.isSymbolicLink() || !info.isFile() || info.size > BigInt(maxMetadata) || !samePath(await realpath(file), file)) throw new Error(`unsafe Git metadata: ${file}`);
-    const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const info = await lstat2(file, { bigint: true });
+    if (info.isSymbolicLink() || !info.isFile() || info.size > BigInt(maxMetadata) || !samePath(await realpath3(file), file)) throw new Error(`unsafe Git metadata: ${file}`);
+    const handle = await open4(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     try {
       const before = await handle.stat({ bigint: true });
       if (before.dev !== info.dev || before.ino !== info.ino || before.size !== info.size || before.size > BigInt(maxMetadata)) throw new Error(`Git metadata changed while opening: ${file}`);
-      const value = await handle.readFile(), after = await handle.stat({ bigint: true }), current = await lstat(file, { bigint: true });
+      const value = await handle.readFile(), after = await handle.stat({ bigint: true }), current = await lstat2(file, { bigint: true });
       if (value.length > maxMetadata || current.isSymbolicLink() || !current.isFile() || current.dev !== before.dev || current.ino !== before.ino || current.size !== after.size || current.mtimeNs !== after.mtimeNs || current.ctimeNs !== after.ctimeNs || after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) throw new Error(`Git metadata changed while reading: ${file}`);
       return value;
     } finally {
@@ -289,10 +289,10 @@ async function metadata(file) {
   }
 }
 async function safeTempCleanup(root) {
-  if (!samePath(path3.dirname(root), tmpdir()) || !path3.basename(root).startsWith("captain-shadow-git-") || !samePath(await realpath(root), root)) throw new Error("refusing unsafe isolated Git cleanup");
+  if (!samePath(path5.dirname(root), tmpdir()) || !path5.basename(root).startsWith("captain-shadow-git-") || !samePath(await realpath3(root), root)) throw new Error("refusing unsafe isolated Git cleanup");
   async function inspect(dir) {
-    for (const entry of await readdir2(dir, { withFileTypes: true })) {
-      const child = path3.join(dir, entry.name), info = await lstat(child);
+    for (const entry2 of await readdir2(dir, { withFileTypes: true })) {
+      const child = path5.join(dir, entry2.name), info = await lstat2(child);
       if (info.isSymbolicLink()) throw new Error("refusing isolated Git cleanup containing a reparse point");
       if (info.isDirectory()) await inspect(child);
     }
@@ -345,54 +345,54 @@ function shadowConfig(raw) {
 ${values.join("")}`).join(""), fileMode };
 }
 async function withShadowGit(worktree, git2, operation) {
-  const root = path3.resolve(worktree), head = await git2(["rev-parse", "--verify", "HEAD^{commit}"], root);
+  const root = path5.resolve(worktree), head = await git2(["rev-parse", "--verify", "HEAD^{commit}"], root);
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) throw new Error("invalid Git HEAD for isolated status");
   const locations = (await git2(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path"], root)).split(/\r?\n/);
-  if (locations.length < 5 || locations.length > 6 || locations.slice(1).some((value) => !path3.isAbsolute(value))) throw new Error("invalid Git metadata paths for isolated status");
+  if (locations.length < 5 || locations.length > 6 || locations.slice(1).some((value) => !path5.isAbsolute(value))) throw new Error("invalid Git metadata paths for isolated status");
   const [objectFormat, indexValue, objectsValue, excludeValue, attributesValue, sharedPathValue] = locations;
   if (objectFormat !== "sha1" && objectFormat !== "sha256") throw new Error("unsupported Git object format");
-  const indexPath = path3.resolve(indexValue), objectDir = path3.resolve(objectsValue);
-  const objectInfo = await lstat(objectDir, { bigint: true });
-  if (objectInfo.isSymbolicLink() || !objectInfo.isDirectory() || !objectInfo.ino || !samePath(await realpath(objectDir), objectDir)) throw new Error("Git object store resolves through a reparse point or has no stable identity");
+  const indexPath = path5.resolve(indexValue), objectDir = path5.resolve(objectsValue);
+  const objectInfo = await lstat2(objectDir, { bigint: true });
+  if (objectInfo.isSymbolicLink() || !objectInfo.isDirectory() || !objectInfo.ino || !samePath(await realpath3(objectDir), objectDir)) throw new Error("Git object store resolves through a reparse point or has no stable identity");
   const assertObjectStore = async () => {
     try {
-      const current = await lstat(objectDir, { bigint: true });
-      if (current.isSymbolicLink() || !current.isDirectory() || current.dev !== objectInfo.dev || current.ino !== objectInfo.ino || !samePath(await realpath(objectDir), objectDir)) throw new Error("identity diverged");
+      const current = await lstat2(objectDir, { bigint: true });
+      if (current.isSymbolicLink() || !current.isDirectory() || current.dev !== objectInfo.dev || current.ino !== objectInfo.ino || !samePath(await realpath3(objectDir), objectDir)) throw new Error("identity diverged");
     } catch (error) {
       throw new Error("Git object store changed during isolated operation", { cause: error });
     }
   };
   const originalIndex = await metadata(indexPath);
   if (!originalIndex) throw new Error("Git index is missing; prepare an index before isolated status");
-  const sharedPath = sharedPathValue ? path3.resolve(sharedPathValue) : void 0;
-  if (sharedPath && !/^sharedindex\.[a-f0-9]{40,64}$/.test(path3.basename(sharedPath))) throw new Error("unsafe Git shared-index path");
+  const sharedPath = sharedPathValue ? path5.resolve(sharedPathValue) : void 0;
+  if (sharedPath && !/^sharedindex\.[a-f0-9]{40,64}$/.test(path5.basename(sharedPath))) throw new Error("unsafe Git shared-index path");
   const shared = sharedPath ? await metadata(sharedPath) : void 0;
   if (sharedPath && !shared) throw new Error("Git shared index is missing");
-  const excludePath = path3.resolve(excludeValue);
+  const excludePath = path5.resolve(excludeValue);
   const exclude = await metadata(excludePath);
-  const attributesPath = path3.resolve(attributesValue);
+  const attributesPath = path5.resolve(attributesValue);
   const infoAttributes = await metadata(attributesPath);
   if ((exclude?.length ?? 0) > 1024 * 1024 || (infoAttributes?.length ?? 0) > 1024 * 1024) throw new Error("Git info metadata exceeds its bounded limit");
   const blockedAttributes = Buffer.concat([infoAttributes ?? Buffer.alloc(0), Buffer.from("\n* -filter -merge\n")]);
   const { config, fileMode } = shadowConfig(await git2(["config", "--null", "--list"], root));
-  const temp = await mkdtemp(path3.join(tmpdir(), "captain-shadow-git-")), dir = path3.join(temp, "git");
+  const temp = await mkdtemp(path5.join(tmpdir(), "captain-shadow-git-")), dir = path5.join(temp, "git");
   const env = safeEnvironment();
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objectDir.replaceAll("\\", "/"));
   try {
     await invoke(["init", "--bare", "-q", `--object-format=${objectFormat}`, dir], temp, env);
-    if (config) await writeFile2(path3.join(dir, "config"), config, { flag: "a" });
-    await writeFile2(path3.join(dir, "HEAD"), `${head}
+    if (config) await writeFile2(path5.join(dir, "config"), config, { flag: "a" });
+    await writeFile2(path5.join(dir, "HEAD"), `${head}
 `);
-    await writeFile2(path3.join(dir, "index"), originalIndex);
-    if (shared && sharedPath) await writeFile2(path3.join(dir, path3.basename(sharedPath)), shared);
-    if (exclude) await writeFile2(path3.join(dir, "info", "exclude"), exclude);
-    await writeFile2(path3.join(dir, "info", "attributes"), blockedAttributes);
-    const run2 = (args, input) => invoke([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path3.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
-    await mkdir2(path3.join(temp, "hooks"));
+    await writeFile2(path5.join(dir, "index"), originalIndex);
+    if (shared && sharedPath) await writeFile2(path5.join(dir, path5.basename(sharedPath)), shared);
+    if (exclude) await writeFile2(path5.join(dir, "info", "exclude"), exclude);
+    await writeFile2(path5.join(dir, "info", "attributes"), blockedAttributes);
+    const run2 = (args, input) => invoke([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
+    await mkdir4(path5.join(temp, "hooks"));
     let expectedIndex = originalIndex;
     const checkAttributes = async (paths, attributes, cached = false) => {
       if (!attributes.length || attributes.some((name) => !/^[a-zA-Z][a-zA-Z0-9._-]*$/.test(name))) throw new Error("invalid Git attribute names");
-      const found = [], attrsPath = path3.join(dir, "info", "attributes");
+      const found = [], attrsPath = path5.join(dir, "info", "attributes");
       try {
         await writeFile2(attrsPath, infoAttributes ?? Buffer.alloc(0));
         for (const batch of paths.length ? [paths] : []) {
@@ -421,7 +421,7 @@ async function withShadowGit(worktree, git2, operation) {
       const writeEnv = { ...env, GIT_OBJECT_DIRECTORY: objectDir };
       delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
       const actual = (await invoke([`--git-dir=${dir}`, `--work-tree=${root}`, "hash-object", "-w", "--stdin"], root, writeEnv, value)).toString("ascii").trim();
-      const expected = createHash4(objectFormat).update(`blob ${value.length}\0`).update(value).digest("hex");
+      const expected = createHash7(objectFormat).update(`blob ${value.length}\0`).update(value).digest("hex");
       await assertObjectStore();
       if (actual !== expected) throw new Error("Git object write diverged");
       return actual;
@@ -444,7 +444,7 @@ Private merge preparation
       const writeEnv = { ...env, GIT_OBJECT_DIRECTORY: objectDir };
       delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
       const actual = (await invoke([`--git-dir=${dir}`, `--work-tree=${root}`, "hash-object", "-t", "commit", "-w", "--stdin"], root, writeEnv, value)).toString("ascii").trim();
-      const expected = createHash4(objectFormat).update(`commit ${value.length}\0`).update(value).digest("hex");
+      const expected = createHash7(objectFormat).update(`commit ${value.length}\0`).update(value).digest("hex");
       await assertObjectStore();
       if (actual !== expected) throw new Error("isolated merge commit object write diverged");
       return actual;
@@ -454,25 +454,25 @@ Private merge preparation
       delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
       for (const batch of batches(paths, (value) => value)) {
         await assertObjectStore();
-        await utimes(path3.join(dir, "index"), /* @__PURE__ */ new Date(1e3), /* @__PURE__ */ new Date(1e3));
-        await invoke(["--literal-pathspecs", `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path3.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "add", "--", ...batch], root, writeEnv);
+        await utimes(path5.join(dir, "index"), /* @__PURE__ */ new Date(1e3), /* @__PURE__ */ new Date(1e3));
+        await invoke(["--literal-pathspecs", `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "add", "--", ...batch], root, writeEnv);
         await assertObjectStore();
       }
     };
     const publishIndex = async () => {
       await assertObjectStore();
-      const lockPath = `${indexPath}.lock`, lock = await open(lockPath, "wx");
+      const lockPath = `${indexPath}.lock`, lock = await open4(lockPath, "wx");
       let closed = false, published = false;
       const ownedLock = await lock.stat({ bigint: true });
       try {
         const current = await metadata(indexPath);
         if (!current || !current.equals(expectedIndex) || await git2(["rev-parse", "--verify", "HEAD^{commit}"], root) !== head) throw new Error("Git HEAD or index changed before index publication");
         await run2(["update-index", "--no-split-index"]);
-        const replacement = await metadata(path3.join(dir, "index"));
+        const replacement = await metadata(path5.join(dir, "index"));
         if (!replacement) throw new Error("isolated Git index is missing");
         await lock.writeFile(replacement);
         await lock.sync();
-        const lockInfo = await lock.stat({ bigint: true }), pathInfo = await lstat(lockPath, { bigint: true });
+        const lockInfo = await lock.stat({ bigint: true }), pathInfo = await lstat2(lockPath, { bigint: true });
         const unchanged = await metadata(indexPath);
         if (pathInfo.isSymbolicLink() || pathInfo.dev !== lockInfo.dev || pathInfo.ino !== lockInfo.ino || !unchanged || !unchanged.equals(expectedIndex) || await git2(["rev-parse", "--verify", "HEAD^{commit}"], root) !== head) throw new Error("Git index authority changed during publication");
         await lock.close();
@@ -485,8 +485,8 @@ Private merge preparation
         if (!closed) await lock.close();
         if (!published) {
           try {
-            const found = await lstat(lockPath, { bigint: true });
-            if (!found.isSymbolicLink() && found.dev === ownedLock.dev && found.ino === ownedLock.ino && found.ino !== 0n) await unlink2(lockPath);
+            const found = await lstat2(lockPath, { bigint: true });
+            if (!found.isSymbolicLink() && found.dev === ownedLock.dev && found.ino === ownedLock.ino && found.ino !== 0n) await unlink4(lockPath);
           } catch (error) {
             if (error.code !== "ENOENT") throw error;
           }
@@ -507,8 +507,8 @@ Private merge preparation
       const bases = (await run2(["merge-base", "--all", ours, theirs])).toString("ascii").trim().split(/\r?\n/).filter(Boolean);
       if (!bases.length || bases.some((value) => !oidPattern.test(value))) throw new Error("isolated merge-tree requires a valid merge base");
       const snapshots = [], binary = /* @__PURE__ */ new Set();
-      for (const revision of [.../* @__PURE__ */ new Set([ours, theirs, ...bases])]) {
-        await run2(["read-tree", "--no-sparse-checkout", revision]);
+      for (const revision2 of [.../* @__PURE__ */ new Set([ours, theirs, ...bases])]) {
+        await run2(["read-tree", "--no-sparse-checkout", revision2]);
         const indexed = entries(await run2(["ls-files", "--stage", "-v", "-z"]));
         const lfs = await indexedLfs(shadow, false), selected = new Set(lfs.map((item) => item.path));
         for (const item of lfs) binary.add(item.path);
@@ -522,7 +522,7 @@ Private merge preparation
         folded.add(key);
       }
       await run2(["read-tree", "--no-sparse-checkout", ours]);
-      const attrsPath = path3.join(dir, "info", "attributes"), rules = Buffer.concat([infoAttributes ?? Buffer.alloc(0), Buffer.from(`
+      const attrsPath = path5.join(dir, "info", "attributes"), rules = Buffer.concat([infoAttributes ?? Buffer.alloc(0), Buffer.from(`
 * -filter
 ${binaryPaths.map(binaryAttributeRule).join("")}`)]);
       if (rules.length > maxOutput) throw new Error("LFS merge attribute rules exceed the bounded limit");
@@ -541,7 +541,7 @@ ${binaryPaths.map(binaryAttributeRule).join("")}`)]);
         await assertObjectStore();
         const writeEnv = { ...env, GIT_OBJECT_DIRECTORY: objectDir };
         delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
-        const result2 = await invokeResult([`--attr-source=${ours}`, `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path3.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", "merge-tree", "--write-tree", "-z", ours, theirs], root, writeEnv);
+        const result2 = await invokeResult([`--attr-source=${ours}`, `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", "merge-tree", "--write-tree", "-z", ours, theirs], root, writeEnv);
         await assertObjectStore();
         if (result2.status !== 0 && result2.status !== 1) throw new Error(`isolated Git merge-tree failed: ${result2.error}`);
         return { status: result2.status === 0 ? "clean" : "conflicts", output: result2.output, binaryPaths };
@@ -549,7 +549,7 @@ ${binaryPaths.map(binaryAttributeRule).join("")}`)]);
         await writeFile2(attrsPath, blockedAttributes);
       }
     };
-    shadow = { dir, root, indexFile: path3.join(dir, "index"), fileMode, run: run2, mergeTree, checkAttributes, writeObject, writeMergeCommit, stageFiles, publishIndex };
+    shadow = { dir, root, indexFile: path5.join(dir, "index"), fileMode, run: run2, mergeTree, checkAttributes, writeObject, writeMergeCommit, stageFiles, publishIndex };
     const result = await operation(shadow);
     await assertObjectStore();
     const finalIndex = await metadata(indexPath), finalShared = sharedPath ? await metadata(sharedPath) : void 0, finalExclude = await metadata(excludePath), finalAttributes = await metadata(attributesPath);
@@ -566,7 +566,7 @@ function entries(data, allowUnmerged = false) {
     if (!match) throw new Error("invalid Git index entry");
     if (match[4] !== "0" && !allowUnmerged) throw new Error("unmerged Git index requires explicit conflict resolution");
     const relative = match[5];
-    if (path3.isAbsolute(relative) || relative.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("unsafe Git index path");
+    if (path5.isAbsolute(relative) || relative.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("unsafe Git index path");
     result.push({ path: relative, oid: match[3], mode: match[2], flag: match[1], stage: match[4] });
   }
   return result;
@@ -590,15 +590,15 @@ function batches(items, render) {
 }
 function parsePointer(pointer, indexOid) {
   const algorithm = indexOid.length === 40 ? "sha1" : "sha256";
-  if (createHash4(algorithm).update(`blob ${pointer.length}\0`).update(pointer).digest("hex") !== indexOid) throw new Error("LFS pointer Git object hash mismatch");
-  if (pointer.length === 0) return { oid: createHash4("sha256").update(pointer).digest("hex"), size: 0 };
+  if (createHash7(algorithm).update(`blob ${pointer.length}\0`).update(pointer).digest("hex") !== indexOid) throw new Error("LFS pointer Git object hash mismatch");
+  if (pointer.length === 0) return { oid: createHash7("sha256").update(pointer).digest("hex"), size: 0 };
   const value = parseLfsPointer(pointer);
   if (!value || value.size <= 0) throw new Error("LFS index contains an invalid pointer or unsupported extension");
   return value;
 }
 async function indexedLfs(shadow, allowUnmerged) {
   const all = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
-  if (all.some((item) => item.stage !== "0" && path3.posix.basename(item.path).toLowerCase() === ".gitattributes")) throw new Error("unmerged Git attributes require explicit conflict resolution");
+  if (all.some((item) => item.stage !== "0" && path5.posix.basename(item.path).toLowerCase() === ".gitattributes")) throw new Error("unmerged Git attributes require explicit conflict resolution");
   const indexed = all.filter((item) => item.stage === "0");
   const selected = [], attributes = await shadow.checkAttributes(indexed.map((item) => item.path), ["filter"], true);
   for (let i = 0; i < indexed.length; i++) {
@@ -638,29 +638,29 @@ async function indexedLfs(shadow, allowUnmerged) {
   });
 }
 async function hydrated(root, item) {
-  const file = path3.resolve(root, ...item.path.split("/")), relative = path3.relative(root, file);
-  if (!relative || relative.startsWith(".." + path3.sep) || path3.isAbsolute(relative)) throw new Error("LFS path escapes its worktree");
+  const file = path5.resolve(root, ...item.path.split("/")), relative = path5.relative(root, file);
+  if (!relative || relative.startsWith(".." + path5.sep) || path5.isAbsolute(relative)) throw new Error("LFS path escapes its worktree");
   let info;
   try {
-    info = await lstat(file, { bigint: true });
+    info = await lstat2(file, { bigint: true });
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
     throw error;
   }
   if (info.isSymbolicLink()) throw new Error(`LFS path is a reparse point: ${item.path}`);
   if (!info.isFile()) return void 0;
-  if (!samePath(await realpath(file), file)) throw new Error(`LFS path resolves through a reparse point: ${item.path}`);
+  if (!samePath(await realpath3(file), file)) throw new Error(`LFS path resolves through a reparse point: ${item.path}`);
   if (info.size !== BigInt(item.size)) {
     if (info.size === BigInt(item.pointer.length) && (await readFile2(file)).equals(item.pointer)) throw new Error(`LFS asset is not hydrated: ${item.path}`);
     return void 0;
   }
-  const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  const handle = await open4(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
   try {
     const before = await handle.stat({ bigint: true });
     if (before.dev !== info.dev || before.ino !== info.ino || before.size !== info.size) throw new Error(`LFS input changed while opening: ${item.path}`);
-    const hash = createHash4("sha256");
+    const hash = createHash7("sha256");
     for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
-    const after = await handle.stat({ bigint: true }), current = await lstat(file, { bigint: true });
+    const after = await handle.stat({ bigint: true }), current = await lstat2(file, { bigint: true });
     if (!current.isFile() || current.isSymbolicLink() || after.size !== before.size || after.mode !== before.mode || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs || current.ino !== before.ino || current.dev !== before.dev || current.size !== after.size || current.mode !== after.mode || current.mtimeNs !== after.mtimeNs || current.ctimeNs !== after.ctimeNs) throw new Error(`LFS input changed while hashing: ${item.path}`);
     if (hash.digest("hex") !== item.oid) return void 0;
     return { path: file, dev: after.dev, ino: after.ino, size: after.size, mode: after.mode, mtimeNs: after.mtimeNs, ctimeNs: after.ctimeNs };
@@ -698,7 +698,7 @@ async function safeWorktreeQuery(worktree, git2, command) {
     return { output: await shadow.run(command), witnesses };
   });
   for (const witness of result.witnesses) {
-    const current = await lstat(witness.path, { bigint: true });
+    const current = await lstat2(witness.path, { bigint: true });
     if (!current.isFile() || current.isSymbolicLink() || current.dev !== witness.dev || current.ino !== witness.ino || current.size !== witness.size || current.mode !== witness.mode || current.mtimeNs !== witness.mtimeNs || current.ctimeNs !== witness.ctimeNs) throw new Error("LFS input changed during isolated status");
   }
   return result.output;
@@ -728,7 +728,7 @@ var init_git_safe_status = __esm({
     init_lfs();
     maxOutput = 32 * 1024 * 1024;
     maxMetadata = 32 * 1024 * 1024;
-    samePath = (a, b) => process.platform === "win32" ? path3.resolve(a).toLowerCase() === path3.resolve(b).toLowerCase() : path3.resolve(a) === path3.resolve(b);
+    samePath = (a, b) => process.platform === "win32" ? path5.resolve(a).toLowerCase() === path5.resolve(b).toLowerCase() : path5.resolve(a) === path5.resolve(b);
     safeGitStatus = async (worktree, git2) => (await safeWorktreeQuery(worktree, git2, ["status", "--porcelain", "--untracked-files=normal"])).toString("utf8").trim();
     safeGitDiffNames = async (worktree, git2) => (await safeWorktreeQuery(worktree, git2, ["diff", "--no-ext-diff", "--no-textconv", "--name-only"])).toString("utf8").trim();
     safeGitDiffHeadRaw = (worktree, git2) => safeWorktreeQuery(worktree, git2, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "HEAD"]);
@@ -778,9 +778,9 @@ var init_worktree_storage = __esm({
 // src/workspace.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile as execFile3, spawn as spawn2 } from "node:child_process";
-import { copyFile, cp, lstat as lstat2, mkdtemp as mkdtemp2, open as open2, readFile as readFile3, readdir as readdir3, realpath as realpath2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import { copyFile, cp, lstat as lstat3, mkdtemp as mkdtemp2, open as open5, readFile as readFile3, readdir as readdir3, realpath as realpath4, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import path4 from "node:path";
+import path6 from "node:path";
 import { promisify as promisify3 } from "node:util";
 function scrubbedEnvironment() {
   const env = { ...process.env };
@@ -789,8 +789,8 @@ function scrubbedEnvironment() {
 }
 async function gitControls() {
   isolatedGitControlRoot ??= (async () => {
-    const root = await mkdtemp2(path4.join(tmpdir2(), "captain-git-controls-"));
-    await writeFile3(path4.join(root, "attributes"), "");
+    const root = await mkdtemp2(path6.join(tmpdir2(), "captain-git-controls-"));
+    await writeFile3(path6.join(root, "attributes"), "");
     return root;
   })();
   return isolatedGitControlRoot;
@@ -831,7 +831,7 @@ function gitControlArgs(controls) {
     "-c",
     `core.hooksPath=${controls}`,
     "-c",
-    `core.attributesFile=${path4.join(controls, "attributes")}`,
+    `core.attributesFile=${path6.join(controls, "attributes")}`,
     "-c",
     "merge.default=text",
     "-c",
@@ -1091,9 +1091,8 @@ var init_lifecycle = __esm({
   }
 });
 
-// src/metrics/cli.ts
-import { createHash as createHash10 } from "node:crypto";
-import { parseArgs } from "node:util";
+// src/metrics/history.ts
+import { createHash as createHash3 } from "node:crypto";
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -1573,8 +1572,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path7, errorMaps, issueData } = params;
-  const fullPath = [...path7, ...issueData.path || []];
+  const { data, path: path9, errorMaps, issueData } = params;
+  const fullPath = [...path9, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -1690,11 +1689,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path7, key) {
+  constructor(parent, value, path9, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path7;
+    this._path = path9;
     this._key = key;
   }
   get path() {
@@ -5243,9 +5242,15 @@ var observationSchema = external_exports.discriminatedUnion("kind", [span, usage
 function attemptKey(reference) {
   return JSON.stringify([reference.repository, reference.taskId, reference.runId, reference.attemptId, reference.revision]);
 }
-function observationKey(value, id2 = value.id, producer = value.producer.name) {
-  return JSON.stringify([attemptKey(value.reference), producer, id2]);
+function observationKey(value, id5 = value.id, producer = value.producer.name) {
+  return JSON.stringify([attemptKey(value.reference), producer, id5]);
 }
+
+// src/metrics/history-checkpoint.ts
+import { createHash as createHash2, randomUUID } from "node:crypto";
+import { link as link2, lstat, mkdir as mkdir2, open as open2, opendir, realpath, unlink as unlink2 } from "node:fs/promises";
+import path2 from "node:path";
+init_authority();
 
 // src/metrics/dependencies.ts
 function validParents(timed, lookup, diagnostic) {
@@ -5287,7 +5292,7 @@ function validParents(timed, lookup, diagnostic) {
         current = next;
       }
     }
-    for (const entry of chain) visited.add(entry);
+    for (const entry2 of chain) visited.add(entry2);
   }
   return parents;
 }
@@ -5296,7 +5301,7 @@ function dependencyTime(timed, lookup, diagnostic) {
   const indegree = new Map(timed.map((value) => [value.key, 0]));
   for (const node of timed) {
     const keys = /* @__PURE__ */ new Set([
-      ...(node.span.dependsOn ?? []).map((id2) => observationKey(node.span, id2)),
+      ...(node.span.dependsOn ?? []).map((id5) => observationKey(node.span, id5)),
       ...(node.span.dependencyRefs ?? []).map((ref) => observationKey(node.span, ref.id, ref.producer))
     ]);
     for (const key of keys) {
@@ -5388,21 +5393,21 @@ function wallTotals(points, totals) {
   const activeKnown = activities.some((activity) => active(activity) && totals[activity].wallSamples);
   let activeWallMs = activeKnown ? 0 : null, overlapMs = activeKnown ? 0 : null;
   let waitingOverlapWithWorkMs = totals.waiting.wallSamples && activeKnown ? 0 : null;
-  const open5 = /* @__PURE__ */ new Map();
+  const open7 = /* @__PURE__ */ new Map();
   let previous = 0;
   for (const { at, activity, change } of points.sort((a, b) => a.at - b.at)) {
     const elapsed = at - previous;
-    if (elapsed && open5.size) {
+    if (elapsed && open7.size) {
       let activeCount = 0;
-      for (const [name, concurrent] of open5) if (active(name)) activeCount += concurrent;
+      for (const [name, concurrent] of open7) if (active(name)) activeCount += concurrent;
       if (activeCount) activeWallMs += elapsed;
       if (activeCount > 1) overlapMs += elapsed;
-      if (activeCount && open5.has("waiting")) waitingOverlapWithWorkMs += elapsed;
-      if (open5.size === 1) totals[open5.keys().next().value].exclusiveMs += elapsed;
+      if (activeCount && open7.has("waiting")) waitingOverlapWithWorkMs += elapsed;
+      if (open7.size === 1) totals[open7.keys().next().value].exclusiveMs += elapsed;
     }
-    const count2 = (open5.get(activity) ?? 0) + change;
-    if (count2) open5.set(activity, count2);
-    else open5.delete(activity);
+    const count4 = (open7.get(activity) ?? 0) + change;
+    if (count4) open7.set(activity, count4);
+    else open7.delete(activity);
     previous = at;
   }
   return { activeWallMs, overlapMs, waitingOverlapWithWorkMs };
@@ -5590,9 +5595,9 @@ function summarizeBottlenecks(timing) {
 }
 function summarizeActivity(timing) {
   const activity = timing.filter(({ span: span2 }) => span2.timingRole !== "envelope");
-  const dimension = (name, key) => group(activity, (value) => JSON.stringify([key(value), value.span.activity])).map(([bucket, values]) => ({
+  const dimension = (name, key) => group(activity, (value) => JSON.stringify([key(value), value.span.activity])).map(([bucket2, values]) => ({
     dimension: name,
-    key: bucket,
+    key: bucket2,
     population: values.length,
     retries: values.filter((value) => value.span.retry).length,
     process: distribution(values.flatMap((value) => value.process ?? []))
@@ -5607,18 +5612,18 @@ function summarizeActivity(timing) {
 }
 
 // src/metrics/aggregate.ts
-function isSpanClosure(open5, closed) {
-  if (open5.kind !== "span" || closed.kind !== "span" || open5.outcome !== "open" || closed.outcome === "open" || !open5.timestamp || !closed.timestamp || closed.end === void 0 && closed.elapsedMs === void 0 || open5.elapsedMs !== void 0) return false;
-  if (open5.timestamp !== closed.timestamp && open5.producer.name !== "captain-metrics-capture") return false;
+function isSpanClosure(open7, closed) {
+  if (open7.kind !== "span" || closed.kind !== "span" || open7.outcome !== "open" || closed.outcome === "open" || !open7.timestamp || !closed.timestamp || closed.end === void 0 && closed.elapsedMs === void 0 || open7.elapsedMs !== void 0) return false;
+  if (open7.timestamp !== closed.timestamp && open7.producer.name !== "captain-metrics-capture") return false;
   const facts = (span2) => {
-    const { outcome, timestamp: timestamp4, end, elapsedMs, evidence, wallClock, ...identity } = span2;
+    const { outcome, timestamp: timestamp5, end, elapsedMs, evidence, wallClock, ...identity } = span2;
     return JSON.stringify({
       ...identity,
       authority: evidence.authority,
       wallClock: span2.producer.name === "captain-metrics-capture" ? void 0 : wallClock
     });
   };
-  return facts(open5) === facts(closed);
+  return facts(open7) === facts(closed);
 }
 function normalizeObservations(input, diagnostic) {
   if (input.length > maxObservations) throw new Error("observation limit exceeded");
@@ -5723,17 +5728,17 @@ function rollups(tasks) {
       stratum: strata
     };
     for (const [dimension, keys] of Object.entries(dimensions)) {
-      const bucket = cohorts[dimension] ??= /* @__PURE__ */ new Map();
+      const bucket2 = cohorts[dimension] ??= /* @__PURE__ */ new Map();
       for (const key of new Set(keys.length ? keys : ["unknown"])) {
-        const members = bucket.get(key) ?? [];
+        const members = bucket2.get(key) ?? [];
         members.push(task2);
-        bucket.set(key, members);
+        bucket2.set(key, members);
       }
     }
   }
-  return Object.fromEntries(Object.entries(cohorts).map(([dimension, bucket]) => [
+  return Object.fromEntries(Object.entries(cohorts).map(([dimension, bucket2]) => [
     dimension,
-    [...bucket].sort(([a], [b]) => a.localeCompare(b)).map(([key, members]) => ({
+    [...bucket2].sort(([a], [b]) => a.localeCompare(b)).map(([key, members]) => ({
       key,
       population: members.length,
       ...cohortResults(dimension, key, members)
@@ -5812,19 +5817,195 @@ function aggregateMetrics(input, authenticatedCaptain = []) {
   };
 }
 
-// src/metrics/captain-adapter.ts
-init_authority();
-init_lifecycle();
-init_run_validation();
-import { createHash as createHash5 } from "node:crypto";
-import { opendir } from "node:fs/promises";
-import path5 from "node:path";
+// src/metrics/history-measurements.ts
+var maxNamedPhases = 16;
+var maxUsageGroups = 8;
+var count2 = external_exports.number().int().min(0).max(maxObservations);
+var maximum = Number.MAX_SAFE_INTEGER;
+var id2 = external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+#-]{0,179}$/);
+var timingTotal = external_exports.object({
+  samples: count2,
+  total: external_exports.number().finite().min(0).max(maximum).nullable(),
+  overflow: external_exports.boolean()
+}).strict();
+var timingRow = external_exports.object({
+  activity: external_exports.enum(activities),
+  observations: count2,
+  elapsedMs: timingTotal,
+  processMs: timingTotal
+}).strict();
+var phaseRow = timingRow.extend({ phase: id2 }).strict();
+var tokenTotal = external_exports.object({
+  tokens: external_exports.number().int().min(0).max(maximum).nullable(),
+  observed: count2,
+  missing: count2,
+  overflow: external_exports.boolean()
+}).strict();
+var usageFields = ["input", "output", "cachedInput", "cacheWrite", "reasoningOutput"];
+var usageRow = external_exports.object({
+  provider: id2,
+  model: id2.nullable(),
+  observations: count2,
+  tokens: external_exports.object({
+    input: tokenTotal,
+    output: tokenTotal,
+    cachedInput: tokenTotal,
+    cacheWrite: tokenTotal,
+    reasoningOutput: tokenTotal
+  }).strict()
+}).strict();
+var historyMeasurementsSchema = external_exports.object({
+  scopeCount: external_exports.literal(1),
+  processMs: timingTotal,
+  activities: external_exports.array(timingRow).max(activities.length),
+  phases: external_exports.array(phaseRow).max(maxNamedPhases),
+  usage: external_exports.array(usageRow).max(maxUsageGroups),
+  omittedPhaseGroups: count2,
+  omittedUsageGroups: count2,
+  omittedUsageObservations: count2
+}).strict();
+var emptyTime = () => ({ samples: 0, total: null, overflow: false });
+var emptyTokens = () => ({ tokens: null, observed: 0, missing: 0, overflow: false });
+function addTime(sum, next) {
+  sum.samples += next.samples;
+  if (sum.overflow || next.overflow || (sum.total ?? 0) + (next.total ?? 0) > maximum) {
+    sum.overflow = true;
+    sum.total = null;
+  } else if (next.total !== null) {
+    sum.total = (sum.total ?? 0) + next.total;
+  }
+}
+function sampleTime(sum, time) {
+  if (time == null) return;
+  addTime(sum, { samples: 1, total: time, overflow: false });
+}
+function addTimingRow(target, key, next) {
+  const row = target.get(key) ?? { ...next, observations: 0, elapsedMs: emptyTime(), processMs: emptyTime() };
+  row.observations += next.observations;
+  addTime(row.elapsedMs, next.elapsedMs);
+  addTime(row.processMs, next.processMs);
+  target.set(key, row);
+}
+function newHistoryMeasurements() {
+  return {
+    scopeCount: 0,
+    processMs: emptyTime(),
+    activities: /* @__PURE__ */ new Map(),
+    phases: /* @__PURE__ */ new Map(),
+    usage: /* @__PURE__ */ new Map(),
+    omittedPhaseGroups: 0,
+    omittedUsageGroups: 0,
+    omittedUsageObservations: 0
+  };
+}
+function addHistoryMeasurements(sum, next) {
+  sum.scopeCount += next.scopeCount;
+  addTime(sum.processMs, next.processMs);
+  sum.omittedPhaseGroups += next.omittedPhaseGroups;
+  sum.omittedUsageGroups += next.omittedUsageGroups;
+  sum.omittedUsageObservations += next.omittedUsageObservations;
+  for (const row of next.activities) addTimingRow(sum.activities, row.activity, row);
+  for (const row of next.phases) addTimingRow(sum.phases, JSON.stringify([row.activity, row.phase]), row);
+  for (const row of next.usage) {
+    const key = JSON.stringify([row.provider, row.model]);
+    const prior = sum.usage.get(key) ?? {
+      provider: row.provider,
+      model: row.model,
+      observations: 0,
+      tokens: {
+        input: emptyTokens(),
+        output: emptyTokens(),
+        cachedInput: emptyTokens(),
+        cacheWrite: emptyTokens(),
+        reasoningOutput: emptyTokens()
+      }
+    };
+    prior.observations += row.observations;
+    for (const field of usageFields) {
+      const sample = row.tokens[field], total = prior.tokens[field];
+      total.observed += sample.observed;
+      total.missing += sample.missing;
+      const combined = (total.tokens ?? 0) + (sample.tokens ?? 0);
+      total.overflow ||= sample.overflow || !Number.isSafeInteger(combined);
+      if (total.overflow) total.tokens = null;
+      else if (sample.tokens !== null) total.tokens = combined;
+    }
+    sum.usage.set(key, prior);
+  }
+}
+function historyMeasurementReport(sum) {
+  const { activities: activityRows, phases: phases2, usage: usage2, ...totals } = sum;
+  return {
+    timeBasis: "cumulative-per-source-scope",
+    activeWallMs: null,
+    overlapMs: null,
+    ...totals,
+    activities: activities.flatMap((activity) => {
+      const row = activityRows.get(activity);
+      return row ? [row] : [];
+    }),
+    phases: [...phases2.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value),
+    usage: [...usage2.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value)
+  };
+}
+function measureHistoryScope(observations) {
+  const spans = observations.filter((item) => item.kind === "span");
+  const messages = observations.filter((item) => item.kind === "usage");
+  const accounted = accountSpans(spans, () => {
+  });
+  const activity = /* @__PURE__ */ new Map();
+  const phases2 = /* @__PURE__ */ new Map();
+  let wallObservations = 0, elapsedObservations = 0, retries = 0;
+  for (const { span: span2, interval, elapsed, key } of accounted.timed) {
+    if (interval) wallObservations++;
+    if (elapsed !== void 0) elapsedObservations++;
+    if (span2.retry) retries++;
+    const process2 = accounted.processBySpan.get(key);
+    const measurements2 = { activity: span2.activity, observations: 1, elapsedMs: emptyTime(), processMs: emptyTime() };
+    sampleTime(measurements2.elapsedMs, elapsed);
+    sampleTime(measurements2.processMs, process2);
+    if (span2.timingRole !== "envelope") addTimingRow(activity, span2.activity, measurements2);
+    if (span2.phase) {
+      const grouped = JSON.stringify([span2.activity, span2.phase]);
+      addTimingRow(phases2, grouped, { ...measurements2, phase: span2.phase });
+    }
+  }
+  const processMs = emptyTime();
+  sampleTime(processMs, accounted.processMs);
+  const rankedPhases = [...phases2.entries()].sort(([ak, a], [bk, b]) => (b.elapsedMs.total ?? -1) - (a.elapsedMs.total ?? -1) || b.observations - a.observations || ak.localeCompare(bk));
+  const rankedUsage = usageSummary(messages).sort((a, b) => b.observations - a.observations || a.provider.localeCompare(b.provider) || (a.model ?? "").localeCompare(b.model ?? ""));
+  const measurements = {
+    scopeCount: 1,
+    processMs,
+    activities: activities.flatMap((name) => {
+      const row = activity.get(name);
+      return row ? [row] : [];
+    }),
+    phases: rankedPhases.slice(0, maxNamedPhases).map(([, row]) => row),
+    usage: rankedUsage.slice(0, maxUsageGroups).map((row) => ({
+      provider: row.provider,
+      model: row.model,
+      observations: row.observations,
+      tokens: {
+        input: row.tokens.input,
+        output: row.tokens.output,
+        cachedInput: row.tokens.cachedInput,
+        cacheWrite: row.tokens.cacheWrite,
+        reasoningOutput: row.tokens.reasoningOutput
+      }
+    })),
+    omittedPhaseGroups: Math.max(0, rankedPhases.length - maxNamedPhases),
+    omittedUsageGroups: Math.max(0, rankedUsage.length - maxUsageGroups),
+    omittedUsageObservations: rankedUsage.slice(maxUsageGroups).reduce((total, row) => total + row.observations, 0)
+  };
+  return { measurements, wallObservations, elapsedObservations, retries };
+}
 
 // src/metrics/input.ts
-import { constants as constants2 } from "node:fs";
-import { open as open3 } from "node:fs/promises";
-async function readMetricsInput(path7, limit = maxSourceBytes, preserveBom = false) {
-  const file = await open3(path7, constants2.O_RDONLY | constants2.O_NONBLOCK);
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+async function readMetricsInput(path9, limit = maxSourceBytes, preserveBom = false) {
+  const file = await open(path9, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const metadata2 = await file.stat();
     if (!metadata2.isFile() || metadata2.size > limit) throw new Error("metrics input must be a bounded regular file");
@@ -5856,18 +6037,18 @@ function readBundle(text) {
 }
 function combineInputDiagnostics(notes) {
   const counts = /* @__PURE__ */ new Map();
-  for (const { code, count: count2 } of notes) {
-    counts.set(code, Math.min(Number.MAX_SAFE_INTEGER, (counts.get(code) ?? 0) + count2));
+  for (const { code, count: count4 } of notes) {
+    counts.set(code, Math.min(Number.MAX_SAFE_INTEGER, (counts.get(code) ?? 0) + count4));
   }
-  return [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([code, count2]) => ({ code, count: count2 }));
+  return [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([code, count4]) => ({ code, count: count4 }));
 }
 async function readBundles(paths) {
   if (!paths.length || paths.length > 16) throw new Error("select between one and sixteen input files");
   const observations = [];
   const diagnostics = [];
   let remaining = maxSourceBytes, invalidRecords = 0, scanned = 0;
-  for (const path7 of paths) {
-    const source = await readMetricsInput(path7, remaining, true);
+  for (const path9 of paths) {
+    const source = await readMetricsInput(path9, remaining, true);
     remaining -= Buffer.byteLength(source);
     const next = readBundle(source.replace(/^\uFEFF/, ""));
     scanned += next.observations.length;
@@ -5883,29 +6064,880 @@ async function readBundles(paths) {
   return { observations, diagnostics: combineInputDiagnostics(diagnostics) };
 }
 
+// src/metrics/history-checkpoint.ts
+var bucket = "metrics-history-projections-v1";
+var directoryName = "history-v1";
+var maxCheckpointBytes = 32 * 1024;
+var id3 = external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+#-]{0,179}$/);
+var sequence = external_exports.number().int().positive().safe();
+var count3 = external_exports.number().int().min(0).max(maxObservations);
+var timestamp2 = external_exports.string().datetime({ offset: true }).refine((value) => Number.isFinite(Date.parse(value))).transform((value) => new Date(value).toISOString());
+var sha256 = external_exports.string().regex(/^[a-f0-9]{64}$/);
+var metadataSchema = external_exports.object({
+  reference: metricsReference,
+  sourceId: id3,
+  generation: sequence,
+  observedAt: timestamp2.optional(),
+  evidenceId: id3,
+  captainIntentId: external_exports.string().regex(/^intent-[A-Za-z0-9][A-Za-z0-9-]{0,100}$/).optional()
+}).strict();
+var coverageSchema = external_exports.object({
+  inputObservations: count3,
+  observations: count3,
+  wallObservations: count3,
+  elapsedObservations: count3,
+  retries: count3,
+  duplicateObservations: count3,
+  conflictingIdentities: count3,
+  invalidObservations: count3,
+  portableTaskClaims: count3
+}).strict();
+var checkpointSchema = metadataSchema.extend({
+  schemaVersion: external_exports.literal(1),
+  coverage: coverageSchema,
+  measurements: historyMeasurementsSchema.optional()
+}).strict().refine(({ coverage }) => {
+  const {
+    inputObservations,
+    observations,
+    wallObservations,
+    elapsedObservations,
+    retries,
+    duplicateObservations,
+    conflictingIdentities,
+    invalidObservations,
+    portableTaskClaims
+  } = coverage;
+  return wallObservations <= elapsedObservations && elapsedObservations <= observations && retries <= observations && observations + duplicateObservations + 2 * conflictingIdentities + invalidObservations + portableTaskClaims <= inputObservations;
+}, "History checkpoint coverage is inconsistent.");
+var markerSchema = metadataSchema.extend({
+  schemaVersion: external_exports.literal(1),
+  projectionId: sha256
+}).strict();
+function digest(value) {
+  return createHash2("sha256").update(JSON.stringify(value)).digest("hex");
+}
+function storageError(error, code) {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === code);
+}
+function scopeOf(snapshot) {
+  const { repository, taskId, runId } = snapshot.reference;
+  return "projectionId" in snapshot ? digest(["signed-run", repository, taskId ?? null, runId, snapshot.sourceId]) : digest(["source", attemptKey(snapshot.reference), snapshot.sourceId]);
+}
+function buildHistoryCheckpoint(input, metadata2) {
+  if (input.length > maxObservations) throw new Error("History source observation limit exceeded.");
+  const bound = metadataSchema.parse(metadata2);
+  const expected = attemptKey(bound.reference);
+  const coverage = {
+    inputObservations: input.length,
+    observations: 0,
+    wallObservations: 0,
+    elapsedObservations: 0,
+    retries: 0,
+    duplicateObservations: 0,
+    conflictingIdentities: 0,
+    invalidObservations: 0,
+    portableTaskClaims: 0
+  };
+  const selected = [];
+  for (const item of input) {
+    const parsed = observationSchema.safeParse(item);
+    if (!parsed.success) {
+      coverage.invalidObservations++;
+      continue;
+    }
+    if (attemptKey(parsed.data.reference) !== expected) throw new Error("History source contains another workload scope.");
+    if (parsed.data.kind === "task") coverage.portableTaskClaims++;
+    else selected.push(parsed.data);
+  }
+  const normalized = normalizeObservations(selected, () => {
+  });
+  coverage.observations = normalized.observations.length;
+  coverage.duplicateObservations = normalized.duplicates;
+  coverage.conflictingIdentities = normalized.conflictedIdentities;
+  const { measurements, ...timingCoverage } = measureHistoryScope(normalized.observations);
+  return { schemaVersion: 1, ...bound, coverage: { ...coverage, ...timingCoverage }, measurements };
+}
+function versionName(generation) {
+  return String(generation).padStart(16, "0") + ".json";
+}
+async function safeDirectory(directory) {
+  const metadata2 = await lstat(directory);
+  const canonical = await realpath(directory);
+  if (!metadata2.isDirectory() || metadata2.isSymbolicLink() || path2.relative(directory, canonical) !== "") {
+    throw new Error("History storage must use real directories.");
+  }
+}
+async function ensureDirectory(directory) {
+  await mkdir2(directory, { recursive: true, mode: 448 });
+  await safeDirectory(directory);
+}
+async function syncDirectory(directory) {
+  if (process.platform === "win32") return;
+  const handle = await open2(directory, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+async function publishSnapshot(directory, snapshot) {
+  const root = path2.join(path2.resolve(directory), directoryName);
+  await ensureDirectory(root);
+  const scope = path2.join(root, scopeOf(snapshot));
+  await ensureDirectory(scope);
+  const target = path2.join(scope, versionName(snapshot.generation));
+  const staged = path2.join(scope, "pending-" + randomUUID() + ".tmp");
+  const payload = JSON.stringify(snapshot) + "\n";
+  if (Buffer.byteLength(payload, "utf8") > maxCheckpointBytes) throw new Error("History checkpoint exceeds its byte bound.");
+  const handle = await open2(staged, "wx", 384);
+  try {
+    try {
+      await handle.writeFile(payload, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await link2(staged, target);
+      await syncDirectory(scope);
+      await syncDirectory(root);
+      return { status: "created", path: target };
+    } catch (error) {
+      if (!storageError(error, "EEXIST")) throw error;
+      if ((await lstat(target)).isSymbolicLink() || await readMetricsInput(target, maxCheckpointBytes) !== payload) {
+        throw new Error("History checkpoint conflicts with an existing generation.");
+      }
+      return { status: "replayed", path: target };
+    }
+  } finally {
+    await unlink2(staged);
+  }
+}
+async function writeHistoryCheckpoint(directory, checkpoint) {
+  return publishSnapshot(directory, checkpointSchema.parse(checkpoint));
+}
+function exactHistoryBoundary(value) {
+  return value.kind === "task" && value.producer.name === "captain" && value.confidence === "exact" && value.evidence.authority === "captain";
+}
+function projectionForRun(marker, authenticated) {
+  const { repository, taskId, runId } = marker.reference;
+  if (!taskId || authenticated.length < 1 || authenticated.length > 16) {
+    throw new Error("History task projection requires a known task and one to sixteen exact Captain boundaries.");
+  }
+  const boundaries = /* @__PURE__ */ new Map();
+  const offered = authenticated.map((value) => observationSchema.parse(value));
+  for (const value of offered) {
+    if (!exactHistoryBoundary(value) || value.reference.repository !== repository || value.reference.taskId !== taskId || value.reference.runId !== runId) {
+      throw new Error("History task projection contains an unverified or mismatched boundary.");
+    }
+    if ((value.outcome === "accepted" || value.outcome === "cancelled") && (value.reference.revision !== marker.reference.revision || value.reference.attemptId !== marker.reference.attemptId)) {
+      throw new Error("History task projection does not match the terminal revision.");
+    }
+    const key = observationKey(value);
+    const prior = boundaries.get(key);
+    if (prior && JSON.stringify(prior) !== JSON.stringify(value)) {
+      throw new Error("History task projection contains conflicting exact boundaries.");
+    }
+    boundaries.set(key, value);
+  }
+  return [...boundaries.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, boundary]) => boundary);
+}
+async function readHistoryTaskMarker(authorityRoot, marker) {
+  const payload = await readAuthorizedReadOnly(
+    authorityRoot,
+    bucket,
+    marker.projectionId,
+    (file, kind) => readMetricsInput(file, kind === "key" ? 256 : 65536)
+  );
+  if (payload.schemaVersion !== 1 || payload.markerDigest !== digest(marker)) {
+    throw new Error("History task projection does not match its persisted scope and generation.");
+  }
+  return projectionForRun(marker, payload.boundaries);
+}
+async function readLatest(scope, scopeId) {
+  const directory = await opendir(scope);
+  let latest;
+  let versions = 0;
+  for await (const entry2 of directory) {
+    if (!/^\d{16}\.json$/.test(entry2.name)) continue;
+    versions++;
+    if (!latest || entry2.name > latest) latest = entry2.name;
+  }
+  if (!latest) return { superseded: 0 };
+  const superseded = versions - 1;
+  try {
+    const target = path2.join(scope, latest);
+    if ((await lstat(target)).isSymbolicLink()) throw new Error("History snapshots must be regular files.");
+    const payload = JSON.parse(await readMetricsInput(target, maxCheckpointBytes));
+    const snapshot = external_exports.union([checkpointSchema, markerSchema]).parse(payload);
+    if (scopeOf(snapshot) !== scopeId || versionName(snapshot.generation) !== latest) {
+      throw new Error("History snapshot does not match its storage scope.");
+    }
+    return { snapshot, superseded };
+  } catch {
+    return { superseded, issue: "unreadable-latest-snapshot" };
+  }
+}
+async function* readHistorySnapshots(directory) {
+  const root = path2.join(path2.resolve(directory), directoryName);
+  try {
+    await safeDirectory(root);
+  } catch (error) {
+    if (storageError(error, "ENOENT")) return;
+    throw error;
+  }
+  const dir = await opendir(root);
+  for await (const entry2 of dir) {
+    if (!/^[a-f0-9]{64}$/.test(entry2.name)) continue;
+    if (!entry2.isDirectory() || entry2.isSymbolicLink()) {
+      yield { superseded: 0, issue: "invalid-history-scope" };
+      continue;
+    }
+    try {
+      yield await readLatest(path2.join(root, entry2.name), entry2.name);
+    } catch {
+      yield { superseded: 0, issue: "unreadable-latest-snapshot" };
+    }
+  }
+}
+
+// src/metrics/history.ts
+function taskKey(reference) {
+  return reference.taskId ? JSON.stringify([reference.repository, reference.taskId]) : void 0;
+}
+function runAttemptKey(reference) {
+  return JSON.stringify([reference.repository, reference.taskId, reference.runId, reference.attemptId]);
+}
+function addReference(tasks, reference) {
+  const key = taskKey(reference);
+  if (!key) return void 0;
+  const task2 = tasks.get(key) ?? {
+    repository: reference.repository,
+    attempts: /* @__PURE__ */ new Set(),
+    milestones: /* @__PURE__ */ new Set(),
+    milestonesByRevision: /* @__PURE__ */ new Map(),
+    boundaries: /* @__PURE__ */ new Map(),
+    measurements: newHistoryMeasurements()
+  };
+  task2.attempts.add(runAttemptKey(reference));
+  if (reference.milestone) {
+    task2.milestones.add(reference.milestone);
+    const scope = attemptKey(reference);
+    const milestones = task2.milestonesByRevision.get(scope) ?? /* @__PURE__ */ new Set();
+    milestones.add(reference.milestone);
+    task2.milestonesByRevision.set(scope, milestones);
+  }
+  tasks.set(key, task2);
+  return key;
+}
+function firstKnown(values) {
+  return [...values].sort((a, b) => {
+    const time = (a.timestamp ?? "\uFFFF").localeCompare(b.timestamp ?? "\uFFFF");
+    return time || observationKey(a).localeCompare(observationKey(b));
+  })[0];
+}
+function summarizeTask(task2, issue) {
+  const boundaries = [...task2.boundaries.values()].filter((value) => value !== null);
+  const start = firstKnown(boundaries.filter((value) => value.outcome === "approved-start"));
+  const accepted = firstKnown(boundaries.filter((value) => value.outcome === "accepted"));
+  const cancelled = firstKnown(boundaries.filter((value) => value.outcome === "cancelled"));
+  const terminal = accepted ?? cancelled;
+  const outcome = accepted ? "accepted" : cancelled ? "cancelled" : boundaries.length ? "unfinished" : "unverified";
+  let leadTimeMs;
+  if (start?.timestamp && accepted?.timestamp) {
+    const elapsed = Date.parse(accepted.timestamp) - Date.parse(start.timestamp);
+    if (elapsed >= 0) leadTimeMs = elapsed;
+    else issue("reversed-task-boundaries");
+  }
+  const boundMilestones = terminal && task2.milestonesByRevision.get(attemptKey(terminal.reference));
+  const knownMilestones = boundMilestones?.size ? boundMilestones : task2.milestones;
+  const trustedMilestone = terminal?.reference.milestone ?? (!terminal ? start?.reference.milestone : void 0);
+  const milestone = trustedMilestone ?? (knownMilestones.size === 1 ? [...knownMilestones][0] : "unknown");
+  if (!trustedMilestone && knownMilestones.size > 1) issue("conflicting-milestone");
+  return {
+    repository: task2.repository,
+    milestone,
+    outcome,
+    leadTimeMs,
+    approvedStartDayUtc: start?.timestamp?.slice(0, 10) ?? "unknown",
+    terminalDayUtc: terminal?.timestamp?.slice(0, 10) ?? "unknown"
+  };
+}
+function emptyCounts() {
+  return { population: 0, accepted: 0, cancelled: 0, unfinished: 0, unverified: 0 };
+}
+function sourceKey(reference, sourceId) {
+  return JSON.stringify([attemptKey(reference), sourceId]);
+}
+function fingerprint(value) {
+  const encoded = JSON.stringify(value, (_key, part) => {
+    if (!part || typeof part !== "object" || Array.isArray(part)) return part;
+    return Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  });
+  return createHash3("sha256").update(encoded).digest("hex");
+}
+function sourceSummary(snapshot) {
+  const { observations, wallObservations, elapsedObservations, retries } = snapshot.coverage;
+  return fingerprint([snapshot.reference, observations, wallObservations, elapsedObservations, retries, snapshot.measurements]);
+}
+function boundaryTime(boundary) {
+  return boundary.timestamp && new Date(boundary.timestamp).toISOString();
+}
+function portableSource(records, sourceId) {
+  const { reference } = records[0];
+  const scopeReference = fingerprint(reference);
+  let latest = -Infinity;
+  for (const record2 of records) {
+    if (fingerprint(record2.reference) !== scopeReference) return void 0;
+    const endpoint = record2.kind === "span" ? record2.end ?? record2.timestamp : record2.timestamp;
+    if (endpoint) latest = Math.max(latest, Date.parse(endpoint));
+  }
+  const snapshot = buildHistoryCheckpoint(records, {
+    reference,
+    sourceId,
+    generation: 1,
+    evidenceId: sourceId,
+    observedAt: Number.isFinite(latest) ? new Date(latest).toISOString() : void 0
+  });
+  if (snapshot.coverage.conflictingIdentities) return void 0;
+  const contents = fingerprint([...new Set(records.map(fingerprint))].sort());
+  return { snapshot, contents };
+}
+async function readHistoryReport(directory, options = {}) {
+  const tasks = /* @__PURE__ */ new Map();
+  const measurements = newHistoryMeasurements();
+  const locators = /* @__PURE__ */ new Map();
+  const diagnostics = /* @__PURE__ */ new Map();
+  const issue = (code) => diagnostics.set(code, (diagnostics.get(code) ?? 0) + 1);
+  const coverage = {
+    latestSourceSnapshots: 0,
+    latestTaskMarkers: 0,
+    supersededSnapshots: 0,
+    unreadableLatestSnapshots: 0,
+    unassociatedSourceSnapshots: 0,
+    inputObservations: 0,
+    observations: 0,
+    wallObservations: 0,
+    elapsedObservations: 0,
+    retries: 0,
+    duplicateObservations: 0,
+    conflictingIdentities: 0,
+    invalidObservations: 0,
+    portableTaskClaims: 0,
+    attempts: 0,
+    verifiedTaskBoundaries: 0,
+    verifiedTaskMarkers: 0,
+    verifiedLeadTime: 0
+  };
+  let firstObservedAt = null, lastObservedAt = null;
+  const localSources = options.portable ? /* @__PURE__ */ new Map() : void 0;
+  function useBoundary(raw, allowedRuns) {
+    const normalized = observationSchema.safeParse(raw);
+    if (!normalized.success || !exactHistoryBoundary(normalized.data)) return;
+    const boundary = normalized.data;
+    const key = taskKey(boundary.reference);
+    if (!key || allowedRuns && !allowedRuns.has(JSON.stringify([key, boundary.reference.runId]))) return;
+    addReference(tasks, boundary.reference);
+    const task2 = tasks.get(key);
+    boundary.timestamp = boundaryTime(boundary);
+    const identity = observationKey(boundary);
+    const previous = task2.boundaries.get(identity);
+    if (previous === null) return;
+    if (previous && (previous.outcome !== boundary.outcome || previous.timestamp !== boundary.timestamp || previous.reference.milestone !== boundary.reference.milestone)) {
+      task2.boundaries.set(identity, null);
+      issue("conflicting-task-boundary");
+      return;
+    }
+    if (!previous || JSON.stringify(boundary.evidence) < JSON.stringify(previous.evidence)) {
+      task2.boundaries.set(identity, boundary);
+    }
+  }
+  function observeAt(observedAt) {
+    if (!observedAt) return;
+    if (!firstObservedAt || observedAt < firstObservedAt) firstObservedAt = observedAt;
+    if (!lastObservedAt || observedAt > lastObservedAt) lastObservedAt = observedAt;
+  }
+  function useSource(snapshot, key) {
+    coverage.latestSourceSnapshots++;
+    if (!key) coverage.unassociatedSourceSnapshots++;
+    if (snapshot.measurements) {
+      addHistoryMeasurements(measurements, snapshot.measurements);
+      if (key) addHistoryMeasurements(tasks.get(key).measurements, snapshot.measurements);
+    }
+    for (const field of Object.keys(snapshot.coverage)) {
+      coverage[field] += snapshot.coverage[field];
+    }
+  }
+  for await (const result of readHistorySnapshots(directory)) {
+    coverage.supersededSnapshots += result.superseded;
+    if (result.issue) {
+      coverage.unreadableLatestSnapshots++;
+      issue(result.issue);
+    }
+    const snapshot = result.snapshot;
+    if (!snapshot) continue;
+    observeAt(snapshot.observedAt);
+    const key = addReference(tasks, snapshot.reference);
+    const { repository, runId } = snapshot.reference;
+    if (options.loadCaptain && key && snapshot.captainIntentId) {
+      const locator = { repository, intentId: snapshot.captainIntentId };
+      const locatorKey = JSON.stringify(locator);
+      const item = locators.get(locatorKey) ?? { locator, allowedRuns: /* @__PURE__ */ new Set() };
+      item.allowedRuns.add(JSON.stringify([key, runId]));
+      locators.set(locatorKey, item);
+    }
+    if ("projectionId" in snapshot) {
+      coverage.latestTaskMarkers++;
+      if (!options.authorityRoot) {
+        issue("unverified-task-projection");
+        continue;
+      }
+      try {
+        const boundaries = await readHistoryTaskMarker(options.authorityRoot, snapshot);
+        for (const boundary of boundaries) useBoundary(boundary);
+        coverage.verifiedTaskMarkers++;
+      } catch {
+        issue("unverified-task-projection");
+      }
+      continue;
+    }
+    localSources?.set(sourceKey(snapshot.reference, snapshot.sourceId), sourceSummary(snapshot));
+    useSource(snapshot, key);
+  }
+  if (options.authenticatedCaptain) {
+    for await (const boundary of options.authenticatedCaptain) useBoundary(boundary);
+  }
+  if (options.loadCaptain) {
+    for (const { locator, allowedRuns } of locators.values()) {
+      try {
+        for (const boundary of await options.loadCaptain(locator)) useBoundary(boundary, allowedRuns);
+      } catch {
+        issue("captain-lookup-failed");
+      }
+    }
+  }
+  if (options.portable) {
+    const sources = /* @__PURE__ */ new Map();
+    const seen = /* @__PURE__ */ new Map();
+    const conflicts = /* @__PURE__ */ new Set();
+    const taskClaims = /* @__PURE__ */ new Map();
+    for await (const batch of options.portable) {
+      if (batch.observations.length > maxObservations || (batch.authenticatedCaptain?.length ?? 0) > maxObservations) {
+        issue("portable-batch-limit");
+        continue;
+      }
+      for (const value of batch.authenticatedCaptain ?? []) useBoundary(value);
+      const groups = /* @__PURE__ */ new Map();
+      for (const value of batch.observations) {
+        const parsed = observationSchema.safeParse(value);
+        if (!parsed.success) {
+          issue("invalid-portable-observation");
+          continue;
+        }
+        const observation = parsed.data;
+        if (observation.kind === "task") {
+          const key2 = JSON.stringify([observationKey(observation), observation.outcome, boundaryTime(observation)]);
+          taskClaims.set(key2, observation);
+          continue;
+        }
+        const key = sourceKey(observation.reference, observation.evidence.id);
+        const group2 = groups.get(key) ?? [];
+        group2.push(observation);
+        groups.set(key, group2);
+      }
+      for (const [key, records] of groups) {
+        if (conflicts.has(key)) continue;
+        const candidate = portableSource(records, records[0].evidence.id);
+        const local = localSources?.get(key);
+        const prior = seen.get(key);
+        if (!candidate || local !== void 0 && local !== sourceSummary(candidate.snapshot) || prior !== void 0 && prior !== candidate.contents) {
+          conflicts.add(key);
+          sources.delete(key);
+          issue("conflicting-portable-scope");
+        } else if (prior === void 0) {
+          seen.set(key, candidate.contents);
+          if (local === void 0) sources.set(key, candidate.snapshot);
+        }
+      }
+    }
+    for (const [, snapshot] of [...sources].sort(([a], [b]) => a.localeCompare(b))) {
+      observeAt(snapshot.observedAt);
+      useSource(snapshot, addReference(tasks, snapshot.reference));
+    }
+    for (const claim of taskClaims.values()) {
+      const key = taskKey(claim.reference);
+      if (!key) continue;
+      const task2 = tasks.get(key);
+      const verified = task2?.boundaries.get(observationKey(claim));
+      if (verified?.outcome === claim.outcome && verified.timestamp === boundaryTime(claim)) continue;
+      coverage.portableTaskClaims++;
+      if (!task2) addReference(tasks, claim.reference);
+    }
+  }
+  const population = emptyCounts();
+  const dimensions = {
+    repository: /* @__PURE__ */ new Map(),
+    milestone: /* @__PURE__ */ new Map(),
+    approvedStartDayUtc: /* @__PURE__ */ new Map(),
+    terminalDayUtc: /* @__PURE__ */ new Map()
+  };
+  for (const task2 of tasks.values()) {
+    const facts = summarizeTask(task2, issue);
+    const measured = historyMeasurementReport(task2.measurements);
+    coverage.attempts += task2.attempts.size;
+    coverage.verifiedTaskBoundaries += [...task2.boundaries.values()].filter(Boolean).length;
+    if (facts.leadTimeMs !== void 0) coverage.verifiedLeadTime++;
+    population.population++;
+    population[facts.outcome]++;
+    for (const dimension of Object.keys(dimensions)) {
+      const key = facts[dimension];
+      const map = dimensions[dimension];
+      const row = map.get(key) ?? { ...emptyCounts(), leadTimes: [], measurements: newHistoryMeasurements() };
+      row.population++;
+      row[facts.outcome]++;
+      if (facts.leadTimeMs !== void 0) row.leadTimes.push(facts.leadTimeMs);
+      addHistoryMeasurements(row.measurements, measured);
+      map.set(key, row);
+    }
+  }
+  const rows = (values) => [...values].sort(([a], [b]) => a.localeCompare(b)).map(([key, { leadTimes, measurements: measurements2, ...counts }]) => ({
+    key,
+    ...counts,
+    leadTime: distribution(leadTimes),
+    measurements: historyMeasurementReport(measurements2)
+  }));
+  return {
+    schemaVersion: 1,
+    coverage: { ...coverage, firstObservedAt, lastObservedAt },
+    population,
+    measurements: historyMeasurementReport(measurements),
+    rollups: {
+      repository: rows(dimensions.repository),
+      milestone: rows(dimensions.milestone),
+      approvedStartDayUtc: rows(dimensions.approvedStartDayUtc),
+      terminalDayUtc: rows(dimensions.terminalDayUtc)
+    },
+    diagnostics: [...diagnostics].sort(([a], [b]) => a.localeCompare(b)).map(([code, count4]) => ({ code, count: count4 }))
+  };
+}
+
+// src/metrics/portable.ts
+import { createHash as createHash4 } from "node:crypto";
+var format = "captain-metrics-portable";
+var attestationKind = "captain-metrics-projection-attestation";
+var maxArtifactsPerObservation = 32;
+var id4 = external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+#-]{0,179}$/);
+var revision = external_exports.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+var sha2562 = external_exports.string().regex(/^[a-f0-9]{64}$/);
+var byteDigest = external_exports.object({ sha256: sha2562, byteLength: external_exports.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict();
+var custodyPath = external_exports.string().max(500).refine((value) => !/[\\:\p{Cc}\p{Cf}]/u.test(value) && value.split("/").every((part) => part !== "" && part !== "." && part !== ".."));
+var portableEvidenceRefSchema = byteDigest.extend({
+  repository: id4,
+  commit: revision,
+  path: custodyPath
+}).strict();
+var portableMetricsBindingSchema = external_exports.object({
+  intentId: id4.optional(),
+  baseSha: revision.optional(),
+  testedSha: revision.optional(),
+  integratedSha: revision.optional(),
+  artifacts: external_exports.array(portableEvidenceRefSchema).max(maxArtifactsPerObservation).optional()
+}).strict();
+var entrySchema = portableMetricsBindingSchema.extend({
+  id: id4,
+  producer: external_exports.object({ name: id4, version: id4 }).strict(),
+  repository: id4,
+  taskId: id4.optional(),
+  runId: id4,
+  attemptId: id4,
+  checkId: id4.optional(),
+  sourceRunId: id4.optional(),
+  sourceRevision: revision,
+  sourceRevisionRole: external_exports.enum(["base", "tested", "artifact"]).optional(),
+  sourceSha256: sha2562.optional(),
+  observation: byteDigest,
+  origin: external_exports.object({ kind: external_exports.literal("captain-signed-run-payload"), receiptSha256: sha2562 }).strict().optional()
+}).strict();
+var manifestSchema = external_exports.object({
+  schemaVersion: external_exports.literal(1),
+  format: external_exports.literal(format),
+  reportAlgorithmVersion: external_exports.literal(1),
+  bundle: byteDigest,
+  entries: external_exports.array(entrySchema).max(maxObservations),
+  captainProjection: byteDigest.optional()
+}).strict();
+var bundleSchema = external_exports.object({
+  schemaVersion: external_exports.literal(1),
+  observations: external_exports.array(observationSchema).max(maxObservations)
+}).strict();
+var portableMetricsAttestationSchema = external_exports.object({
+  schemaVersion: external_exports.literal(1),
+  kind: external_exports.literal(attestationKind),
+  manifest: portableEvidenceRefSchema,
+  bundle: byteDigest,
+  captainProjection: byteDigest
+}).strict();
+function encode(value) {
+  return Buffer.from(JSON.stringify(value) + "\n", "utf8");
+}
+function digest2(bytes) {
+  return { sha256: createHash4("sha256").update(bytes).digest("hex"), byteLength: bytes.byteLength };
+}
+function sameDigest(left, right) {
+  return left.sha256 === right.sha256 && left.byteLength === right.byteLength;
+}
+function compare(left, right) {
+  return left < right ? -1 : left === right ? 0 : 1;
+}
+function readBytes(schema, bytes, name, limit, list) {
+  if (bytes.byteLength > limit) throw new Error(`Portable metrics ${name} exceeds its byte bound`);
+  let data;
+  try {
+    data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new Error(`Portable metrics ${name} is not valid UTF-8 JSON`);
+  }
+  if (list && data && typeof data === "object") {
+    const rows = data[list];
+    if (Array.isArray(rows) && rows.length > maxObservations) throw new Error(`Portable metrics ${name} exceeds its count bound`);
+  }
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) throw new Error(`Invalid portable metrics ${name} schema`);
+  return parsed.data;
+}
+function hasCaptainClaim(value) {
+  return value.kind === "task" || value.producer.name === "captain" || value.evidence.authority === "captain";
+}
+function orderedObservations(values) {
+  const result = normalizeObservations(values, () => {
+  });
+  if (result.conflictedIdentities) throw new Error("Portable metrics observations contain conflicting producer identities");
+  return result.observations.sort((left, right) => compare(observationKey(left), observationKey(right)));
+}
+function entry(value, binding) {
+  const { repository, taskId, runId, attemptId, revision: sourceRevision, revisionRole } = value.reference;
+  const baseSha = revisionRole === "base" ? sourceRevision : binding?.baseSha;
+  const testedSha = revisionRole === "tested" ? sourceRevision : binding?.testedSha;
+  if (binding?.baseSha && binding.baseSha !== baseSha) throw new Error("Portable metrics base revision disagrees with the observation");
+  if (binding?.testedSha && binding.testedSha !== testedSha) throw new Error("Portable metrics tested revision disagrees with the observation");
+  const artifacts = binding?.artifacts?.slice().sort((left, right) => compare(
+    JSON.stringify([left.repository, left.commit, left.path]),
+    JSON.stringify([right.repository, right.commit, right.path])
+  ));
+  if (artifacts?.some((value2, index) => {
+    const prior = artifacts[index - 1];
+    return prior && value2.repository === prior.repository && value2.commit === prior.commit && value2.path === prior.path;
+  })) throw new Error("Portable metrics catalog contains duplicate custody paths");
+  let origin;
+  if (hasCaptainClaim(value)) {
+    if (value.producer.name !== "captain" || value.evidence.authority !== "captain" || !value.evidence.sha256) {
+      throw new Error("Selected authenticated Captain projection requires a signed receipt digest");
+    }
+    origin = { kind: "captain-signed-run-payload", receiptSha256: value.evidence.sha256 };
+  }
+  const paths = [value.evidence.id, value.reference.artifactId];
+  if (paths.some((path9) => path9 && /^(?:[A-Za-z]:[/\\]|[/\\])/.test(path9))) {
+    throw new Error("Portable metrics evidence IDs must exclude private absolute paths");
+  }
+  return entrySchema.parse({
+    id: value.id,
+    producer: value.producer,
+    repository,
+    taskId,
+    runId,
+    attemptId,
+    checkId: value.kind === "span" ? value.sourceStageId ?? value.id : void 0,
+    sourceRunId: value.kind === "span" ? value.sourceRunId : void 0,
+    sourceRevision,
+    sourceRevisionRole: revisionRole,
+    intentId: binding?.intentId,
+    baseSha,
+    testedSha,
+    integratedSha: binding?.integratedSha,
+    artifacts,
+    sourceSha256: value.evidence.sha256,
+    observation: digest2(encode(value)),
+    origin
+  });
+}
+function projection(entries2) {
+  const authenticated = entries2.flatMap((value) => value.origin ? [{ observation: value.observation, origin: value.origin }] : []);
+  if (authenticated.length) return digest2(encode(authenticated));
+}
+function buildPortableMetrics({ observations, authenticatedCaptain = [], bindings }) {
+  if (observations.length + authenticatedCaptain.length > maxObservations || (bindings?.size ?? 0) > maxObservations) {
+    throw new Error("Portable metrics observations exceed the count bound");
+  }
+  let sourceBytes = 0;
+  const parseObservation = (raw) => {
+    const value = observationSchema.parse(raw);
+    sourceBytes += encode(value).byteLength;
+    if (sourceBytes > maxSourceBytes) throw new Error("Portable metrics source observations exceed the byte bound");
+    return value;
+  };
+  const candidates = observations.map(parseObservation);
+  const authenticated = authenticatedCaptain.map(parseObservation);
+  if (candidates.some(hasCaptainClaim) || authenticated.some((value) => !hasCaptainClaim(value))) {
+    throw new Error("Captain evidence must come from the selected authenticated Captain projection");
+  }
+  const selected = orderedObservations([...candidates, ...authenticated]);
+  const remaining = new Map(bindings);
+  let entryBytes = 0;
+  const entries2 = selected.map((value) => {
+    const key = observationKey(value);
+    const metadata2 = remaining.get(key);
+    remaining.delete(key);
+    const record2 = entry(value, metadata2 && portableMetricsBindingSchema.parse(metadata2));
+    entryBytes += encode(record2).byteLength;
+    if (entryBytes > maxSourceBytes) throw new Error("Portable metrics manifest entries exceed the byte bound");
+    return record2;
+  });
+  if (remaining.size) throw new Error("Portable metrics binding does not name a selected observation");
+  const bundle = encode({ schemaVersion: 1, observations: selected });
+  const bundleDigest = digest2(bundle);
+  const manifest = encode({ schemaVersion: 1, format, reportAlgorithmVersion: 1, bundle: bundleDigest, entries: entries2, captainProjection: projection(entries2) });
+  if (bundle.byteLength > maxSourceBytes || manifest.byteLength > maxSourceBytes) {
+    throw new Error("Portable metrics export exceeds the per-file byte bound");
+  }
+  return { manifest, bundle, manifestDigest: digest2(manifest), bundleDigest };
+}
+function custodyReference(value) {
+  const parsed = portableEvidenceRefSchema.safeParse(value);
+  if (!parsed.success) throw new Error("Invalid portable metrics custody reference");
+  return parsed.data;
+}
+function verifyPortableEvidenceBytes(reference, bytes) {
+  const pin = custodyReference(reference);
+  return bytes.byteLength === pin.byteLength && sameDigest(pin, digest2(bytes));
+}
+function authenticate(options, manifest) {
+  const { trust, attestation } = options;
+  if (!trust && !attestation) return { integrity: "self-consistent", origin: "not-attested" };
+  if (!trust || Boolean(trust.attestation) !== Boolean(attestation)) {
+    throw new Error("Portable metrics attestation requires independently trusted custody references and attestation bytes");
+  }
+  const manifestPin = custodyReference(trust.manifest);
+  if (!verifyPortableEvidenceBytes(manifestPin, options.manifest)) throw new Error("Portable metrics manifest differs from the trusted custody digest");
+  if (!attestation || !trust.attestation) return { integrity: "custody-pinned", origin: "not-attested" };
+  const attestationPin = custodyReference(trust.attestation);
+  const claim = readBytes(portableMetricsAttestationSchema, attestation, "attestation", 8192);
+  if (!verifyPortableEvidenceBytes(attestationPin, attestation)) throw new Error("Portable metrics attestation differs from the trusted custody digest");
+  if (!manifest.captainProjection || JSON.stringify(claim.manifest) !== JSON.stringify(manifestPin) || !sameDigest(claim.bundle, manifest.bundle) || !sameDigest(claim.captainProjection, manifest.captainProjection)) {
+    throw new Error("The custody attestation does not bind this exact manifest, bundle and Captain projection");
+  }
+  return { integrity: "custody-pinned", origin: "custodian-attested" };
+}
+function replayPortableMetrics(options) {
+  const manifest = readBytes(manifestSchema, options.manifest, "manifest", maxSourceBytes, "entries");
+  if (options.bundle.byteLength > maxSourceBytes) throw new Error("Portable metrics bundle exceeds its byte bound");
+  if (!sameDigest(manifest.bundle, digest2(options.bundle))) throw new Error("Portable metrics bundle integrity check failed");
+  const { observations } = readBytes(bundleSchema, options.bundle, "bundle", maxSourceBytes, "observations");
+  if (manifest.entries.length !== observations.length) throw new Error("Portable metrics manifest entry count disagrees with the bundle");
+  const selected = orderedObservations(observations);
+  if (JSON.stringify(selected) !== JSON.stringify(observations)) throw new Error("Portable metrics bundle observations are not canonical");
+  for (const [index, item] of manifest.entries.entries()) {
+    const { intentId, baseSha, testedSha, integratedSha, artifacts } = item;
+    const rebuilt = entry(selected[index], { intentId, baseSha, testedSha, integratedSha, artifacts });
+    if (JSON.stringify(item) !== JSON.stringify(rebuilt)) throw new Error("Portable metrics manifest entry does not match its observation");
+  }
+  const selectedProjection = projection(manifest.entries);
+  if (JSON.stringify(selectedProjection) !== JSON.stringify(manifest.captainProjection)) {
+    throw new Error("Portable metrics manifest Captain projection digest disagrees with the selected records");
+  }
+  const status = authenticate(options, manifest);
+  const authenticatedCaptain = status.origin === "custodian-attested" ? selected.filter(hasCaptainClaim) : [];
+  const authenticatedBoundaries = authenticatedCaptain.filter((value) => value.kind === "task");
+  return {
+    manifest,
+    ...status,
+    observations: selected,
+    authenticatedCaptain,
+    manifestDigest: digest2(options.manifest),
+    report: aggregateMetrics(selected, authenticatedBoundaries)
+  };
+}
+
+// src/metrics/portable-storage.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { link as link3, mkdir as mkdir3, open as open3, realpath as realpath2, unlink as unlink3 } from "node:fs/promises";
+import path3 from "node:path";
+async function publishBytes(target, content) {
+  const temporary = target + "." + randomUUID2() + ".tmp";
+  const handle = await open3(temporary, "wx", 384);
+  try {
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await link3(temporary, target);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const prior = await readMetricsInput(target, content.byteLength, true);
+      if (!Buffer.from(prior, "utf8").equals(content)) throw new Error("Portable metrics destination already contains different bytes");
+    }
+  } finally {
+    await unlink3(temporary);
+  }
+}
+async function canonicalDestination(directory) {
+  try {
+    return await realpath2(directory);
+  } catch (error) {
+    const parent = path3.dirname(directory);
+    if (error.code !== "ENOENT" || parent === directory) throw error;
+    return path3.join(await canonicalDestination(parent), path3.basename(directory));
+  }
+}
+async function writePortableMetrics(directory, options) {
+  const output = buildPortableMetrics(options);
+  directory = path3.resolve(directory);
+  if (path3.relative(directory, await canonicalDestination(directory)) !== "") {
+    throw new Error("Portable metrics destination must use real directories");
+  }
+  await mkdir3(directory, { recursive: true, mode: 448 });
+  if (path3.relative(directory, await realpath2(directory)) !== "") throw new Error("Portable metrics destination changed");
+  await publishBytes(path3.join(directory, "bundle.json"), output.bundle);
+  await publishBytes(path3.join(directory, "manifest.json"), output.manifest);
+  return { manifest: output.manifestDigest, bundle: output.bundleDigest };
+}
+
+// src/metrics/cli.ts
+import { createHash as createHash13 } from "node:crypto";
+import { parseArgs } from "node:util";
+
 // src/metrics/captain-adapter.ts
+init_authority();
+init_lifecycle();
+init_run_validation();
+import { createHash as createHash8 } from "node:crypto";
+import { opendir as opendir2 } from "node:fs/promises";
+import path7 from "node:path";
 var maxRunRevisions = 512;
 var maxInventoryEntries = 25e3;
 var revisionBucket = "run-revisions";
 var watermarkBucket = "run-watermarks";
-var sha256 = /^[a-f0-9]{64}$/;
-var digest2 = (value) => createHash5("sha256").update(JSON.stringify(value)).digest("hex");
-async function selectedRevisions(root, bucket, intentId) {
+var sha2563 = /^[a-f0-9]{64}$/;
+var digest4 = (value) => createHash8("sha256").update(JSON.stringify(value)).digest("hex");
+async function selectedRevisions(root, bucket2, intentId) {
   const revisions = [];
   const prefix = intentId + "-";
   try {
-    const directory = await opendir(path5.join(root, bucket));
+    const directory = await opendir2(path7.join(root, bucket2));
     let inspected = 0;
-    for await (const entry of directory) {
+    for await (const entry2 of directory) {
       if (++inspected > maxInventoryEntries) throw new Error("Captain metrics authority inventory exceeds the scan bound");
-      if (!entry.name.startsWith(prefix)) continue;
-      const match = /^(0|[1-9][0-9]*)\.json$/.exec(entry.name.slice(prefix.length));
+      if (!entry2.name.startsWith(prefix)) continue;
+      const match = /^(0|[1-9][0-9]*)\.json$/.exec(entry2.name.slice(prefix.length));
       if (!match) continue;
-      const revision = Number(match[1]);
-      if (revision >= maxRunRevisions || revisions.length >= maxRunRevisions) {
+      const revision2 = Number(match[1]);
+      if (revision2 >= maxRunRevisions || revisions.length >= maxRunRevisions) {
         throw new Error("Captain metrics run exceeds its revision limit");
       }
-      revisions.push(revision);
+      revisions.push(revision2);
     }
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
@@ -5923,7 +6955,7 @@ function acceptance(run2) {
   if (!requiredChecks.length) return {};
   const review = run2.evidence.filter((item) => item.kind === "plan_review").at(-1);
   const checkIds = review?.checkIds;
-  if (review?.decision !== "accept" || review.proofHead !== run2.committedState?.head || !Array.isArray(checkIds) || checkIds.length !== requiredChecks.length || !requiredChecks.every((id2) => checkIds.includes(id2))) return;
+  if (review?.decision !== "accept" || review.proofHead !== run2.committedState?.head || !Array.isArray(checkIds) || checkIds.length !== requiredChecks.length || !requiredChecks.every((id5) => checkIds.includes(id5))) return;
   return typeof review.recordedAt === "string" ? { timestamp: review.recordedAt } : {};
 }
 async function readCaptainObservations(options) {
@@ -5940,8 +6972,8 @@ async function readCaptainObservations(options) {
     throw new Error("Captain metrics run revisions and watermarks disagree; retry after the authority writer settles");
   }
   let remainingBytes = maxSourceBytes;
-  function read(bucket, key) {
-    return readAuthorizedReadOnly(authorityRoot, bucket, key, async (file, kind) => {
+  function read(bucket2, key) {
+    return readAuthorizedReadOnly(authorityRoot, bucket2, key, async (file, kind) => {
       const limit = kind === "key" ? 1024 : remainingBytes;
       const text = await readMetricsInput(file, limit, true);
       if (kind === "envelope") remainingBytes -= Buffer.byteLength(text, "utf8");
@@ -5954,12 +6986,12 @@ async function readCaptainObservations(options) {
   let previousDigest;
   let accepted;
   let unfinished;
-  for (const revision of revisions) {
-    const key = intentId + "-" + revision;
+  for (const revision2 of revisions) {
+    const key = intentId + "-" + revision2;
     const run2 = await read(revisionBucket, key);
     const watermark = await read(watermarkBucket, key);
-    const runDigest = digest2(run2);
-    if (run2.intentId !== intentId || run2.revision !== revision || run2.previousRevisionSha256 !== previousDigest || watermark.schemaVersion !== 1 || watermark.intentId !== intentId || watermark.runId !== run2.runId || watermark.revision !== revision || watermark.previousRevisionSha256 !== previousDigest || watermark.runSha256 !== runDigest) throw new Error("Captain metrics signed run revision binding is invalid");
+    const runDigest = digest4(run2);
+    if (run2.intentId !== intentId || run2.revision !== revision2 || run2.previousRevisionSha256 !== previousDigest || watermark.schemaVersion !== 1 || watermark.intentId !== intentId || watermark.runId !== run2.runId || watermark.revision !== revision2 || watermark.previousRevisionSha256 !== previousDigest || watermark.runSha256 !== runDigest) throw new Error("Captain metrics signed run revision binding is invalid");
     assertRunRevisionTransition(previous, run2);
     const taskId = run2.taskId;
     if (!taskId || !Array.isArray(run2.evidence)) throw new Error("Captain metrics requires a signed task identity and evidence history");
@@ -5968,9 +7000,9 @@ async function readCaptainObservations(options) {
       throw new Error("Captain metrics signed run evidence is not append-only");
     }
     const artifactId = revisionBucket + "/" + key;
-    const observation = (id2, source2, attemptId = "captain-r" + revision) => ({
+    const observation = (id5, source2, attemptId = "captain-r" + revision2) => ({
       schemaVersion: 1,
-      id: id2,
+      id: id5,
       reference: {
         schemaVersion: 1,
         repository,
@@ -5995,7 +7027,7 @@ async function readCaptainObservations(options) {
     const proofCompleted = source && appended.some((item) => item.kind === "proof_passed") && exactProof(run2);
     const scopes = proofCompleted ? proofScopes(run2) : [];
     for (const [offset, item] of appended.entries()) {
-      if (!source || typeof item.scope !== "string" || typeof item.exitCode !== "number" || !Number.isSafeInteger(item.exitCode) || typeof item.commandSha256 !== "string" || !sha256.test(item.commandSha256)) continue;
+      if (!source || typeof item.scope !== "string" || typeof item.exitCode !== "number" || !Number.isSafeInteger(item.exitCode) || typeof item.commandSha256 !== "string" || !sha2563.test(item.commandSha256)) continue;
       const checkpoint = item.kind === "checkpoint_verification" && checkpointScopes.some((scope) => scope === item.scope) && item.head === source.head && item.tree === source.tree;
       const fullProof = item.kind === void 0 && item.exitCode === 0 && scopes.includes(item.scope);
       if (!checkpoint && !fullProof) continue;
@@ -6003,7 +7035,7 @@ async function readCaptainObservations(options) {
       const checkIdentity = JSON.stringify([source.head, reason, item.scope]);
       const retry = checkAttempts.has(checkIdentity);
       checkAttempts.add(checkIdentity);
-      const attemptId = "captain-r" + revision + "-e" + (priorEvidence.length + offset);
+      const attemptId = "captain-r" + revision2 + "-e" + (priorEvidence.length + offset);
       observations.push(observationSchema.parse({
         ...observation("captain-" + reason, source.head, attemptId),
         kind: "span",
@@ -6038,7 +7070,7 @@ async function readCaptainObservations(options) {
       });
     } else {
       accepted = void 0;
-      if (revision === revisions.length - 1) unfinished = observationSchema.parse({
+      if (revision2 === revisions.length - 1) unfinished = observationSchema.parse({
         ...observation("captain-task-unfinished", executionHead(run2)),
         kind: "task",
         outcome: "unfinished"
@@ -6056,40 +7088,40 @@ async function readCaptainObservations(options) {
 // src/metrics/capture.ts
 init_workspace();
 import { spawn as spawn3 } from "node:child_process";
-import { createHash as createHash6 } from "node:crypto";
-import { mkdir as mkdir3, open as open4, realpath as realpath3 } from "node:fs/promises";
+import { createHash as createHash9 } from "node:crypto";
+import { mkdir as mkdir5, open as open6, realpath as realpath5 } from "node:fs/promises";
 import { constants as constants3 } from "node:os";
-import path6 from "node:path";
+import path8 from "node:path";
 var maxCaptureRecordBytes = 32 * 1024;
 var CaptureUnavailable = class extends Error {
 };
-async function exactCleanRevision(root, revision) {
+async function exactCleanRevision(root, revision2) {
   await withReadOnlyGit(async () => {
     const args = ["rev-parse", "--verify", "HEAD^{commit}"];
-    if (await git(args, root) !== revision) throw new CaptureUnavailable("The checkout HEAD differs from the requested revision.");
+    if (await git(args, root) !== revision2) throw new CaptureUnavailable("The checkout HEAD differs from the requested revision.");
     const { status, uninspected } = await readOnlyWorktreeStatus(root, false, "none");
     if (status || uninspected.length > 0) throw new CaptureUnavailable("The checkout has changes or unverified source paths.");
-    if (await git(args, root) !== revision) throw new CaptureUnavailable("The checkout HEAD changed during inspection.");
+    if (await git(args, root) !== revision2) throw new CaptureUnavailable("The checkout HEAD changed during inspection.");
   });
 }
 function inside(parent, candidate) {
-  const relative = path6.relative(parent, candidate);
-  return relative === "" || relative !== ".." && !relative.startsWith(`..${path6.sep}`) && !path6.isAbsolute(relative);
+  const relative = path8.relative(parent, candidate);
+  return relative === "" || relative !== ".." && !relative.startsWith(`..${path8.sep}`) && !path8.isAbsolute(relative);
 }
 async function destination(directory) {
   try {
-    return await realpath3(directory);
+    return await realpath5(directory);
   } catch (error) {
-    const parent = path6.dirname(directory);
+    const parent = path8.dirname(directory);
     if (error.code !== "ENOENT" || parent === directory) throw error;
-    return path6.join(await destination(parent), path6.basename(directory));
+    return path8.join(await destination(parent), path8.basename(directory));
   }
 }
 async function writeRecord(file, span2) {
   const serialized = `${JSON.stringify(observationSchema.parse(span2))}
 `;
   if (Buffer.byteLength(serialized, "utf8") > maxCaptureRecordBytes) throw new CaptureUnavailable("The capture record exceeds 32 KiB.");
-  const handle = await open4(file, "wx", 384).catch((error) => {
+  const handle = await open6(file, "wx", 384).catch((error) => {
     if (error.code === "EEXIST") {
       throw new CaptureUnavailable("The observation already exists. Use a new ID for a distinct invocation.");
     }
@@ -6132,7 +7164,7 @@ async function run(options) {
   }
 }
 async function startCapture(options) {
-  const { activity, reason, reference, id: id2, evidenceId, tool, timingRole, retry, dependsOn } = options;
+  const { activity, reason, reference, id: id5, evidenceId, tool, timingRole, retry, dependsOn } = options;
   const [root, gitDir, commonGitDir] = (await withReadOnlyGit(() => git([
     "rev-parse",
     "--path-format=absolute",
@@ -6140,7 +7172,7 @@ async function startCapture(options) {
     "--git-dir",
     "--git-common-dir"
   ], options.cwd))).split(/\r?\n/);
-  if (![root, gitDir, commonGitDir].every((directory2) => directory2 && path6.isAbsolute(directory2))) {
+  if (![root, gitDir, commonGitDir].every((directory2) => directory2 && path8.isAbsolute(directory2))) {
     throw new CaptureUnavailable("The worktree and Git directories could not be resolved.");
   }
   await exactCleanRevision(root, reference.revision);
@@ -6150,7 +7182,7 @@ async function startCapture(options) {
     activity,
     reason,
     reference,
-    id: id2,
+    id: id5,
     tool,
     timingRole,
     retry,
@@ -6160,24 +7192,24 @@ async function startCapture(options) {
     evidence: { id: evidenceId, authority: "runner" },
     outcome: "open"
   };
-  const stem = createHash6("sha256").update(observationKey(span2)).digest("hex");
-  const directory = await destination(path6.resolve(options.cwd, options.outputDirectory));
+  const stem = createHash9("sha256").update(observationKey(span2)).digest("hex");
+  const directory = await destination(path8.resolve(options.cwd, options.outputDirectory));
   if (inside(gitDir, directory) || inside(commonGitDir, directory)) {
     throw new CaptureUnavailable("Choose a metrics output directory outside Git metadata.");
   }
-  const startFile = path6.join(directory, `${stem}.started.json`);
-  const terminalFile = path6.join(directory, `${stem}.completed.json`);
+  const startFile = path8.join(directory, `${stem}.started.json`);
+  const terminalFile = path8.join(directory, `${stem}.completed.json`);
   if (inside(root, directory)) {
     try {
-      const candidates = [startFile, terminalFile].map((file) => path6.relative(root, file).split(path6.sep).join("/"));
+      const candidates = [startFile, terminalFile].map((file) => path8.relative(root, file).split(path8.sep).join("/"));
       const ignored = await withReadOnlyGit(() => git(["check-ignore", "--", ...candidates], root));
       if (ignored.split(/\r?\n/).length !== candidates.length) throw new Error("capture output is not entirely ignored");
     } catch {
       throw new CaptureUnavailable("Choose a Git-ignored output directory or a directory outside the worktree.");
     }
   }
-  await mkdir3(directory, { recursive: true, mode: 448 });
-  if (path6.relative(directory, await realpath3(directory)) !== "") throw new CaptureUnavailable("The metrics output directory changed during capture setup.");
+  await mkdir5(directory, { recursive: true, mode: 448 });
+  if (path8.relative(directory, await realpath5(directory)) !== "") throw new CaptureUnavailable("The metrics output directory changed during capture setup.");
   span2.timestamp = (/* @__PURE__ */ new Date()).toISOString();
   await writeRecord(startFile, span2);
   return { root, terminalFile, span: span2 };
@@ -6217,7 +7249,7 @@ async function captureMetrics(options) {
 }
 
 // src/metrics/unity-adapter.ts
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 var buildEvidence = external_exports.object({
   SchemaVersion: external_exports.literal(1),
   Revision: external_exports.string(),
@@ -6271,12 +7303,12 @@ function projectUnityBuild(text, context) {
     const depth = Number(depthText);
     const elapsedMs = 36e5 * Number(hours) + 6e4 * Number(minutes) + 1e3 * (Number(seconds) + Number(fraction ?? "0"));
     const phase = Object.hasOwn(phases, name) ? phases[name] : "other-build-step";
-    const id2 = createHash7("sha256").update(JSON.stringify([report.ProfileId, index])).digest("hex");
+    const id5 = createHash10("sha256").update(JSON.stringify([report.ProfileId, index])).digest("hex");
     const outcome = depth === 0 ? { Succeeded: "passed", Failed: "failed", Cancelled: "cancelled", Unknown: "unknown" }[report.BuildResult] : "unknown";
     const span2 = {
       schemaVersion: 1,
       kind: "span",
-      id: id2,
+      id: id5,
       reference,
       producer: { name: "unity-build-report", version: "1" },
       evidence: { id: context.evidenceId, authority: "runner" },
@@ -6339,35 +7371,35 @@ function beyond(total, limit, noun) {
 function throughputRow(row) {
   return `  ${display(row.key)} | ${row.population} tasks, ${row.accepted} accepted, ${row.cancelled} cancelled, ${row.unfinished} unfinished | median qualifying lead ${duration2(row.leadTime.medianMs)} (${row.leadTime.sampleCount}/${row.accepted} accepted timed)`;
 }
-function timelinePriority(entry) {
-  if (entry.kind === "task") return 0;
-  if (entry.kind !== "span") return 4;
-  if (entry.counts || entry.activity === "lifecycle" || entry.activity === "rework" || entry.activity === "tool-friction" || entry.activity === "waiting" || entry.activity === "human-attention") return 1;
-  if (entry.timingRole === "envelope" || entry.activity === "build") return 2;
+function timelinePriority(entry2) {
+  if (entry2.kind === "task") return 0;
+  if (entry2.kind !== "span") return 4;
+  if (entry2.counts || entry2.activity === "lifecycle" || entry2.activity === "rework" || entry2.activity === "tool-friction" || entry2.activity === "waiting" || entry2.activity === "human-attention") return 1;
+  if (entry2.timingRole === "envelope" || entry2.activity === "build") return 2;
   return 3;
 }
-function timelineLine(entry) {
-  const identity = [entry.reference.runId, entry.reference.attemptId].map(display).join("/");
-  const prefix = `    ${entry.timestamp ?? "time unavailable"} | ${identity}`;
-  const authority = entry.evidence.authority ?? "unknown";
-  const proof = ` | authority ${authority}, ${entry.confidence}${evidenceSuffix([entry.evidence.id])}`;
-  if (entry.kind === "task") return `${prefix} | task record ${entry.outcome}${proof}`;
-  if (entry.kind === "usage") return `${prefix} | usage observation ${display(entry.provider)}${proof}`;
-  const details = [entry.testCase, entry.phase, entry.suite].filter((value) => value !== void 0);
-  const label3 = details.length ? details.map(display).join(" / ") : display(entry.reason);
-  const elapsed = entry.confidence === "unavailable" ? void 0 : entry.elapsedMs ?? (entry.timestamp && entry.end ? Date.parse(entry.end) - Date.parse(entry.timestamp) : void 0);
-  const linkage = entry.dependsOn?.length ? " | depends on " + entry.dependsOn.slice(0, 2).map(display).join(", ") + (entry.dependsOn.length > 2 ? " ???" : "") : "";
-  const counts = entry.counts ? " | runner cases " + countsLabel(entry.counts) : "";
+function timelineLine(entry2) {
+  const identity = [entry2.reference.runId, entry2.reference.attemptId].map(display).join("/");
+  const prefix = `    ${entry2.timestamp ?? "time unavailable"} | ${identity}`;
+  const authority = entry2.evidence.authority ?? "unknown";
+  const proof = ` | authority ${authority}, ${entry2.confidence}${evidenceSuffix([entry2.evidence.id])}`;
+  if (entry2.kind === "task") return `${prefix} | task record ${entry2.outcome}${proof}`;
+  if (entry2.kind === "usage") return `${prefix} | usage observation ${display(entry2.provider)}${proof}`;
+  const details = [entry2.testCase, entry2.phase, entry2.suite].filter((value) => value !== void 0);
+  const label3 = details.length ? details.map(display).join(" / ") : display(entry2.reason);
+  const elapsed = entry2.confidence === "unavailable" ? void 0 : entry2.elapsedMs ?? (entry2.timestamp && entry2.end ? Date.parse(entry2.end) - Date.parse(entry2.timestamp) : void 0);
+  const linkage = entry2.dependsOn?.length ? " | depends on " + entry2.dependsOn.slice(0, 2).map(display).join(", ") + (entry2.dependsOn.length > 2 ? " ???" : "") : "";
+  const counts = entry2.counts ? " | runner cases " + countsLabel(entry2.counts) : "";
   const resources = [
-    entry.resources?.cpuMs === void 0 ? "" : "CPU " + duration2(entry.resources.cpuMs),
-    entry.resources?.peakRssBytes === void 0 ? "" : "peak RSS " + formatter.format(entry.resources.peakRssBytes) + " bytes"
+    entry2.resources?.cpuMs === void 0 ? "" : "CPU " + duration2(entry2.resources.cpuMs),
+    entry2.resources?.peakRssBytes === void 0 ? "" : "peak RSS " + formatter.format(entry2.resources.peakRssBytes) + " bytes"
   ].filter(Boolean);
   const resourceSuffix = resources.length ? " | " + resources.join(", ") : "";
-  return `${prefix} | ${entry.activity} ${entry.outcome} ${label3} | elapsed ${duration2(elapsed)}${counts}${resourceSuffix}${linkage}${proof}`;
+  return `${prefix} | ${entry2.activity} ${entry2.outcome} ${label3} | elapsed ${duration2(elapsed)}${counts}${resourceSuffix}${linkage}${proof}`;
 }
 function taskLines(task2) {
   const timelineLimit = 6;
-  const selected = task2.timeline.map((entry, index) => ({ index, entry, priority: timelinePriority(entry) })).sort((a, b) => a.priority - b.priority || a.index - b.index).slice(0, timelineLimit).sort((a, b) => a.index - b.index);
+  const selected = task2.timeline.map((entry2, index) => ({ index, entry: entry2, priority: timelinePriority(entry2) })).sort((a, b) => a.priority - b.priority || a.index - b.index).slice(0, timelineLimit).sort((a, b) => a.index - b.index);
   return [
     `  ${display(task2.repository)} ${display(task2.taskId ?? "unassociated")} | ${task2.outcome} | ${task2.attempts} attempts, ${task2.retries} retries`,
     `    Lead ${duration2(task2.leadMs)} | active wall ${duration2(task2.activeWallMs)} | active process ${duration2(task2.processMs)} | overlapping activity ${duration2(task2.overlapMs)}`,
@@ -6375,7 +7407,7 @@ function taskLines(task2) {
     `    Coverage ${task2.observations} observations, ${task2.unknownWallSpans} activity spans without wall intervals, ${task2.unknownElapsedSpans} spans without duration`,
     ...Object.entries(task2.activities).filter(([, timing]) => timing.observed).map(([activity, timing]) => `    ${activity} | inclusive ${duration2(timing.inclusiveMs)}, exclusive ${duration2(timing.exclusiveMs)}, process ${duration2(timing.processMs)} | ${timing.wallSamples}/${timing.observed} wall, ${timing.elapsedSamples}/${timing.observed} elapsed`),
     "    Selected timeline",
-    ...selected.map(({ entry }) => timelineLine(entry)),
+    ...selected.map(({ entry: entry2 }) => timelineLine(entry2)),
     ...beyond(task2.timeline.length, timelineLimit, "timeline observations").map((line) => "  " + line)
   ];
 }
@@ -6387,7 +7419,7 @@ function formatMetricsReport(report) {
   const confidence = { exact: 0, derived: 0, estimated: 0, unavailable: 0 };
   for (const task2 of report.tasks) {
     outcomes[task2.outcome]++;
-    for (const entry of task2.timeline) confidence[entry.confidence]++;
+    for (const entry2 of task2.timeline) confidence[entry2.confidence]++;
   }
   const lines = [
     "Engineering throughput",
@@ -6444,7 +7476,7 @@ function formatMetricsReport(report) {
       timing.p95Ms === null ? "" : "p95 " + duration2(timing.p95Ms),
       timing.p99Ms === null ? "" : "p99 " + duration2(timing.p99Ms)
     ].filter(Boolean);
-    const summary = Object.entries(row.outcomes).map(([outcome, count2]) => `${count2} ${outcome}`).join(", ");
+    const summary = Object.entries(row.outcomes).map(([outcome, count4]) => `${count4} ${outcome}`).join(", ");
     lines.push(
       `  ${row.activity} ${label3 || row.timingRole} (${row.timingRole}) | ${timing.sampleCount}/${row.population} timed | ${["total " + duration2(timing.totalMs), "median " + duration2(timing.medianMs), "max " + duration2(timing.maxMs), ...tails].join(", ")}`,
       `    ${workloadLabel(row.workload)} | ${summary}, ${row.retries} retries${evidenceSuffix(row.evidence)}`
@@ -6455,8 +7487,8 @@ function formatMetricsReport(report) {
   if (!report.usage.length) lines.push("  Usage unavailable.");
   for (const row of report.usage.slice(0, detailLimit)) {
     const tokens = Object.entries(row.tokens).map(([field, sample]) => {
-      const count2 = sample.tokens === null ? "unavailable" : formatter.format(sample.tokens) + " tokens";
-      return `${field} ${count2} (${sample.observed}/${row.observations} observed)${sample.overflow ? " [aggregate exceeds safe integer]" : ""}`;
+      const count4 = sample.tokens === null ? "unavailable" : formatter.format(sample.tokens) + " tokens";
+      return `${field} ${count4} (${sample.observed}/${row.observations} observed)${sample.overflow ? " [aggregate exceeds safe integer]" : ""}`;
     });
     lines.push(
       `  ${display(row.provider)} / ${display(row.model ?? "model unavailable")}${evidenceSuffix(row.evidence)}`,
@@ -6469,7 +7501,7 @@ function formatMetricsReport(report) {
 }
 
 // src/metrics/test-adapters.ts
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 var maxSourceBytes2 = 16 * 1024 * 1024;
 var maxObservations2 = 2e4;
 var maxDiagnostics = 100;
@@ -6480,12 +7512,12 @@ function addDiagnostic(diagnostics, message) {
   if (diagnostics.length < maxDiagnostics) diagnostics.push(message);
   else if (diagnostics.length === maxDiagnostics) diagnostics.push("Further diagnostics omitted.");
 }
-function digest3(parts) {
-  return createHash8("sha256").update(JSON.stringify(parts)).digest("hex");
+function digest5(parts) {
+  return createHash11("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 function baseSpan(context, producer, seed) {
-  const { repository, taskId, runId, attemptId, revision } = context.reference;
-  const scope = [producer, repository, taskId ?? "", runId, attemptId, revision, seed];
+  const { repository, taskId, runId, attemptId, revision: revision2 } = context.reference;
+  const scope = [producer, repository, taskId ?? "", runId, attemptId, revision2, seed];
   return {
     schemaVersion: 1,
     kind: "span",
@@ -6494,7 +7526,7 @@ function baseSpan(context, producer, seed) {
     evidence: { id: context.evidenceId, authority: "runner" },
     activity: "verification",
     tool: producer,
-    idFor: (...parts) => producer + "-" + digest3([...scope, ...parts])
+    idFor: (...parts) => producer + "-" + digest5([...scope, ...parts])
   };
 }
 function record(value) {
@@ -6504,17 +7536,17 @@ function stableId(value) {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,159}$/.test(value) ? value : void 0;
 }
 function label2(value) {
-  return value.length > 0 && value.length <= 160 && !/[\p{Cc}\p{Cf}\\]|:\/\/|(?:^|\s)\/(?:[^/\s]+\/)|(?:password|token|secret|authorization)\s*[:=]/iu.test(value) ? value : "label-" + digest3([value]).slice(0, 16);
+  return value.length > 0 && value.length <= 160 && !/[\p{Cc}\p{Cf}\\]|:\/\/|(?:^|\s)\/(?:[^/\s]+\/)|(?:password|token|secret|authorization)\s*[:=]/iu.test(value) ? value : "label-" + digest5([value]).slice(0, 16);
 }
-function timestamp2(value) {
+function timestamp3(value) {
   const isoWithOffset = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
   if (typeof value !== "string" || !isoWithOffset.test(value)) return void 0;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : void 0;
 }
 function wallTime(start, end, diagnostics, source) {
-  const startTime = timestamp2(start);
-  const endTime = timestamp2(end);
+  const startTime = timestamp3(start);
+  const endTime = timestamp3(end);
   if (start != null && !startTime || end != null && !endTime) {
     addDiagnostic(diagnostics, source + " has an invalid wall timestamp.");
   }
@@ -6530,7 +7562,7 @@ function wallTime(start, end, diagnostics, source) {
     ...elapsedMs === void 0 ? {} : { elapsedMs }
   };
 }
-function emptyCounts() {
+function emptyCounts2() {
   return { passed: 0, failed: 0, skipped: 0, cancelled: 0 };
 }
 function countOutcome(counts, outcome) {
@@ -6575,29 +7607,29 @@ function projectAithGate(text, context) {
   if (gate.entries.length >= maxObservations2) return empty("AITH gate exceeds the observation limit.");
   const diagnostics = [];
   const observations = [];
-  const counts = emptyCounts();
+  const counts = emptyCounts2();
   const seenEntries = /* @__PURE__ */ new Set();
   const seenRuns = /* @__PURE__ */ new Set();
   const { idFor, ...base } = baseSpan(context, "aith-runtime-smoke", runId);
   const gateId = idFor(suite);
   for (const value of gate.entries) {
-    const entry = record(value);
-    const name = stableId(entry?.entryId);
-    const outcome = entry && aithOutcome(entry);
-    if (!entry || !name || !outcome || typeof entry.required !== "boolean" || !Array.isArray(entry.stages) || seenEntries.has(name)) {
+    const entry2 = record(value);
+    const name = stableId(entry2?.entryId);
+    const outcome = entry2 && aithOutcome(entry2);
+    if (!entry2 || !name || !outcome || typeof entry2.required !== "boolean" || !Array.isArray(entry2.stages) || seenEntries.has(name)) {
       return empty("Invalid or duplicate AITH workflow entry.");
     }
-    if (gateOutcome === "passed" && entry.required && outcome !== "passed") {
+    if (gateOutcome === "passed" && entry2.required && outcome !== "passed") {
       return empty("AITH gate passes despite a required workflow nonpass.");
     }
     seenEntries.add(name);
     countOutcome(counts, outcome);
-    const id2 = idFor(suite, name);
-    const caseTiming = wallTime(entry.startedUtc, entry.endedUtc, diagnostics, "AITH workflow entry");
+    const id5 = idFor(suite, name);
+    const caseTiming = wallTime(entry2.startedUtc, entry2.endedUtc, diagnostics, "AITH workflow entry");
     observations.push({
       ...base,
       suite,
-      id: id2,
+      id: id5,
       parentId: gateId,
       testCase: name,
       confidence: "derived",
@@ -6606,7 +7638,7 @@ function projectAithGate(text, context) {
       timingRole: "envelope",
       ...caseTiming
     });
-    for (const stageValue of entry.stages) {
+    for (const stageValue of entry2.stages) {
       if (observations.length >= maxObservations2 - 1) return empty("AITH gate exceeds the observation limit.");
       const stage = record(stageValue);
       const stageRun = stableId(stage?.runId);
@@ -6631,7 +7663,7 @@ function projectAithGate(text, context) {
         ...base,
         suite,
         id: stageId,
-        parentId: id2,
+        parentId: id5,
         confidence: "derived",
         testCase: name,
         phase: "player-stage",
@@ -6659,7 +7691,7 @@ function projectAithGate(text, context) {
         });
       }
     }
-    if (outcome === "passed" && entry.stages.length === 0) return empty("AITH case passes without any observed workflow stage.");
+    if (outcome === "passed" && entry2.stages.length === 0) return empty("AITH case passes without any observed workflow stage.");
   }
   if (!gate.entries.length && gateOutcome === "passed") return empty("AITH gate passes without any observed workflow.");
   const gateTiming = wallTime(gate.startedUtc, gate.endedUtc, diagnostics, "AITH build gate");
@@ -6763,7 +7795,7 @@ function projectNodeTap(text, context) {
     if (diagnosticIndent === void 0) items.push(pending);
   }
   if (invalidTimingCount) addDiagnostic(diagnostics, "Node TAP contains invalid duration fields.");
-  const observedCounts = emptyCounts();
+  const observedCounts = emptyCounts2();
   let topLevel = 0;
   let observedSuites = 0;
   let unknownTests = 0;
@@ -6830,7 +7862,7 @@ function projectNodeTap(text, context) {
 }
 
 // src/metrics/usage-adapters.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 var MAX_INPUT_BYTES = 16 * 1024 * 1024;
 var MAX_OBSERVATIONS = 2e4;
 var IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,159}$/;
@@ -6843,7 +7875,7 @@ function object(value) {
 function isId(value) {
   return typeof value === "string" && IDENTIFIER.test(value);
 }
-function timestamp3(value) {
+function timestamp4(value) {
   if (typeof value !== "string" || value.length > 48 || !ISO_TIME.test(value)) return;
   const day = value.slice(0, 10);
   const midnight = /* @__PURE__ */ new Date(`${day}T00:00:00Z`);
@@ -6863,8 +7895,8 @@ function projectUsage(usage2, omitZero) {
   return Object.fromEntries(known);
 }
 function observationId(producer, sessionId, recordId) {
-  const digest4 = createHash9("sha256").update(JSON.stringify([sessionId, recordId])).digest("hex");
-  return `${producer}:${digest4}`;
+  const digest6 = createHash12("sha256").update(JSON.stringify([sessionId, recordId])).digest("hex");
+  return `${producer}:${digest6}`;
 }
 function projectBounded(text, project) {
   if (Buffer.byteLength(text, "utf8") > MAX_INPUT_BYTES) {
@@ -6919,7 +7951,7 @@ function adaptCodexUsage(text, context) {
     const payload = object(row.payload);
     if (!payload) return "invalid";
     if (payload.session_id !== context.sessionId || payload.root_turn_id !== context.rootTurnId) return;
-    const observedAt = timestamp3(row.timestamp);
+    const observedAt = timestamp4(row.timestamp);
     if (observedAt && (context.startedAt && Date.parse(observedAt) < Date.parse(context.startedAt) || context.endedAt && Date.parse(observedAt) > Date.parse(context.endedAt))) return;
     const reportedUsage = payload.usage == null ? {} : object(payload.usage);
     if (!observedAt || !reportedUsage || !isId(payload.response_id)) return "invalid";
@@ -6952,7 +7984,7 @@ function adaptParallelBurnUsage(text, context) {
   }
   return projectBounded(text, (row) => {
     if (row.session_id !== context.sessionId) return;
-    const observedAt = timestamp3(row.timestamp);
+    const observedAt = timestamp4(row.timestamp);
     if (observedAt && (context.startedAt && Date.parse(observedAt) < Date.parse(context.startedAt) || context.endedAt && Date.parse(observedAt) > Date.parse(context.endedAt))) return;
     const reportedUsage = object(row.usage);
     if (row.schema_version !== "1.0" || !observedAt || !reportedUsage || !isId(row.message_id) || !isId(row.model)) return "invalid";
@@ -6989,6 +8021,10 @@ var help = [
   "  import --format tap|aith|unity|codex|parallel-burn --context FILE INPUT",
   "  captain --authority-root DIRECTORY --intent ID --repository OWNER/REPOSITORY",
   "  capture --context FILE --output DIRECTORY -- EXECUTABLE [ARGUMENTS...]",
+  "  history --directory STORE [--authority-root DIRECTORY] [--custody-context FILE] [--text]",
+  "  history-add --directory STORE --context FILE INPUT",
+  "  portable-export --directory DIRECTORY [--captain-context FILE] [--bindings FILE] [INPUT...]",
+  "  portable-replay --manifest FILE --bundle FILE [--trust FILE --attestation FILE]",
   "  merge FILE [FILE...]",
   "  report [--text] [--captain-context FILE] FILE [FILE...]"
 ].join("\n");
@@ -7023,14 +8059,14 @@ function writeBundle(input, notes) {
   });
   writeJSON({ schemaVersion: 1, observations: normalized.observations, diagnostics: combineInputDiagnostics(diagnostics) });
 }
-async function importObservations(format, pathname, contextPath) {
+async function importObservations(format2, pathname, contextPath) {
   const source = await readMetricsInput(pathname, maxSourceBytes, true);
   const text = source.replace(/^\uFEFF/, "");
   const ctx = importContext.parse(JSON.parse(await readMetricsInput(contextPath, 8192)));
   const version = () => required(ctx.producerVersion, "context.producerVersion");
   const sessionId = () => required(ctx.sessionId, "context.sessionId");
   let projected;
-  switch (format) {
+  switch (format2) {
     case "tap":
       projected = projectNodeTap(text, { ...ctx, producerVersion: version() });
       break;
@@ -7051,10 +8087,10 @@ async function importObservations(format, pathname, contextPath) {
     default:
       throw new Error("unknown metrics import format");
   }
-  const sha2562 = createHash10("sha256").update(source).digest("hex");
+  const sha2564 = createHash13("sha256").update(source).digest("hex");
   for (const message of projected.diagnostics.slice(0, 100)) process.stderr.write("Metrics: " + message + "\n");
   const notes = projected.diagnostics.length ? [{ code: "producer-diagnostic", count: projected.diagnostics.length }] : [];
-  writeBundle(projected.observations.map((value) => ({ ...value, evidence: { ...value.evidence, sha256: sha2562 } })), notes);
+  writeBundle(projected.observations.map((value) => ({ ...value, evidence: { ...value.evidence, sha256: sha2564 } })), notes);
 }
 var captainContext = external_exports.object({
   authorityRoot: external_exports.string().min(1).max(2048),
@@ -7064,11 +8100,57 @@ var captainContext = external_exports.object({
 async function authenticatedRuns(paths) {
   if (paths.length > 16) throw new Error("select at most sixteen Captain authority contexts");
   const observations = [];
-  for (const path7 of paths) {
-    const context = captainContext.parse(JSON.parse(await readMetricsInput(path7, 8192)));
+  for (const path9 of paths) {
+    const context = captainContext.parse(JSON.parse(await readMetricsInput(path9, 8192)));
     observations.push(...await readCaptainObservations(context));
   }
   return observations;
+}
+var custodyReference2 = external_exports.object({
+  manifest: portableEvidenceRefSchema,
+  attestation: portableEvidenceRefSchema.optional()
+}).strict();
+var custodyContext = external_exports.object({
+  manifestPath: external_exports.string().min(1).max(2048),
+  bundlePath: external_exports.string().min(1).max(2048),
+  attestationPath: external_exports.string().min(1).max(2048).optional(),
+  trust: custodyReference2.optional()
+}).strict();
+async function replayFiles(context) {
+  const bytes = async (file, limit = maxSourceBytes) => Buffer.from(await readMetricsInput(file, limit, true), "utf8");
+  return replayPortableMetrics({
+    manifest: await bytes(context.manifestPath),
+    bundle: await bytes(context.bundlePath),
+    attestation: context.attestationPath ? await bytes(context.attestationPath, 8192) : void 0,
+    trust: context.trust
+  });
+}
+async function* custodyBundles(contexts) {
+  for (const pathname of contexts) {
+    const context = custodyContext.parse(JSON.parse(await readMetricsInput(pathname, 8192)));
+    const replay = await replayFiles(context);
+    if (replay.integrity !== "custody-pinned") throw new Error("history custody inputs require a pinned manifest");
+    yield { observations: replay.observations, authenticatedCaptain: replay.authenticatedCaptain };
+  }
+}
+function formatHistory(report) {
+  const { population, rollups: rollups2, coverage } = report;
+  const lines = [
+    "Engineering throughput history",
+    population.population + " tasks, " + population.accepted + " accepted, " + population.cancelled + " cancelled, " + population.unfinished + " unfinished, " + population.unverified + " unverified",
+    coverage.observations + " observations in " + coverage.latestSourceSnapshots + " current source snapshots"
+  ];
+  const formatProcess = (value) => value === null ? "unavailable" : value.toFixed(2) + " ms";
+  lines.push("Measured process time across source scopes " + formatProcess(report.measurements.processMs.total));
+  for (const [dimension, rows] of Object.entries(rollups2)) {
+    lines.push("", dimension);
+    for (const row of rows.slice(-32)) {
+      lines.push("  " + row.key + " | " + row.population + " tasks, " + row.accepted + " accepted, " + row.unfinished + " unfinished, " + row.cancelled + " cancelled, " + row.unverified + " unverified | process " + formatProcess(row.measurements.processMs.total));
+    }
+    if (rows.length > 32) lines.push("  " + (rows.length - 32) + " additional cohorts in the machine-readable report");
+  }
+  for (const issue of report.diagnostics) lines.push("  " + issue.code + " (" + issue.count + ")");
+  return lines.join("\n") + "\n";
 }
 async function main([command, ...args]) {
   switch (command) {
@@ -7096,6 +8178,88 @@ async function main([command, ...args]) {
         repository: required(values.repository, "--repository")
       });
       writeBundle(observations, []);
+      return;
+    }
+    case "history": {
+      const { values } = parseArgs({
+        args,
+        options: {
+          directory: { type: "string" },
+          "authority-root": { type: "string" },
+          "custody-context": { type: "string", multiple: true },
+          text: { type: "boolean" }
+        }
+      });
+      const custody = values["custody-context"];
+      const report = await readHistoryReport(required(values.directory, "--directory"), {
+        authorityRoot: values["authority-root"],
+        portable: custody?.length ? custodyBundles(custody) : void 0
+      });
+      if (values.text) process.stdout.write(formatHistory(report));
+      else writeJSON(report, maxSourceBytes * 2);
+      return;
+    }
+    case "history-add": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: { directory: { type: "string" }, context: { type: "string" } },
+        allowPositionals: true
+      });
+      const metadata2 = JSON.parse(await readMetricsInput(required(values.context, "--context"), 8192));
+      const { observations } = await readBundles([one(positionals)]);
+      const checkpoint = buildHistoryCheckpoint(observations, metadata2);
+      const written = await writeHistoryCheckpoint(required(values.directory, "--directory"), checkpoint);
+      writeJSON({ schemaVersion: 1, status: written.status, coverage: checkpoint.coverage });
+      return;
+    }
+    case "portable-export": {
+      const { values, positionals } = parseArgs({
+        args,
+        options: {
+          directory: { type: "string" },
+          "captain-context": { type: "string", multiple: true },
+          bindings: { type: "string" }
+        },
+        allowPositionals: true
+      });
+      const contexts = values["captain-context"] ?? [];
+      if (!contexts.length && !positionals.length) throw new Error("portable export needs observations or a Captain context");
+      const sources = positionals.length ? await readBundles(positionals) : { observations: [] };
+      const bindings = values.bindings ? new Map(external_exports.array(external_exports.tuple([external_exports.string().max(2048), portableMetricsBindingSchema])).max(2e4).parse(JSON.parse(await readMetricsInput(values.bindings)))) : void 0;
+      const observations = sources.observations.map((value) => observationSchema.parse(value));
+      const authenticatedCaptain = await authenticatedRuns(contexts);
+      const result = await writePortableMetrics(required(values.directory, "--directory"), {
+        observations,
+        authenticatedCaptain,
+        bindings
+      });
+      writeJSON({ schemaVersion: 1, ...result });
+      return;
+    }
+    case "portable-replay": {
+      const { values } = parseArgs({
+        args,
+        options: {
+          manifest: { type: "string" },
+          bundle: { type: "string" },
+          attestation: { type: "string" },
+          trust: { type: "string" }
+        }
+      });
+      const context = {
+        manifestPath: required(values.manifest, "--manifest"),
+        bundlePath: required(values.bundle, "--bundle"),
+        attestationPath: values.attestation,
+        trust: values.trust ? custodyReference2.parse(JSON.parse(await readMetricsInput(values.trust, 8192))) : void 0
+      };
+      const replay = await replayFiles(context);
+      writeJSON({
+        schemaVersion: 1,
+        integrity: replay.integrity,
+        origin: replay.origin,
+        manifest: replay.manifestDigest,
+        report: replay.report
+      }, maxSourceBytes * 2);
       return;
     }
     case "capture": {

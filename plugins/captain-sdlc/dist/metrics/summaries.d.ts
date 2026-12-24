@@ -38,7 +38,7 @@ export declare function summarizeVerification(timing: Timing[]): {
             version: string;
         };
     };
-    activity: "build" | "lifecycle" | "implementation" | "design" | "verification" | "rework" | "tool-friction" | "waiting" | "human-attention";
+    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     suite: string | null;
     testCase: string | null;
     phase: string | null;
@@ -60,7 +60,7 @@ export declare function summarizeVerification(timing: Timing[]): {
 }[];
 export declare function summarizeBottlenecks(timing: Timing[]): {
     cumulativeShareOfMeasuredBurden: number | null;
-    activity: "build" | "lifecycle" | "implementation" | "design" | "verification" | "rework" | "tool-friction" | "waiting" | "human-attention";
+    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     reason: string;
     workload: {
         repository: string;
