@@ -19,7 +19,16 @@ import { captureProducerOutputs, retainedStorageOptions, type RetainedLifecycleS
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { assertDocumentationScope, captureDocumentationScope, type DocumentationScope } from "./documentation-scope.js";
 import { assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
+import { namedIntentBranch } from "./intent-display.js";
 export type Profile = "low" | "feature" | "pre-release";
+function deterministicIntentId(binding: readonly unknown[]) {
+  const scope = digest(JSON.stringify(binding));
+  return `intent-${scope.slice(0, 8)}-${scope.slice(8, 12)}-${scope.slice(12, 16)}-${scope.slice(16, 20)}-${scope.slice(20, 32)}`;
+}
+export function scopedTaskIntentId(commonGitDir: string, taskId: string, targetBranch?: string) {
+  const repository = path.resolve(commonGitDir);
+  return deterministicIntentId([process.platform === "win32" ? repository.toLowerCase() : repository, taskId, targetBranch ?? null]);
+}
 export type GateResult = { exitCode: number; stdout: string; stderr: string };
 export type GateRunner = (command: string, cwd: string) => Promise<GateResult>;
 type StorageProducerAuthority = { registration: WorktreeRegistration; assertOwner: () => Promise<void> };
@@ -499,38 +508,56 @@ export class LifecycleStore {
   async claimScopedTaskIntent(candidate: Intent): Promise<Intent> {
     const commonGitDir = candidate.commonGitDir;
     if (!candidate.taskId || !commonGitDir || candidate.resumeOf) throw new Error("A scoped task start requires an exact repository and task identity");
+    const matchesScope = (existing: Intent) => !existing.resumeOf && existing.taskId === candidate.taskId &&
+      existing.targetBranch === candidate.targetBranch && (existing.commonGitDir ? samePath(existing.commonGitDir, commonGitDir) :
+        samePath(existing.projectRoot, candidate.projectRoot));
     const verify = (existing: Intent) => {
-      if (!existing.commonGitDir || !samePath(existing.commonGitDir, commonGitDir) || existing.taskId !== candidate.taskId ||
-        existing.intentId !== candidate.intentId || (candidate.targetBranch && existing.targetBranch !== candidate.targetBranch)) {
+      if (!matchesScope(existing)) {
         throw new Error("Existing signed task identity conflicts with the requested repository, scope or branch");
       }
       return existing;
     };
+    const cancelled = async (existing: Intent) => {
+      const marker = await this.beginCancellationFor(existing.intentId);
+      if (!marker) return false;
+      if (marker.schemaVersion !== 1 || marker.kind !== "failed_begin_cancelled" || marker.intentId !== existing.intentId ||
+          marker.sessionId !== existing.sessionId || marker.turnId !== existing.turnId) {
+        throw new Error("Signed task cancellation does not match the exact previous intent");
+      }
+      const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, marker.leaseId);
+      if (lease?.state === "held" && lease.payload?.intentId === existing.intentId) {
+        throw new Error("Finish releasing the cancelled Begin target lease before retrying the task");
+      }
+      return true;
+    };
     const previous = await this.intentRecord(candidate.intentId);
-    if (previous) return verify(previous);
+    if (previous && !await cancelled(verify(previous))) return previous;
     let names: string[] = [];
     try { names = await readdir(path.join(this.dataRoot, "intents")); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     const matches: Intent[] = [];
+    const cancelledIds: string[] = previous ? [previous.intentId] : [];
     const ids = names.filter(name => /^[a-zA-Z0-9_-]+\.json$/.test(name)).map(name => name.slice(0, -5));
     for (let offset = 0; offset < ids.length; offset += 16) {
       const batch = await Promise.all(ids.slice(offset, offset + 16).map(id => this.intentRecord(id).catch(() => undefined)));
       for (const item of batch) {
-        if (!item || item.resumeOf || item.taskId !== candidate.taskId) continue;
-        const sameRepository = item.commonGitDir ? samePath(item.commonGitDir, commonGitDir) : samePath(item.projectRoot, candidate.projectRoot);
-        if (sameRepository) matches.push(item);
+        if (!item || item.intentId === previous?.intentId || !matchesScope(item)) continue;
+        if (await cancelled(item)) cancelledIds.push(item.intentId);
+        else matches.push(item);
       }
     }
     if (matches.length > 1) throw new Error("Multiple authenticated intents match the task. Resolve the existing ownership before starting another checkout.");
-    if (matches.length === 1 && matches[0].intentId !== candidate.intentId) {
-      if (candidate.targetBranch && matches[0].targetBranch !== candidate.targetBranch) throw new Error("The existing task is bound to a different branch");
-      return matches[0];
-    }
-    try { return await putAuthorizedOnceExact(this.dataRoot, "intents", candidate.intentId, candidate); }
+    if (matches.length === 1) return matches[0];
+    const nextId = cancelledIds.includes(candidate.intentId) ? deterministicIntentId([candidate.intentId, cancelledIds.sort()]) : candidate.intentId;
+    const next = nextId === candidate.intentId ? candidate : { ...candidate, intentId: nextId,
+      ...(candidate.generatedBranch ? { generatedBranch: namedIntentBranch(nextId, candidate.taskTitle ?? candidate.taskId) } : {}) };
+    try { return await putAuthorizedOnceExact(this.dataRoot, "intents", nextId, next); }
     catch (error) {
-      const competing = await this.intentRecord(candidate.intentId);
+      const competing = await this.intentRecord(nextId);
       if (!competing) throw error;
-      return verify(competing);
+      verify(competing);
+      if (await cancelled(competing)) throw new Error("The new task selection was cancelled concurrently; select it in a new turn");
+      return competing;
     }
   }
   async issueIdempotentIntent(request: { sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; resumeOf?: string; targetBranch?: string; action?: string; requestKind?: "instruction" | "goal"; sourceRequestId?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference }, factory: () => Promise<Intent>): Promise<Intent> {
@@ -1468,7 +1495,10 @@ export class LifecycleStore {
     const review: HitlFeedback = { ...normalized, kind: "hitl_feedback", recordedAt: new Date().toISOString(), recordedSource };
     return this.update({ ...run, evidence: [...run.evidence, review] });
   }
-  async status(intentId: string, source?: ObservedCheckpointSource): Promise<Run> {
+  async checkpointProjection(run: Run): Promise<CheckpointStatus> {
+    return checkpointStatus(run, (await this.resumeHandoff(run))?.worktreeState);
+  }
+  async status(intentId: string): Promise<Run> {
     const run = await this.run(intentId); await this.reconcileRunProjections(run);
     let lookupRoot = run.projectRoot;
     if (run.phase === "complete" && run.status === "green") {
@@ -1483,8 +1513,7 @@ export class LifecycleStore {
         }
       }
     }
-    const observed = source ?? (await this.resumeHandoff(run))?.worktreeState;
-    return { ...run, checkpoint: checkpointStatus(run, observed), user_request: await this.userRequests({ projectRoot: lookupRoot, intentId: run.intentId }) };
+    return { ...run, user_request: await this.userRequests({ projectRoot: lookupRoot, intentId: run.intentId }) };
   }
   async acquireTargetLease(intentId: string, commonGitDir: string, targetBranch: string, targetOid: string) { const leaseId = digest(`${path.resolve(commonGitDir)}\0refs/heads/${targetBranch}`.toLowerCase()), leaseToken = randomUUID(), payload = { intentId, leaseToken, commonGitDir: path.resolve(commonGitDir), targetBranch, targetOid }; try { await acquireAuthorizedLease(this.dataRoot, leaseId, payload); return { leaseId, leaseToken }; } catch (error) { if (!String((error as Error).message).includes("already leased")) throw error; const lease = await readAuthorizedLease<{ intentId: string; leaseToken: string }>(this.dataRoot, leaseId); let prior: Run; try { prior = await this.run(lease.intentId); } catch { throw error; } if (prior.phase !== "complete" || prior.status !== "green") throw error; await this.releaseTargetLease(leaseId, lease.intentId, lease.leaseToken); await acquireAuthorizedLease(this.dataRoot, leaseId, payload); return { leaseId, leaseToken }; } }
   private safePlanPath(run: Run, relative: string) { const normalized = relative.replaceAll("\\", "/"); if (!normalized.endsWith(".md") || normalized.startsWith("/") || normalized.split("/").some(part => !part || part === "." || part === "..")) throw new Error(`unsafe plan path: ${relative}`); const file = path.resolve(run.worktreePath, normalized), inside = path.relative(run.worktreePath, file); if (inside.startsWith("..") || path.isAbsolute(inside)) throw new Error(`plan path escapes owned worktree: ${relative}`); return normalized; }

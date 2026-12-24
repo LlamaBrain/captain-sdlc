@@ -16,6 +16,15 @@ import { captureProducerOutputs, retainedStorageOptions } from "./lifecycle-stor
 import { readWorktreeRegistration, storageRegistrationId } from "./worktree-storage.js";
 import { assertDocumentationScope, captureDocumentationScope } from "./documentation-scope.js";
 import { assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
+import { namedIntentBranch } from "./intent-display.js";
+function deterministicIntentId(binding) {
+    const scope = digest(JSON.stringify(binding));
+    return `intent-${scope.slice(0, 8)}-${scope.slice(8, 12)}-${scope.slice(12, 16)}-${scope.slice(16, 20)}-${scope.slice(20, 32)}`;
+}
+export function scopedTaskIntentId(commonGitDir, taskId, targetBranch) {
+    const repository = path.resolve(commonGitDir);
+    return deterministicIntentId([process.platform === "win32" ? repository.toLowerCase() : repository, taskId, targetBranch ?? null]);
+}
 class ProofSourceDivergenceError extends Error {
     fence;
     constructor(fence) {
@@ -536,16 +545,32 @@ export class LifecycleStore {
         const commonGitDir = candidate.commonGitDir;
         if (!candidate.taskId || !commonGitDir || candidate.resumeOf)
             throw new Error("A scoped task start requires an exact repository and task identity");
+        const matchesScope = (existing) => !existing.resumeOf && existing.taskId === candidate.taskId &&
+            existing.targetBranch === candidate.targetBranch && (existing.commonGitDir ? samePath(existing.commonGitDir, commonGitDir) :
+            samePath(existing.projectRoot, candidate.projectRoot));
         const verify = (existing) => {
-            if (!existing.commonGitDir || !samePath(existing.commonGitDir, commonGitDir) || existing.taskId !== candidate.taskId ||
-                existing.intentId !== candidate.intentId || (candidate.targetBranch && existing.targetBranch !== candidate.targetBranch)) {
+            if (!matchesScope(existing)) {
                 throw new Error("Existing signed task identity conflicts with the requested repository, scope or branch");
             }
             return existing;
         };
+        const cancelled = async (existing) => {
+            const marker = await this.beginCancellationFor(existing.intentId);
+            if (!marker)
+                return false;
+            if (marker.schemaVersion !== 1 || marker.kind !== "failed_begin_cancelled" || marker.intentId !== existing.intentId ||
+                marker.sessionId !== existing.sessionId || marker.turnId !== existing.turnId) {
+                throw new Error("Signed task cancellation does not match the exact previous intent");
+            }
+            const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, marker.leaseId);
+            if (lease?.state === "held" && lease.payload?.intentId === existing.intentId) {
+                throw new Error("Finish releasing the cancelled Begin target lease before retrying the task");
+            }
+            return true;
+        };
         const previous = await this.intentRecord(candidate.intentId);
-        if (previous)
-            return verify(previous);
+        if (previous && !await cancelled(verify(previous)))
+            return previous;
         let names = [];
         try {
             names = await readdir(path.join(this.dataRoot, "intents"));
@@ -555,32 +580,37 @@ export class LifecycleStore {
                 throw error;
         }
         const matches = [];
+        const cancelledIds = previous ? [previous.intentId] : [];
         const ids = names.filter(name => /^[a-zA-Z0-9_-]+\.json$/.test(name)).map(name => name.slice(0, -5));
         for (let offset = 0; offset < ids.length; offset += 16) {
             const batch = await Promise.all(ids.slice(offset, offset + 16).map(id => this.intentRecord(id).catch(() => undefined)));
             for (const item of batch) {
-                if (!item || item.resumeOf || item.taskId !== candidate.taskId)
+                if (!item || item.intentId === previous?.intentId || !matchesScope(item))
                     continue;
-                const sameRepository = item.commonGitDir ? samePath(item.commonGitDir, commonGitDir) : samePath(item.projectRoot, candidate.projectRoot);
-                if (sameRepository)
+                if (await cancelled(item))
+                    cancelledIds.push(item.intentId);
+                else
                     matches.push(item);
             }
         }
         if (matches.length > 1)
             throw new Error("Multiple authenticated intents match the task. Resolve the existing ownership before starting another checkout.");
-        if (matches.length === 1 && matches[0].intentId !== candidate.intentId) {
-            if (candidate.targetBranch && matches[0].targetBranch !== candidate.targetBranch)
-                throw new Error("The existing task is bound to a different branch");
+        if (matches.length === 1)
             return matches[0];
-        }
+        const nextId = cancelledIds.includes(candidate.intentId) ? deterministicIntentId([candidate.intentId, cancelledIds.sort()]) : candidate.intentId;
+        const next = nextId === candidate.intentId ? candidate : { ...candidate, intentId: nextId,
+            ...(candidate.generatedBranch ? { generatedBranch: namedIntentBranch(nextId, candidate.taskTitle ?? candidate.taskId) } : {}) };
         try {
-            return await putAuthorizedOnceExact(this.dataRoot, "intents", candidate.intentId, candidate);
+            return await putAuthorizedOnceExact(this.dataRoot, "intents", nextId, next);
         }
         catch (error) {
-            const competing = await this.intentRecord(candidate.intentId);
+            const competing = await this.intentRecord(nextId);
             if (!competing)
                 throw error;
-            return verify(competing);
+            verify(competing);
+            if (await cancelled(competing))
+                throw new Error("The new task selection was cancelled concurrently; select it in a new turn");
+            return competing;
         }
     }
     async issueIdempotentIntent(request, factory) {
@@ -2009,7 +2039,10 @@ export class LifecycleStore {
         const review = { ...normalized, kind: "hitl_feedback", recordedAt: new Date().toISOString(), recordedSource };
         return this.update({ ...run, evidence: [...run.evidence, review] });
     }
-    async status(intentId, source) {
+    async checkpointProjection(run) {
+        return checkpointStatus(run, (await this.resumeHandoff(run))?.worktreeState);
+    }
+    async status(intentId) {
         const run = await this.run(intentId);
         await this.reconcileRunProjections(run);
         let lookupRoot = run.projectRoot;
@@ -2034,8 +2067,7 @@ export class LifecycleStore {
                 }
             }
         }
-        const observed = source ?? (await this.resumeHandoff(run))?.worktreeState;
-        return { ...run, checkpoint: checkpointStatus(run, observed), user_request: await this.userRequests({ projectRoot: lookupRoot, intentId: run.intentId }) };
+        return { ...run, user_request: await this.userRequests({ projectRoot: lookupRoot, intentId: run.intentId }) };
     }
     async acquireTargetLease(intentId, commonGitDir, targetBranch, targetOid) { const leaseId = digest(`${path.resolve(commonGitDir)}\0refs/heads/${targetBranch}`.toLowerCase()), leaseToken = randomUUID(), payload = { intentId, leaseToken, commonGitDir: path.resolve(commonGitDir), targetBranch, targetOid }; try {
         await acquireAuthorizedLease(this.dataRoot, leaseId, payload);

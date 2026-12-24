@@ -4,13 +4,13 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { BookkeepingFinalizationError, BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { recordExternalRetirement, resumeExternalRetirements } from "./external-retirement.js";
 import { MergeWorkflowError, MergeWorkflowStore, type MergeStatus } from "./merge-workflow.js";
 import { z } from "zod";
 import { captureClientSessionOwner, probeSessionOwner } from "./session-interruption.js";
-import { LifecycleStore, checkpointScopes, checkpointStatus, commitRequestSha256, effectiveGateDisclosure, executionHead, isPendingPlanReview, preparedRequest,
+import { LifecycleStore, checkpointScopes, checkpointStatus, commitRequestSha256, effectiveGateDisclosure, executionHead, isPendingPlanReview, preparedRequest, scopedTaskIntentId,
   type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
 import { extractAuthorizedTargetBranch, extractCaptainResumeIntent } from "./intent.js";
 import { git } from "./workspace.js";
@@ -130,8 +130,7 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
     await repositoryIdentity(project_root, target_branch, targetOid);
   }
   const commonGitDir = task_id && !resume_of ? path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root)) : undefined;
-  const scope = commonGitDir && createHash("sha256").update(JSON.stringify([process.platform === "win32" ? commonGitDir.toLowerCase() : commonGitDir, task_id])).digest("hex");
-  const intentId = scope ? `intent-${scope.slice(0, 8)}-${scope.slice(8, 12)}-${scope.slice(12, 16)}-${scope.slice(16, 20)}-${scope.slice(20, 32)}` : `intent-${randomUUID()}`;
+  const intentId = commonGitDir && task_id ? scopedTaskIntentId(commonGitDir, task_id, target_branch) : `intent-${randomUUID()}`;
   const selected = { intentId, issuedAt: source?.recordedAt ?? new Date().toISOString(), sessionId: session_id, turnId: turn_id, projectRoot: path.resolve(project_root), prompt,
     ...(task_id ? { taskId: task_id } : {}), ...(resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId, task_id, task_title, milestone)),
     ...(targetOid ? { targetBranch: target_branch, targetOid } : {}), ...references };
@@ -335,7 +334,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessi
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.19.0" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.19.1" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -701,7 +700,7 @@ server.registerTool("captain_status", { description: "Return the task display na
   const run = await store.status(intent_id);
   const recovery = await pendingCommitReply(run) ?? dirtyCommitReply(run);
   return { ...run, intent: await runDisplay(run),
-    effective_gates: effectiveGateDisclosure(run), local_checkpoint: run.checkpoint ?? checkpointStatus(run),
+    effective_gates: effectiveGateDisclosure(run), local_checkpoint: await store.checkpointProjection(run),
     ...(recovery ? { commit_recovery: recovery } : {}) };
 }));
 await server.connect(new StdioServerTransport());

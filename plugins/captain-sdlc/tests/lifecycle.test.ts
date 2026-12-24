@@ -83,7 +83,9 @@ test("checkpoint verification refuses dirty or superseded source and preserves i
   assert.equal(paused.checkpoint?.worktree, "dirty");
   assert.match(paused.checkpoint!.next_action, /preserve/i);
   assert.deepEqual(paused.worktreeState, exactSource);
-  assert.equal((await f.store.status(f.id)).checkpoint?.worktree, "dirty");
+  const signedStatus = await f.store.status(f.id);
+  assert.equal(Object.hasOwn(signedStatus, "checkpoint"), false);
+  assert.equal((await f.store.checkpointProjection(signedStatus)).worktree, "dirty");
   await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "ticket"), /resume|ownership/i);
   await f.store.markIntent({ intentId: "checkpoint-resume", sessionId: "checkpoint-second", turnId: "resume", projectRoot: f.root,
     prompt: "resume the same task", resumeOf: f.id });

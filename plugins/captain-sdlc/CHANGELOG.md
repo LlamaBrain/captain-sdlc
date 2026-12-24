@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Keep checkpoint projections outside signed status records and preserve exact target-specific task identity and retry generations (v0.19.1).
 - Register the prompt, mutation, and completion hooks in Codex matcher groups, preserve Windows hook process status, and start MCP from the selected installed package (v0.18.3).
 
 - Identify a dirty source in worktree retirement while preserving the existing cleanliness diagnostic (v0.18.1).

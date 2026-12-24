@@ -10,6 +10,7 @@ import { type OutputRetention } from "./output-retention.js";
 import { type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport } from "./lifecycle-storage.js";
 import { type DocumentationScope } from "./documentation-scope.js";
 export type Profile = "low" | "feature" | "pre-release";
+export declare function scopedTaskIntentId(commonGitDir: string, taskId: string, targetBranch?: string): string;
 export type GateResult = {
     exitCode: number;
     stdout: string;
@@ -761,7 +762,8 @@ export declare class LifecycleStore {
         humanFeedback: string;
     }): Promise<Run>;
     recordHitlFeedback(intentId: string, input: HitlFeedbackInput): Promise<Run>;
-    status(intentId: string, source?: ObservedCheckpointSource): Promise<Run>;
+    checkpointProjection(run: Run): Promise<CheckpointStatus>;
+    status(intentId: string): Promise<Run>;
     acquireTargetLease(intentId: string, commonGitDir: string, targetBranch: string, targetOid: string): Promise<{
         leaseId: string;
         leaseToken: `${string}-${string}-${string}-${string}-${string}`;
