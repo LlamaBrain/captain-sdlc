@@ -23,6 +23,7 @@ import { listIndexedLfs } from "./git-safe-status.js";
 import { verifyLfsObject } from "./lfs.js";
 import { validateSupersessionArgs, verifySupersedingIntegration } from "./merge-prep-supersession.js";
 import { userAuthorizationStatus } from "./user-authorization.js";
+import { projectTaskEvidenceIntegration } from "./task-evidence-integration.js";
 /** Context is attached only after Prep has established its caller-owned signed record. */
 export class MergeWorkflowError extends Error {
     merge_id;
@@ -88,6 +89,21 @@ export class MergeWorkflowStore {
         this.dataRoot = dataRoot;
         this.runner = runner;
         this.host = host;
+    }
+    async readTaskEvidenceIntegration(selection) {
+        return projectTaskEvidenceIntegration(selection, async (id) => {
+            const [revisions, watermarks] = await Promise.all([
+                directoryNames(path.join(this.dataRoot, "merge-revisions")),
+                directoryNames(path.join(this.dataRoot, "merge-watermarks")),
+            ]);
+            const namesOperation = new RegExp(`^${id}-[0-9]+\\.json$`);
+            if (!revisions.some(name => namesOperation.test(name)) && !watermarks.some(name => namesOperation.test(name)))
+                return undefined;
+            const record = await this.readForDiagnosis(id, revisions, watermarks);
+            return { record, deliveredSource: this.deliveryInputs(record)?.source,
+                verifyHistorical: () => withReadOnlyGit(() => this.assertHistoricalMerge(record)),
+                disposition: () => recordedRetirement(record)?.state ?? "pending" };
+        });
     }
     async fastForwardCheckpoint(_phase) { }
     async lfsMergeCheckpoint(_phase) { }

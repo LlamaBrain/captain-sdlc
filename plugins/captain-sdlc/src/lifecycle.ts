@@ -1,3 +1,4 @@
+import type { CheckpointGate } from "./metrics/checkpoint-observer.js";
 import { runReleaseIntentChecker, type ReleaseIntentChecker, type NativeCompatibilityDecision } from "./release-intent.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir, stat, writeFile } from "node:fs/promises";
@@ -20,6 +21,7 @@ import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistrat
 import { assertDocumentationScope, captureDocumentationScope, type DocumentationScope } from "./documentation-scope.js";
 import { assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
 import { namedIntentBranch } from "./intent-display.js";
+import type { RepositoryNativePolicy } from "./repository-native-policy.js";
 export type Profile = "low" | "feature" | "pre-release";
 function deterministicIntentId(binding: readonly unknown[]) {
   const scope = digest(JSON.stringify(binding));
@@ -45,7 +47,7 @@ export type CompatibilityFeedbackInput = { choice: "confirm-major" | "reject-maj
 export type HitlCheck = { id: string; criterionId: string; setup: string; action: string; expected: string; evidence: string };
 export type HitlFeedbackInput = { decision: "accept" | "needs_changes"; humanFeedback: string; checkIds: string[]; evidenceReferences: string[]; reviewedRevision?: string };
 export type HitlFeedback = HitlFeedbackInput & { kind: "hitl_feedback"; recordedAt: string; recordedSource: SourceState };
-export type ProjectPolicy = { releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; retainedStorage?: RetainedStoragePolicy; redGate?: { expectedExitCodes: number[]; outputPattern: string }; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[] };
+export type ProjectPolicy = { releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; retainedStorage?: RetainedStoragePolicy; redGate?: { expectedExitCodes: number[]; outputPattern: string }; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[]; repositoryNative?: RepositoryNativePolicy };
 export type PlanReference = { label: string; sha256: string };
 export type ExternalTaskReference = { provider: string; key: string };
 export type Intent = { issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; generatedBranch?: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string; commonGitDir?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference };
@@ -71,7 +73,7 @@ export type CommitEvidence = { head: string; tree?: string; firstParent?: string
 export type SessionInterruptionArgs = { intentId: string; sessionId: string; expectedRunRevision: number; expectedSessionLeaseRevision: number; resourceGeneration: string; summary: string; nextSteps: string[] };
 type SessionInterruptionDraft = { handoff: Omit<PauseHandoff, "evidence">; selectors: Omit<SessionInterruptionArgs, "summary" | "nextSteps"> };
 export type SessionOwnerBinding = { schemaVersion: 1; intentId: string; runId: string; sessionId: string; activationToken: string; sessionLeaseId: string; sessionLeaseToken: string; owner: SessionOwner };
-export type LifecycleHooks = { retainedStorage?: RetainedLifecycleStorage; sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>; probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>; afterTerminalCommit?: (run: Run) => Promise<void>; afterRunCompleted?: (run: Run) => Promise<void>; afterResumeReserved?: (operation: ResumeOperation) => Promise<void>; afterRunRevision?: (run: Run) => Promise<void> };
+export type LifecycleHooks = { metrics?: { gate(event: CheckpointGate & { run: Run }): Promise<void> }; retainedStorage?: RetainedLifecycleStorage; sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>; probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>; afterTerminalCommit?: (run: Run) => Promise<void>; afterRunCompleted?: (run: Run) => Promise<void>; afterResumeReserved?: (operation: ResumeOperation) => Promise<void>; afterRunRevision?: (run: Run) => Promise<void> };
 export function approvedPlanDigest(content: string): string { return digest(content.replaceAll("\r\n", "\n")); }
 export function proofScopes(run: Pick<Run, "profile" | "visualRequired"> & { policy?: ProjectPolicy }): string[] { return [...(run.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...(run.profile === "pre-release" ? ["super-smoke"] : [])]), ...(run.visualRequired ? ["visual"] : []), ...(run.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : [])]; }
 export { executionHead } from "./run-validation.js";
@@ -142,7 +144,8 @@ type CheckpointScope = typeof checkpointScopes[number];
 type CheckpointKind = "phase" | "final_candidate";
 type ObservedCheckpointSource = Pick<SourceState, "head" | "tree" | "status">;
 export type CheckpointVerification = { kind: "checkpoint_verification"; checkpointKind: CheckpointKind; head: string; tree: string;
-  scope: CheckpointScope; commandSha256: string; exitCode: number; sourceManifest?: string; ticketFilter?: string; policyCommandSha256?: string };
+  scope: CheckpointScope; commandSha256: string; exitCode: number; sourceManifest?: string; ticketFilter?: string; policyCommandSha256?: string;
+  recordedAt?: string };
 export type CheckpointStatus = { kind: CheckpointKind | "none"; head?: string; tree?: string;
   verification: "unverified" | "failed" | "passed"; full_proof: boolean;
   worktree: "unobserved" | "clean" | "dirty" | "different"; observed_head?: string; observed_tree?: string; operation_pending: boolean;
@@ -604,9 +607,11 @@ export class LifecycleStore {
     const intent = await this.load<Intent>("intents", safeId(input.intentId)); if (intent.resumeOf) throw new Error("resume intent cannot reserve a new implementation");
     let existing: BeginOperation | undefined;
     try { existing = await this.beginOperationFor(input.intentId); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
-    if (existing) { this.assertBeginReservation(existing, intent, input); await putAuthorizedOnceExact(this.dataRoot, "begin-intent-consumed", existing.operationToken, { schemaVersion: 1, operationToken: existing.operationToken, intentId: existing.intentId }); if (!intent.consumed) await this.project("intents", input.intentId, { ...intent, consumed: true }); return existing; }
+    if (existing) { this.assertBeginReservation(existing, intent, { ...input, taskId: input.taskId ?? existing.taskId }); await putAuthorizedOnceExact(this.dataRoot, "begin-intent-consumed", existing.operationToken, { schemaVersion: 1, operationToken: existing.operationToken, intentId: existing.intentId }); if (!intent.consumed) await this.project("intents", input.intentId, { ...intent, consumed: true }); return existing; }
     if (intent.consumed) throw new Error("implementation intent is consumed without a signed begin reservation");
     if (!samePath(intent.projectRoot, input.projectRoot)) throw new Error("intent project root mismatch");
+    if (intent.taskId && input.taskId !== undefined && input.taskId !== intent.taskId) throw new Error("Begin task_id conflicts with the signed intent");
+    input = { ...input, taskId: intent.taskId ?? input.taskId };
     const candidate: BeginOperation = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: new Date().toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path.resolve(intent.projectRoot), objective: input.objective, ...(input.taskId ? { taskId: input.taskId } : {}), ...(intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}), ...(intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : {}) };
     let operation: BeginOperation;
     try { operation = await putAuthorizedOnceExact(this.dataRoot, "begin-operations", safeId(input.intentId), candidate); }
@@ -1326,8 +1331,13 @@ export class LifecycleStore {
         throw new Error("checkpoint verification session ownership changed");
       return { ...run, checkpoint: checkpointStatus(run, before) };
     }
+    const measuring = this.hooks?.metrics;
+    const startedAt = measuring ? new Date().toISOString() : undefined;
+    const started = measuring ? performance.now() : 0;
     const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command,
       () => this.runner(selected.command, run.worktreePath), authority));
+    const elapsedMs = measuring ? performance.now() - started : 0;
+    const endedAt = measuring ? new Date().toISOString() : undefined;
     const after = await verifySource();
     if (after.manifest !== before.manifest || after.productManifest !== before.productManifest)
       throw new Error("checkpoint verification inputs changed while the command ran");
@@ -1336,10 +1346,14 @@ export class LifecycleStore {
       throw new Error("checkpoint verification session ownership changed");
     const receipt: CheckpointVerification = { kind: "checkpoint_verification", checkpointKind: checkpoint.kind, head: expectedHead,
       tree: checkpoint.tree, scope, commandSha256, ...(after.manifest ? { sourceManifest: after.manifest } : {}),
+      ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),
       ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}),
       exitCode: result.exitCode };
     const verified = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}),
       evidence: [...run.evidence, receipt] });
+    if (startedAt && endedAt) await this.observeCheckpointMetrics({
+      run: verified, stage: "checkpoint", scope, startedAt, endedAt, elapsedMs, exitCode: result.exitCode, stdout: result.stdout,
+    });
     const reported = await this.retainedStorageResult(verified, verified, "checkpoint");
     return { ...reported, checkpoint: checkpointStatus(verified, after),
       ...(storageIssue ? { storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : {}) };
@@ -1389,22 +1403,33 @@ export class LifecycleStore {
     const proof = [];
     const artifacts: Record<string, unknown> = {};
     let storageIssue: RetainedStorageReport | undefined;
+    const metricsInvocation = this.hooks?.metrics ? randomUUID() : undefined;
     for (const scope of scopes) {
       const command = run.policy.commands[scope];
       const checker = run.policy.releaseIntentChecker;
+      const measuring = this.hooks?.metrics;
+      const startedAt = measuring ? new Date().toISOString() : undefined;
+      const started = measuring ? performance.now() : 0;
       const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent"
         ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker!, run.worktreePath, [run.worktreePath, run.projectRoot])
         : this.runner(command, run.worktreePath), producerAuthority);
       const { result } = gate;
+      const measurement = startedAt ? {
+        stage: "proof" as const, scope, invocationId: metricsInvocation, startedAt, endedAt: new Date().toISOString(), elapsedMs: performance.now() - started,
+        exitCode: result.exitCode, stdout: result.stdout,
+      } : undefined;
       storageIssue ??= gate.storageIssue;
       proof.push({ scope, commandSha256: digest(command), exitCode: result.exitCode,
+        ...(run.policy.repositoryNative ? { head: run.committedState.head, tree: run.committedState.tree, recordedAt: new Date().toISOString() } : {}),
         ...(scope === "release-intent" ? { checkerSha256: checker!.sha256, outputSha256: digest(result.stdout + "\n" + result.stderr),
           ...("summary" in result && result.summary ? { releaseIntent: result.summary } : {}) } : {}) });
       if (result.exitCode !== 0) {
-        await this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, ...proof] });
+        const failed = await this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, ...proof] });
+        if (measurement) await this.observeCheckpointMetrics({ run: failed, ...measurement });
         throw new Error(`${scope} proof failed; run returned to implement for repair`);
       }
       await this.assertCommitted(run, repairFence);
+      if (measurement) await this.observeCheckpointMetrics({ run, ...measurement });
       const role = bindings[scope];
       if (role) {
         const relative = run.policy.artifactPaths![role], absolute = await safeArtifact(run.worktreePath, relative), after = await hashPath(absolute);
@@ -1417,6 +1442,13 @@ export class LifecycleStore {
     const completed = await this.update({ ...run, phase: awaitsReview ? "hitl" : "complete", status: awaitsReview ? "running" : "green", evidence: [...run.evidence, ...proof, { kind: "artifacts", artifacts }, { kind: "proof_passed", head: run.committedState.head, tree: run.committedState.tree }] });
     if (!awaitsReview) await this.hooks?.afterRunCompleted?.(completed);
     return storageIssue ? { ...completed, storage_compaction: storageIssue } : completed;
+  }
+  private async observeCheckpointMetrics(event: CheckpointGate & { run: Run }) {
+    try {
+      await this.hooks?.metrics?.gate(event);
+    } catch {
+      process.stderr.write("Captain metrics: the local checkpoint measurement could not be recorded.\n");
+    }
   }
   private async nativeReleaseIntent(run: Run, decision?: NativeCompatibilityDecision) {
     const checker = run.policy.releaseIntentChecker;

@@ -24,6 +24,7 @@ export declare function previewDraftPublication(store: LifecycleStore, selection
     approval_digest: string;
     authorization_instruction: string;
 }>;
+export declare function verifiedSourcePublication(run: Run, head: string): Promise<boolean>;
 declare function publishExactRef(run: Run, url: string, ref: string, head: string, expected: string | null): Promise<void>;
 export declare function createDraftPublicationBindings(transport: DraftTransport): {
     publishTaskDraft(dataRoot: string, store: LifecycleStore, selection: DraftSelection): Promise<import("./draft-publication.js").DraftPublicationResult>;

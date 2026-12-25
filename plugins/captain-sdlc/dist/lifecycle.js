@@ -712,7 +712,7 @@ export class LifecycleStore {
                 throw error;
         }
         if (existing) {
-            this.assertBeginReservation(existing, intent, input);
+            this.assertBeginReservation(existing, intent, { ...input, taskId: input.taskId ?? existing.taskId });
             await putAuthorizedOnceExact(this.dataRoot, "begin-intent-consumed", existing.operationToken, { schemaVersion: 1, operationToken: existing.operationToken, intentId: existing.intentId });
             if (!intent.consumed)
                 await this.project("intents", input.intentId, { ...intent, consumed: true });
@@ -722,6 +722,9 @@ export class LifecycleStore {
             throw new Error("implementation intent is consumed without a signed begin reservation");
         if (!samePath(intent.projectRoot, input.projectRoot))
             throw new Error("intent project root mismatch");
+        if (intent.taskId && input.taskId !== undefined && input.taskId !== intent.taskId)
+            throw new Error("Begin task_id conflicts with the signed intent");
+        input = { ...input, taskId: intent.taskId ?? input.taskId };
         const candidate = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: new Date().toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path.resolve(intent.projectRoot), objective: input.objective, ...(input.taskId ? { taskId: input.taskId } : {}), ...(intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}), ...(intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : {}) };
         let operation;
         try {
@@ -1820,7 +1823,12 @@ export class LifecycleStore {
                 throw new Error("checkpoint verification session ownership changed");
             return { ...run, checkpoint: checkpointStatus(run, before) };
         }
+        const measuring = this.hooks?.metrics;
+        const startedAt = measuring ? new Date().toISOString() : undefined;
+        const started = measuring ? performance.now() : 0;
         const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command, () => this.runner(selected.command, run.worktreePath), authority));
+        const elapsedMs = measuring ? performance.now() - started : 0;
+        const endedAt = measuring ? new Date().toISOString() : undefined;
         const after = await verifySource();
         if (after.manifest !== before.manifest || after.productManifest !== before.productManifest)
             throw new Error("checkpoint verification inputs changed while the command ran");
@@ -1829,10 +1837,15 @@ export class LifecycleStore {
             throw new Error("checkpoint verification session ownership changed");
         const receipt = { kind: "checkpoint_verification", checkpointKind: checkpoint.kind, head: expectedHead,
             tree: checkpoint.tree, scope, commandSha256, ...(after.manifest ? { sourceManifest: after.manifest } : {}),
+            ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),
             ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}),
             exitCode: result.exitCode };
         const verified = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}),
             evidence: [...run.evidence, receipt] });
+        if (startedAt && endedAt)
+            await this.observeCheckpointMetrics({
+                run: verified, stage: "checkpoint", scope, startedAt, endedAt, elapsedMs, exitCode: result.exitCode, stdout: result.stdout,
+            });
         const reported = await this.retainedStorageResult(verified, verified, "checkpoint");
         return { ...reported, checkpoint: checkpointStatus(verified, after),
             ...(storageIssue ? { storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : {}) };
@@ -1900,22 +1913,35 @@ export class LifecycleStore {
         const proof = [];
         const artifacts = {};
         let storageIssue;
+        const metricsInvocation = this.hooks?.metrics ? randomUUID() : undefined;
         for (const scope of scopes) {
             const command = run.policy.commands[scope];
             const checker = run.policy.releaseIntentChecker;
+            const measuring = this.hooks?.metrics;
+            const startedAt = measuring ? new Date().toISOString() : undefined;
+            const started = measuring ? performance.now() : 0;
             const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent"
                 ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker, run.worktreePath, [run.worktreePath, run.projectRoot])
                 : this.runner(command, run.worktreePath), producerAuthority);
             const { result } = gate;
+            const measurement = startedAt ? {
+                stage: "proof", scope, invocationId: metricsInvocation, startedAt, endedAt: new Date().toISOString(), elapsedMs: performance.now() - started,
+                exitCode: result.exitCode, stdout: result.stdout,
+            } : undefined;
             storageIssue ??= gate.storageIssue;
             proof.push({ scope, commandSha256: digest(command), exitCode: result.exitCode,
+                ...(run.policy.repositoryNative ? { head: run.committedState.head, tree: run.committedState.tree, recordedAt: new Date().toISOString() } : {}),
                 ...(scope === "release-intent" ? { checkerSha256: checker.sha256, outputSha256: digest(result.stdout + "\n" + result.stderr),
                     ...("summary" in result && result.summary ? { releaseIntent: result.summary } : {}) } : {}) });
             if (result.exitCode !== 0) {
-                await this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, ...proof] });
+                const failed = await this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, ...proof] });
+                if (measurement)
+                    await this.observeCheckpointMetrics({ run: failed, ...measurement });
                 throw new Error(`${scope} proof failed; run returned to implement for repair`);
             }
             await this.assertCommitted(run, repairFence);
+            if (measurement)
+                await this.observeCheckpointMetrics({ run, ...measurement });
             const role = bindings[scope];
             if (role) {
                 const relative = run.policy.artifactPaths[role], absolute = await safeArtifact(run.worktreePath, relative), after = await hashPath(absolute);
@@ -1934,6 +1960,14 @@ export class LifecycleStore {
         if (!awaitsReview)
             await this.hooks?.afterRunCompleted?.(completed);
         return storageIssue ? { ...completed, storage_compaction: storageIssue } : completed;
+    }
+    async observeCheckpointMetrics(event) {
+        try {
+            await this.hooks?.metrics?.gate(event);
+        }
+        catch {
+            process.stderr.write("Captain metrics: the local checkpoint measurement could not be recorded.\n");
+        }
     }
     async nativeReleaseIntent(run, decision) {
         const checker = run.policy.releaseIntentChecker;

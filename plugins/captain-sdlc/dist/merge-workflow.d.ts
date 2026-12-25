@@ -8,6 +8,7 @@ import { type HostedMergeAttempt, type HostedMergeReceipt, type HostedRepository
 import { type TopicRefRetirementResult } from "./topic-ref-retirement.js";
 import { type ReferenceArchiveRequest, type ReferenceArchiveResult } from "./reference-archive.js";
 import { type PrepSupersessionArgs, type SupersedingIntegration } from "./merge-prep-supersession.js";
+import { type TaskEvidenceIntegrationSelection } from "./task-evidence-integration.js";
 export type MergeCommitInput = {
     paths: string[];
     subject: string;
@@ -237,6 +238,7 @@ export declare class MergeWorkflowStore {
     private readonly host;
     private readonly activeOperations;
     constructor(dataRoot: string, runner?: GateRunner, host?: GitHubHostTransport);
+    readTaskEvidenceIntegration(selection: TaskEvidenceIntegrationSelection): Promise<import("./task-evidence-integration.js").TaskEvidenceIntegrationResult>;
     private fastForwardCheckpoint;
     private lfsMergeCheckpoint;
     assertExternalSourceAvailable(source: Binding, approvedEvidence: EvidenceFile[]): Promise<void>;

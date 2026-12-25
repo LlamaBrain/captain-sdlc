@@ -23,13 +23,15 @@ export type MergeSupersessionSelection = {
     };
 };
 export type UserAuthorization = {
-    operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft";
+    operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft" | "publish-task-issue" | "link-task-project" | "publish-task-evidence" | "publish-issue-progress";
     decision: "approve" | "revoke";
     targetBranch?: string;
     quote: string;
     supersession?: MergeSupersessionSelection;
     externalRetirement?: ExternalRetirementSelection;
     draftPublicationDigest?: string;
+    issuePublicationDigest?: string;
+    repositoryNativeActionDigest?: string;
 };
 export type AuthorizationReceipt = UserAuthorization & {
     schemaVersion: 1;
@@ -62,6 +64,7 @@ export type AuthorizationQuery = {
     targetBranch?: string;
     sourceBranch?: string;
     externalRetirement?: ExternalRetirementSelection;
+    issueProgressDigest?: string;
 };
 export declare function parseUserAuthorizations(prompt: string): UserAuthorization[];
 export declare function recordUserAuthorizations(data: string, input: RecordInput): Promise<AuthorizationReceipt[]>;

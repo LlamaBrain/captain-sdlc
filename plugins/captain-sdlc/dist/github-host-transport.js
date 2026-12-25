@@ -1,9 +1,17 @@
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { draftPublicationCorrelation } from "./draft-publication.js";
+import { createGitHubNativeProjectReader } from "./github-native-project.js";
+import { createGitHubProjectMembershipHost } from "./project-membership-github.js";
+import { createGitHubIssueProgressHost } from "./issue-progress-github.js";
+import { validArtifactPath } from "./task-evidence.js";
 const apiVersion = "2022-11-28";
 const requestTimeout = 30_000;
 const maxResponseBytes = 8 * 1024 * 1024;
+const maxEvidenceBytes = 9_000_000;
+const maxEvidenceHeaderBytes = 65_536;
+const issuePageSize = 100;
+const maxIssuePages = 10;
 const transientReadStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const transientReadErrors = new Set(["EAGAIN", "EBUSY", "ECONNRESET", "ETIMEDOUT"]);
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -25,7 +33,7 @@ export class GitHubHostError extends Error {
         this.status = status;
     }
 }
-const runGhApi = (args, input) => {
+function runGh(args, input, limit) {
     return new Promise((resolve, reject) => {
         const child = spawn("gh", args, {
             env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_PAGER: "cat" },
@@ -41,7 +49,7 @@ const runGhApi = (args, input) => {
         let size = 0;
         child.stdout.on("data", chunk => {
             size += chunk.length;
-            if (size <= maxResponseBytes)
+            if (size <= limit)
                 output.push(chunk);
             else {
                 clearTimeout(timer);
@@ -57,10 +65,15 @@ const runGhApi = (args, input) => {
         child.stdin.end(input);
         child.on("close", exitCode => {
             clearTimeout(timer);
-            resolve({ stdout: Buffer.concat(output).toString("utf8"), exitCode });
+            resolve({ stdout: Buffer.concat(output), exitCode });
         });
     });
+}
+const runGhApi = async (args, input) => {
+    const { stdout, exitCode } = await runGh(args, input, maxResponseBytes);
+    return { stdout: stdout.toString("utf8"), exitCode };
 };
+const runGhEvidence = args => runGh(args, undefined, maxEvidenceBytes + maxEvidenceHeaderBytes);
 function assert(condition, message) {
     if (!condition)
         throw new Error(message);
@@ -151,7 +164,7 @@ function readHttp(response) {
  * The caller must bind this adapter to committed repository configuration and
  * persist the approved squash attempt before requesting a mutation.
  */
-export function createGitHubHostTransport(invoke = runGhApi) {
+export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = runGhEvidence) {
     function indeterminate(status) {
         return new GitHubHostError("indeterminate", "GitHub squash outcome is unproven. Reconcile the durable attempt with a fresh read before any further action.", status);
     }
@@ -172,7 +185,7 @@ export function createGitHubHostTransport(invoke = runGhApi) {
                     continue;
                 }
                 if (method === "POST")
-                    throw new GitHubHostError("indeterminate", "GitHub draft publication outcome is uncertain.");
+                    throw new GitHubHostError("indeterminate", "GitHub publication outcome is uncertain.");
                 throw method === "PUT" ? indeterminate() : new GitHubHostError("read", "GitHub authenticated read failed");
             }
             const { status, body: result } = readHttp(response.stdout);
@@ -180,7 +193,7 @@ export function createGitHubHostTransport(invoke = runGhApi) {
                 return result;
             if (method === "POST") {
                 const refused = status !== undefined && [400, 401, 403, 404, 409, 422].includes(status);
-                throw new GitHubHostError(refused ? "refused" : "indeterminate", refused ? "GitHub refused the draft publication action." : "GitHub draft publication outcome is uncertain.", status);
+                throw new GitHubHostError(refused ? "refused" : "indeterminate", refused ? "GitHub refused the publication action." : "GitHub publication outcome is uncertain.", status);
             }
             if (method === "PUT") {
                 const refusal = status === undefined ? undefined : refusedStatuses.get(status);
@@ -194,15 +207,110 @@ export function createGitHubHostTransport(invoke = runGhApi) {
             await delay(50 * 2 ** attempt);
         }
     }
+    async function repositoryMetadata(repository) {
+        assertRepository(repository);
+        const endpoint = "/repos/" + repository.fullName;
+        const metadata = object(await api("GET", endpoint), "GitHub returned invalid repository metadata");
+        const hostRepository = repositoryFromHost(metadata);
+        assert(sameRepository(hostRepository, repository), "GitHub repository differs from its trusted repository identity");
+        return { endpoint, metadata };
+    }
     async function verifyRepository(repository) {
         assertRepository(repository);
+        await verifyActor();
+        return (await repositoryMetadata(repository)).endpoint;
+    }
+    async function verifyActor() {
         const identity = object(await api("GET", "/user"), "GitHub authentication did not identify a user");
         assert(typeof identity.id === "number" && Number.isSafeInteger(identity.id) && identity.id > 0, "GitHub authentication did not identify a user");
-        const endpoint = "/repos/" + repository.fullName;
-        const hostRepository = repositoryFromHost(await api("GET", endpoint));
-        assert(sameRepository(hostRepository, repository), "GitHub repository differs from its trusted repository identity");
-        return endpoint;
+        return identity.id;
     }
+    function verifiedVisibility(metadata) {
+        const visibility = metadata.visibility;
+        assert((visibility === "public" || visibility === "private") && metadata.private === (visibility === "private"), "GitHub repository visibility is unavailable or unsupported");
+        return visibility;
+    }
+    function normalizeIssue(issue, repository, visibility, number) {
+        assert(Number.isSafeInteger(number) && number > 0, "Invalid exact GitHub issue number");
+        const repositoryUrl = `https://api.github.com/repos/${repository.fullName}`;
+        assert(!Object.hasOwn(issue, "pull_request") && issue.number === number && issue.repository_url === repositoryUrl, "GitHub issue differs from the exact requested repository and issue");
+        assert(typeof issue.node_id === "string" && /^[A-Za-z0-9+/_=-]{1,256}$/.test(issue.node_id) &&
+            typeof issue.title === "string" && (issue.body === null || typeof issue.body === "string") &&
+            (issue.state === "open" || issue.state === "closed") && typeof issue.locked === "boolean", "GitHub returned incomplete issue metadata");
+        let milestoneNumber = null;
+        if (issue.milestone !== null) {
+            const milestone = object(issue.milestone, "GitHub returned invalid issue milestone metadata");
+            assert(typeof milestone.number === "number" && Number.isSafeInteger(milestone.number) && milestone.number > 0, "GitHub returned an invalid issue milestone number");
+            milestoneNumber = milestone.number;
+        }
+        return { repository, visibility, number, nodeId: issue.node_id, title: issue.title, body: issue.body ?? "",
+            state: issue.state, locked: issue.locked, milestoneNumber };
+    }
+    async function issueRepositoryContext(repository) {
+        const { endpoint, metadata } = await repositoryMetadata(repository);
+        const visibility = verifiedVisibility(metadata);
+        assert(metadata.has_issues === true, "GitHub repository issues are unavailable or disabled");
+        return { endpoint, visibility };
+    }
+    async function readIssueResponse(repository, number) {
+        assert(Number.isSafeInteger(number) && number > 0, "Invalid exact GitHub issue number");
+        const { endpoint, visibility } = await issueRepositoryContext(repository);
+        const row = object(await api("GET", `${endpoint}/issues/${number}`), "GitHub returned invalid issue metadata");
+        return { row, visibility };
+    }
+    async function readIssue(repository, number) {
+        const { row, visibility } = await readIssueResponse(repository, number);
+        return normalizeIssue(row, repository, visibility, number);
+    }
+    function publishedIssue(row, repository, visibility, number) {
+        const { nodeId, title, body, state } = normalizeIssue(row, repository, visibility, number);
+        const actor = object(row.user, "GitHub issue has no authenticated author identity");
+        assert(typeof actor.id === "number" && Number.isSafeInteger(actor.id) && actor.id > 0, "GitHub issue has an invalid author identity");
+        return { repository, visibility, actorId: actor.id, number, nodeId, state, title, body };
+    }
+    async function readIssueContext(repository) {
+        assertRepository(repository);
+        const actorId = await verifyActor();
+        const { visibility } = await issueRepositoryContext(repository);
+        return { repository, visibility, actorId };
+    }
+    const issuePublication = {
+        readContext: readIssueContext,
+        async listIssues(repository, correlation) {
+            assert(/^[a-f0-9]{64}$/.test(correlation), "Invalid GitHub issue operation correlation");
+            const { endpoint, visibility } = await issueRepositoryContext(repository);
+            const issues = new Map();
+            for (let page = 1; page <= maxIssuePages; page++) {
+                const query = new URLSearchParams({ state: "all", sort: "created", direction: "asc", per_page: String(issuePageSize), page: String(page) });
+                const response = await api("GET", `${endpoint}/issues?${query}`);
+                assert(Array.isArray(response) && response.length <= issuePageSize, "GitHub returned an invalid issue listing");
+                for (const item of response) {
+                    const row = object(item, "GitHub returned an invalid issue listing row");
+                    if (Object.hasOwn(row, "pull_request"))
+                        continue;
+                    assert(typeof row.number === "number", "GitHub returned an issue without a number");
+                    if (issues.has(row.number))
+                        return { complete: false, issues: [...issues.values()] };
+                    issues.set(row.number, publishedIssue(row, repository, visibility, row.number));
+                }
+                if (response.length < issuePageSize)
+                    return { complete: true, issues: [...issues.values()] };
+            }
+            return { complete: false, issues: [...issues.values()] };
+        },
+        async readIssue(repository, number) {
+            const { row, visibility } = await readIssueResponse(repository, number);
+            return publishedIssue(row, repository, visibility, number);
+        },
+        async createIssue(input) {
+            const { repository, visibility, actorId, title, body } = input;
+            assert(title.trim() === title && title.length > 0 && title.length <= 256 && !/[\r\n\x00]/.test(title) &&
+                body.trim().length > 0 && body.length <= 65_536 && !body.includes("\x00"), "Invalid approved GitHub issue text");
+            const current = await readIssueContext(repository);
+            assert(current.actorId === actorId && current.visibility === visibility, "GitHub issue actor or visibility changed before publication");
+            await api("POST", `/repos/${repository.fullName}/issues`, { title, body });
+        },
+    };
     async function readPullRequest(repository, number) {
         assertNumber(number);
         const endpoint = await verifyRepository(repository);
@@ -228,6 +336,60 @@ export function createGitHubHostTransport(invoke = runGhApi) {
             typeof commit.sha === "string" && oidPattern.test(commit.sha), "GitHub branch response lacks the exact ref or commit");
         return commit.sha;
     }
+    function evidenceReader(ref) {
+        branchName(ref);
+        return {
+            async getRepository(repository) {
+                assertRepository(repository);
+                await verifyActor();
+                const { metadata } = await repositoryMetadata(repository);
+                return { repository, visibility: verifiedVisibility(metadata) };
+            },
+            async readArtifact({ repository, commit, path }) {
+                assert(oidPattern.test(commit), "Invalid exact GitHub evidence revision");
+                assert(validArtifactPath(path), "Invalid exact GitHub evidence path");
+                const head = await readTopicHead(repository, ref);
+                assert(head, "GitHub evidence ref is unavailable");
+                const endpoint = "/repos/" + repository.fullName;
+                if (head !== commit) {
+                    const comparison = object(await api("GET", `${endpoint}/compare/${commit}...${head}?per_page=1&page=1`), "GitHub did not verify evidence ancestry");
+                    const base = object(comparison.base_commit, "GitHub comparison has no exact base");
+                    const mergeBase = object(comparison.merge_base_commit, "GitHub comparison has no exact merge base");
+                    assert(comparison.status === "ahead" && base.sha === commit && mergeBase.sha === commit, "GitHub evidence revision is not reachable from the configured ref");
+                }
+                const relative = path.split("/").map(encodeURIComponent).join("/");
+                const { stdout, exitCode } = await invokeEvidence(["api", "--hostname", "github.com", "--method", "GET", "--include",
+                    "--header", "Accept: application/vnd.github.raw+json", "--header", "X-GitHub-Api-Version: " + apiVersion,
+                    `${endpoint}/contents/${relative}?ref=${commit}`]);
+                const header = stdout.subarray(0, maxEvidenceHeaderBytes).toString("latin1");
+                const separator = /\r?\n\r?\n/.exec(header);
+                assert(exitCode === 0 && /^HTTP\/\d+(?:\.\d+)?[ \t]+200\b/.test(header) && separator, "GitHub did not return the exact evidence payload");
+                const bytes = stdout.subarray(separator.index + separator[0].length);
+                assert(bytes.length <= maxEvidenceBytes, "GitHub evidence payload exceeded the bounded byte limit");
+                assert(await readTopicHead(repository, ref) === head, "GitHub evidence ref changed during retrieval");
+                return { repository, commit, path, bytes };
+            },
+        };
+    }
+    async function readPolicyBlob(repository, commit) {
+        assert(oidPattern.test(commit), "Invalid exact GitHub policy revision");
+        const { endpoint, metadata } = await repositoryMetadata(repository);
+        const value = object(await api("GET", `${endpoint}/git/commits/${commit}`), "Invalid hosted policy commit");
+        const tree = object(value.tree, "Hosted policy commit has no tree");
+        assert(value.sha === commit && typeof tree.sha === "string" && oidPattern.test(tree.sha), "Hosted policy commit changed");
+        async function treeEntry(oid, entry, type, mode) {
+            const content = object(await api("GET", `${endpoint}/git/trees/${oid}`), "Invalid hosted policy tree");
+            assert(content.sha === oid && content.truncated === false && Array.isArray(content.tree), "Hosted policy tree is incomplete");
+            const entries = content.tree.map(value => object(value, "Invalid hosted policy tree entry")).filter(value => value.path === entry);
+            const [selected] = entries;
+            assert(entries.length === 1 && selected.type === type && selected.mode === mode &&
+                typeof selected.sha === "string" && oidPattern.test(selected.sha), "Hosted policy path is unavailable or not a regular file");
+            return selected.sha;
+        }
+        const directory = await treeEntry(tree.sha, ".captain-sdlc", "tree", "040000");
+        const blob = await treeEntry(directory, "codex-policy.json", "blob", "100644");
+        return { repository, visibility: verifiedVisibility(metadata), blob };
+    }
     function draftPull(raw, repository) {
         const pull = normalizePullRequest(raw, repository);
         const row = object(raw, "GitHub returned invalid draft metadata");
@@ -243,9 +405,15 @@ export function createGitHubHostTransport(invoke = runGhApi) {
         assert(typeof row.body === "string", "GitHub returned an invalid checkpoint comment");
         return { id: row.id, body: row.body, correlation: draftPublicationCorrelation(row.body) };
     }
+    const readProject = createGitHubNativeProjectReader(invoke);
     return {
         readPullRequest,
         readTopicHead,
+        tasks: { readIssue, readProject, readPolicyBlob },
+        issuePublication,
+        issueProgress: createGitHubIssueProgressHost({ api, readIssue, readContext: readIssueContext }),
+        projectMembership: createGitHubProjectMembershipHost({ invoke, readActor: verifyActor, readProject }),
+        evidenceReader,
         draft: {
             readRef: readTopicHead,
             async listPulls(repository, sourceRef, targetRef) {
