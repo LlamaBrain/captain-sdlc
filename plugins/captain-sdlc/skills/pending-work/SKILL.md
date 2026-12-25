@@ -7,7 +7,7 @@ description: Audit unfinished repository work, unmerged branch chains, retained 
 
 ## Installed reconciliation
 
-Use the installed `captain_repository_audit` tool or `node <installed-plugin>/scripts/repository-diagnostics.mjs reconcile --checkout <checkout> --target-ref <exact-ref>` to see signed task continuity, local and published revisions, outstanding acceptance and retirement. Enable hosted observations only through the authorized provider. The local helper below remains useful offline.
+Start with the installed `captain_repository_audit` tool on an authorized operator MCP connection. If the connection returns `operator_access_required`, run the installed `scripts/repository-diagnostics.mjs` with `node`, `reconcile`, `--checkout` and the exact root. Use one literal command with absolute paths and forward slashes on Windows. Add `--target-ref` when the comparison ref is known. The inspection works before Begin. Read `inventory_coverage` before drawing any conclusion from a missing or empty inventory. Use hosted observations only through the authorized provider. Follow the [installed discovery workflow](../../docs/repository-diagnostics.md#reconcile-a-repository-from-a-fresh-session) for cross-session tasks, historical evidence and recovery roots.
 
 Produce an evidence-backed inventory of work and decisions that still need attention.
 A check authorizes inspection; it does not turn its findings into implementation,

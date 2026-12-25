@@ -1,7 +1,7 @@
 import path from "node:path";
 export type Permit = { sessionId: string; turnId?: string; worktreePath: string; phase: string; intentId?: string; frozenPlanPaths?: string[] };
-export type MutationInput = { toolName: string; cwd: string; sessionId: string; permit: Permit | null; command?: string; intentId?: string };
-const readTools = /^(view_image|update_plan|request_user_input|list_mcp_|read_mcp_|(?:mcp__|tools\.)?captain[-_]sdlc__captain_(?:status|user_authorization_status|user_request_status|merge_status|doctor|repository_audit|intent_lookup))$/i;
+export type MutationInput = { toolName: string; cwd: string; sessionId: string; permit: Permit | null; command?: string; intentId?: string; diagnosticsScript?: string };
+const readTools = /^(view_image|update_plan|request_user_input|list_mcp_|read_mcp_|(?:mcp__|tools\.)?captain[-_]sdlc__captain_(?:status|user_authorization_status|user_request_status|merge_status|doctor|repository_audit|intent_lookup|merge_target_diagnose|project_task_evidence|read_task_evidence))$/i;
 const entryTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(issue_intent|begin_implementation|resume_implementation|merge_prep|merge_back|merge_begin|merge_finish|recover_merge_lease|publish_draft)$/i;
 const governedTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(prepare_documentation|record_red|run_check|prepare_merge|abort_merge|commit|record_commit|prove|migrate_plan_state|record_plan_review|record_hitl_feedback|pause_implementation)$/i;
 export function mutationDecision(input: MutationInput): { allow: boolean; reason?: string } {
@@ -9,6 +9,8 @@ export function mutationDecision(input: MutationInput): { allow: boolean; reason
   if (readTools.test(input.toolName)) return { allow: true };
   if (entryTools.test(input.toolName)) return { allow: true };
   if (/^(Bash|exec_command)$/i.test(input.toolName) && isStrictReadShell(input.command ?? "")) return { allow: true };
+  if (/^(Bash|exec_command|shell_command)$/i.test(input.toolName) &&
+      repositoryDiagnosticsSelection(input.command ?? "", input.diagnosticsScript)) return { allow: true };
   if (!input.permit) return deny("mutation denied until captain_begin_implementation consumes this session's implementation intent");
   if (input.permit.sessionId !== input.sessionId) return deny("implementation permit belongs to another Codex session");
   const governed = governedTools.exec(input.toolName);
@@ -41,4 +43,57 @@ const inside = (root: string, target: string) => { const relative = path.relativ
 const isTestPath = (relative: string) => /(^|\/)(tests?|specs?|test-support)(\/|$)|\.(test|spec)\.[^/]+$/i.test(relative.replaceAll("\\", "/"));
 function patchTargets(command: string): string[] { return [...command.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)].map(match => match[1].trim()); }
 function cleanSingleLine(command: string) { return command.trim() !== "" && !/[\r\n;&|><`$()%!]/.test(command); }
+
+const checkout = { checkout: { type: "string" } } as const;
+const target = { "target-ref": { type: "string" }, "session-id": { type: "string" } } as const;
+const reconcile = { ...checkout, ...target, hosted: { type: "boolean" }, "inventory-root": { type: "string", multiple: true } } as const;
+export const repositoryDiagnosticOptions = {
+  audit: reconcile,
+  reconcile,
+  "diagnose-target": { ...checkout, ...target, "source-ref": { type: "string", multiple: true } },
+  "lookup-intent": { ...checkout, query: { type: "string" } },
+} as const;
+
+export function repositoryDiagnosticsSelection(command: string, installedScript?: string) {
+  if (!installedScript || !cleanSingleLine(command) || /[\u0000-\u0008\u000b-\u001f]/.test(command)) return;
+  // Admit whole literal tokens only. Never normalize dot segments in a caller-supplied executable path.
+  const token = /(?:"[^"'\\]*"|'[^"'\\]*'|[a-z0-9_./:-]+)(?=[ \t]|$)/iy;
+  const args: string[] = [];
+  const line = command.trim();
+  for (let index = 0; index < line.length;) {
+    token.lastIndex = index;
+    const match = token.exec(line);
+    if (!match) return;
+    args.push(match[0].replace(/^["']|["']$/g, ""));
+    index = token.lastIndex;
+    while (line[index] === " " || line[index] === "\t") index++;
+  }
+  const [node, script, subcommand, ...flags] = args;
+  const expected = process.platform === "win32" ? installedScript.replaceAll("\\", "/").toLowerCase() : installedScript;
+  if (!/^node(?:\.exe)?$/.test(node ?? "") || !script ||
+      (process.platform === "win32" ? script.toLowerCase() : script) !== expected ||
+      !subcommand || !Object.hasOwn(repositoryDiagnosticOptions, subcommand)) return;
+  const options: Record<string, { type: string; multiple?: boolean }> =
+    repositoryDiagnosticOptions[subcommand as keyof typeof repositoryDiagnosticOptions];
+  const seen = new Set<string>();
+  let checkoutPath: string | undefined;
+  const inventoryRoots: string[] = [];
+  for (let index = 0; index < flags.length; index++) {
+    const flag = flags[index], name = flag.slice(2);
+    if (!flag.startsWith("--") || !Object.hasOwn(options, name)) return;
+    const option = options[name];
+    if (seen.has(name) && !option.multiple) return;
+    seen.add(name);
+    if (option.type === "string") {
+      const value = flags[++index];
+      if (!value || value.startsWith("-")) return;
+      if ((name === "checkout" || name === "inventory-root") && !path.isAbsolute(value)) return;
+      if (name === "checkout") checkoutPath = value;
+      if (name === "inventory-root") inventoryRoots.push(value);
+    }
+  }
+  if (checkoutPath && (subcommand !== "lookup-intent" || seen.has("query")) &&
+      (subcommand !== "diagnose-target" || seen.has("target-ref"))) return { checkout: checkoutPath, inventoryRoots };
+}
+
 function isStrictReadShell(command: string): boolean { if (!cleanSingleLine(command)) return false; const value = command.trim(); if (/^rg(?:\.exe)?\b/i.test(value)) return !/(?:^|\s)(?:--pre|--pre-glob|--config-path|-z)(?:\s|=|$)/i.test(value) && !process.env.RIPGREP_CONFIG_PATH; return /^(Get-Content\s+(?:(?:-Raw|-LiteralPath)\s+){0,2}(?:'[^'*?]+'|"[^"*?]+"|[A-Za-z]:\\[^\s*?]+)|git\s+status(?:\s+--(?:short|porcelain))?|git\s+rev-parse\s+(?:HEAD|--show-toplevel)|git\s+ls-tree\s+(?:-r\s+)?(?:HEAD|[0-9a-f]{40,64}))$/i.test(value); }

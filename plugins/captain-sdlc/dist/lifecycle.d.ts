@@ -804,6 +804,7 @@ export declare class LifecycleStore {
     private interruptionSelectorId;
     private completePendingSessionInterruption;
     private interruptionResult;
+    readHistoricalRun(intentId: string): Promise<Run>;
     private interruptionRunReadOnly;
     private assertSessionLease;
     private finalizeCompletion;
