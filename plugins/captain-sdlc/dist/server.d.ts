@@ -139,7 +139,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
     } | {
         issue: IssueIdentity;
         issue_identity_source: "signed_publication_receipt";
-        state: "local-only" | "blocked" | "pending" | "open" | "closed" | "offline" | "denied" | "awaiting-verification";
+        state: "local-only" | "blocked" | "open" | "pending" | "closed" | "offline" | "denied" | "awaiting-verification";
         operationId?: string;
         reason?: string;
     } | {
@@ -439,7 +439,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
     } | {
         issue: IssueIdentity;
         issue_identity_source: "signed_publication_receipt";
-        state: "local-only" | "blocked" | "pending" | "open" | "closed" | "offline" | "denied" | "awaiting-verification";
+        state: "local-only" | "blocked" | "open" | "pending" | "closed" | "offline" | "denied" | "awaiting-verification";
         operationId?: string;
         reason?: string;
     } | {

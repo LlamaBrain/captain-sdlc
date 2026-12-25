@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as lifecycle from "../src/lifecycle.js";
-import type { GateRunner, SourceState, StateProbe } from "../src/lifecycle.js";
+import type { GateRunner, LifecycleHooks, SourceState, StateProbe } from "../src/lifecycle.js";
 import { ensureAuthorizedLease, readAuthorized, readAuthorizedLease, releaseAuthorizedLease, writeAuthorized } from "../src/authority.js";
 import { captainIssueIntent } from "../src/server.js";
 import { git } from "../src/workspace.js";
@@ -18,7 +18,7 @@ const binding = (root: string, worktree: string, branch = `captain/${path.basena
 const boundState = (root: string, worktree: string, head: string, tree: string, status = "", branch = `captain/${path.basename(worktree)}`) => ({ head, tree, status, branch, branchHead: head, commonGitDir: path.join(root, ".git"), topLevel: worktree, gitDir: path.join(root, ".git", "worktrees", path.basename(worktree)) });
 const probe: StateProbe = async (cwd) => { const root = path.resolve(cwd, "..", "..", ".."); return boundState(root, cwd, "a".repeat(40), "c".repeat(40)); };
 
-async function checkpointFixture(t: import("node:test").TestContext) {
+async function checkpointFixture(t: import("node:test").TestContext, hooks?: LifecycleHooks) {
   const container = await temp(), root = path.join(container, "repo"), data = path.join(container, "authority");
   t.after(async () => {
     assert.equal(path.dirname(container), path.resolve(tmpdir()));
@@ -35,7 +35,7 @@ async function checkpointFixture(t: import("node:test").TestContext) {
     commands.push(command);
     onRun?.();
     return { exitCode, stdout: command, stderr: "" };
-  }, async () => ({ ...source }));
+  }, async () => ({ ...source }), hooks);
   await store.markIntent({ intentId: id, sessionId: "checkpoint-first", turnId: "start", projectRoot: root, prompt: "implement checkpoint" });
   const started = await store.begin({ intentId: id, objective: "retained checkpoint", projectRoot: root, worktreePath: worktree,
     baseHead: source.head, ...binding(root, worktree), policy });
@@ -474,4 +474,30 @@ test("proof fails when a proof command mutates the committed source state", asyn
   await store.recordCommit("i", { head: "b".repeat(40), tree: "c".repeat(40), commitCount: 1, clean: true, subject: "feat(x): ship x (v1.2.0)", versionChanged: true, changelogChanged: true, preparedMergesValid: true, phaseCommitsValid: true });
   await writeFile(path.join(worktree, "build.zip"), "build"); await writeFile(path.join(worktree, "smoke.json"), "{}");
   await assert.rejects(() => store.prove("i"), /source state diverged/);
+});
+
+
+test("checkpoint metrics see the signed receipt and recorder failures preserve the verification result", async t => {
+  const events: Array<Parameters<NonNullable<LifecycleHooks["metrics"]>["gate"]>[0]> = [];
+  const f = await checkpointFixture(t, {
+    metrics: {
+      gate: async event => {
+        events.push(event);
+        throw new Error("Synthetic local metrics destination unavailable");
+      },
+    },
+  });
+  await f.commit();
+  f.gate(0);
+  const passed = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  assert.equal(checkpointStatus(passed).verification, "passed");
+  const receipt = events[0]?.run.evidence.find(item => item.kind === "checkpoint_verification");
+  assert.equal(events[0]?.stage, "checkpoint");
+  assert.equal(events[0]?.scope, "ticket");
+  assert.equal(receipt?.head, f.source.head);
+  assert.equal(receipt?.exitCode, 0);
+  assert.ok(events[0].elapsedMs >= 0);
+  assert.equal(events.length, 1);
+  await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  assert.equal(events.length, 1);
 });

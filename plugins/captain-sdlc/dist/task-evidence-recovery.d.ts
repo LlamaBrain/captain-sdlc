@@ -52,12 +52,13 @@ export declare function recoverTaskEvidence(input: Recovery, reader: Reader): Pr
             check: string;
             outcome: "passed" | "failed";
             recordedAt: string;
+            scenario?: string | undefined;
             exitCode?: number | undefined;
             commandSha256?: string | undefined;
         };
         origin: {
-            receiptIndex: number;
             receiptSha256: string;
+            receiptIndex: number;
         };
         qa: {
             acceptedCheckIds: string[];

@@ -4,19 +4,23 @@ import { gitEvidenceManifestBytes, gitEvidenceManifestPath } from "./task-eviden
 import { validArtifactPath } from "./task-evidence.js";
 const oid = /^[a-f0-9]{40}$/;
 const hashPattern = /^[a-f0-9]{64}$/;
-const stableId = z.string().regex(/^[a-zA-Z0-9._#-]{1,160}$/);
+const stableId = z.string().regex(/^[a-zA-Z0-9._#-]{1,256}$/);
+const issueNodeId = z.string().regex(/^[A-Za-z0-9+/_=-]{1,256}$/);
 const text = z.string().min(1).max(160).regex(/^[^\u0000-\u001f\u007f]+$/);
+const headRef = z.string().regex(/^refs\/heads\/[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/)
+    .refine(value => value === value.trim() && !value.includes("..") && !/\.(?:lock)?(?:\/|$)/.test(value));
+const targetRef = z.string().max(1024).pipe(headRef);
 const repoSchema = z.object({ id: z.number().int().positive(),
     fullName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/) });
 const review = z.object({ sourceHead: z.string().regex(oid).optional(), acceptedCheckIds: z.array(stableId).max(100),
     needsChangesCheckIds: z.array(stableId).max(100), unreviewedCheckIds: z.array(stableId).max(100) });
 const contextSchema = z.object({
-    schemaVersion: z.literal(1), scopeSha256: z.string().regex(hashPattern), requestTargetRef: text.optional(),
+    schemaVersion: z.literal(1), scopeSha256: z.string().regex(hashPattern), requestTargetRef: headRef.optional(),
     scopeSummary: z.string().min(1).max(240).regex(/^[^\u0000-\u001f\u007f]+$/).optional(),
     approvedPlans: z.array(z.object({ path: z.string().max(512).refine(validArtifactPath), sha256: z.string().regex(hashPattern) })).max(100),
     issue: z.object({ selector: z.object({ provider: z.literal("github"), key: text }), repositoryId: z.number().int().positive(),
-        number: z.number().int().positive(), nodeId: text.optional() }).optional(),
-    pullRequest: z.object({ number: z.number().int().positive(), repository: repoSchema, sourceRef: text, targetRef: text,
+        number: z.number().int().positive(), nodeId: issueNodeId.optional() }).optional(),
+    pullRequest: z.object({ number: z.number().int().positive(), repository: repoSchema, sourceRef: headRef, targetRef,
         sourceHead: z.string().regex(oid), targetHead: z.string().regex(oid), stateAtObservation: z.enum(["draft", "ready"]),
         observedAt: z.string().datetime() }).optional(),
     acceptance: review,
@@ -30,8 +34,8 @@ const recordSchema = z.object({
     binding: z.object({ repository: repoSchema, taskId: stableId, intentId: stableId, runId: stableId, attemptId: stableId }),
     revisions: z.object({ tested: z.string().regex(oid), testedTree: z.string().regex(oid), base: z.string().regex(oid),
         target: z.string().regex(oid), integrated: z.string().regex(oid).optional() }),
-    sourceRef: text, targetRef: text,
-    verification: z.object({ producer: text, version: text, phase: text, check: text, outcome: z.enum(["passed", "failed"]),
+    sourceRef: headRef, targetRef,
+    verification: z.object({ producer: text, version: text, scenario: text.optional(), phase: text, check: text, outcome: z.enum(["passed", "failed"]),
         recordedAt: z.string().datetime(), commandSha256: z.string().regex(hashPattern).optional(), exitCode: z.number().int().optional() }),
     qa: review,
     context: contextSchema.optional(),
