@@ -18,6 +18,8 @@
 
 ### Changed
 
+- Use compiled Windows ACL and no-replace directory operations, batch same-stage Git metadata reads, and overlap independent qualification work with configurable local test workers (v0.22.2).
+
 - Isolate paired-startup recovery to one hydrated asset and allow more time for the full hosted Windows release suite (v0.18.2).
 
 - Use full local Windows qualification, focused hosted Windows checks during development, and both full hosted Windows shards for main promotion (v0.17.3).
