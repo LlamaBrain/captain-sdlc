@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import test, { type TestContext } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { acquireAuthorizedLease, putAuthorizedOnceExact } from "../src/authority.js";
 import { BranchLeaseRecoveryStore } from "../src/branch-lease-recovery.js";
 import { invalidateRepositoryContinuity, observeRepositoryContinuity } from "../src/continuity-summary.js";
@@ -126,6 +128,7 @@ test("operator audit reconciles multiple sessions, all Git work, and one target 
   const before = await snapshot(f.folder);
   const report = await auditRepository(f.data, { checkout: clean, target_ref: f.target }, { operator: true });
   assert.equal(report.read_only, true);
+  assert.equal(report.inventory_coverage.git, "partial");
   assert.equal(report.target?.oid, targetHead);
   assert.equal(report.repository.common_git_dir, f.common);
   assert.deepEqual(report.summary.counts, { safe_to_retire: 1, preserve_work_first: 2, recover_first: 1, keep_active: 1, unknown: 2 },
@@ -157,10 +160,109 @@ test("restricted scope and uninitialized authority produce explicit coverage gap
   assert.equal(caller.coverage, "restricted");
   assert.equal(caller.summary.counts, null);
   assert.ok(caller.coverage_gaps.some(item => item.code === "operator_access_required"));
+  assert.equal(caller.repository, null);
+  assert.equal(caller.local_git, null);
+  assert.equal(caller.unmatched_git, null);
+  assert.equal(caller.task_continuity, null);
+  assert.equal(caller.hosted.pull_requests, null);
+  assert.deepEqual(caller.inventory_coverage, { git: "unavailable", pending_tasks: "unavailable", hosted: "unavailable" });
   const operator = await auditRepository(f.data, { checkout: f.root, target_ref: f.target }, { operator: true });
   assert.equal(operator.coverage, "incomplete");
   assert.equal(operator.summary.counts, null);
   assert.ok(operator.coverage_gaps.some(item => item.code === "authority_unavailable"));
+  assert.equal(operator.inventory_coverage.git, "complete");
+  assert.equal(operator.inventory_coverage.pending_tasks, "unavailable");
+  assert.equal(operator.task_continuity, null);
+  assert.equal(operator.hosted.pull_requests, null);
+  assert.deepEqual(operator.local_git.branches.map(branch => branch.ref), [f.target]);
+  assert.equal(operator.local_git.worktrees.length, 1);
+  const missing = await auditRepository(f.data, { checkout: path.join(f.folder, "missing") }, { operator: true });
+  assert.equal(missing.coverage, "unavailable");
+  assert.equal(missing.coverage_gaps[0].code, "git_inventory_unavailable");
+  assert.equal(missing.local_git, null);
+});
+
+test("verified empty inventories are distinct from bounded or missing observations", async t => {
+  const f = await fixture(t);
+  await putAuthorizedOnceExact(f.data, "intents", "foreign", { intentId: "foreign", projectRoot: path.join(f.folder, "foreign") });
+  const args = { checkout: f.root, target_ref: f.target };
+  const repository = { id: 17, fullName: "fixtures/discovery" };
+  const partial = await auditRepository(f.data, args, { operator: true, hostedSnapshot: { state: "partial", repository, pull_requests: [] } });
+  assert.equal(partial.inventory_coverage.hosted, "partial");
+  assert.deepEqual(partial.hosted.pull_requests, []);
+  assert.equal(partial.reconciliation_counts.unassigned_pull_requests, null);
+  const complete = await auditRepository(f.data, args, { operator: true, hostedSnapshot: { state: "verified", repository, pull_requests: [] } });
+  assert.deepEqual(complete.inventory_coverage, { git: "complete", pending_tasks: "complete", hosted: "complete" });
+  assert.deepEqual(complete.hosted.pull_requests, []);
+  assert.deepEqual(complete.task_continuity, []);
+  assert.equal(complete.reconciliation_counts.signed_tasks, 0);
+  assert.equal(complete.reconciliation_counts.unassigned_pull_requests, 0);
+});
+
+test("fresh operator MCP and CLI discover the same signed tasks and Git inventory without changing evidence", async t => {
+  const f = await fixture(t), foreign = await fixture(t);
+  const historical = await f.worktree("historical");
+  const tree = await git(historical, "rev-parse", "HEAD^{tree}");
+  const historicalId = await f.run("historical", historical, {
+    policy: { commands: {}, repositoryNative: { repository: { id: 17, fullName: "fixtures/discovery" }, targetRef: f.target } },
+    evidence: [{ kind: "checkpoint_verification", scope: "ticket", head: f.head, tree,
+      commandSha256: digest("fixture check"), exitCode: 0, recordedAt: "2026-10-20T10:12:00.000Z" }],
+  });
+  await putAuthorizedOnceExact(f.data, "intents", "fixture-pending", { intentId: "fixture-pending", sessionId: "old-session",
+    taskId: "pending", projectRoot: f.root, targetBranch: f.branch, createdAt: f.iso });
+  await git(f.root, "branch", "branch-without-checkout");
+  const before = await snapshot(f.folder);
+  const plugin = path.resolve(import.meta.dirname, "..");
+  const env = { ...process.env, CAPTAIN_PLUGIN_DATA: f.data, CAPTAIN_DIAGNOSTIC_SCOPE: "operator" };
+  const args = { checkout: f.root, target_ref: f.target, session_id: "fresh-session" };
+  async function connect(scope: string) {
+    const client = new Client({ name: "fresh-discovery-fixture", version: "1" });
+    t.after(() => client.close());
+    await client.connect(new StdioClientTransport({ command: process.execPath, cwd: plugin, args: ["dist/server.js"],
+      env: { ...env, CAPTAIN_DIAGNOSTIC_SCOPE: scope }, stderr: "pipe" }));
+    return client;
+  }
+  async function call(client: Client, name: string, arguments_: Record<string, unknown>) {
+    const result = await client.callTool({ name, arguments: arguments_ });
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  }
+  const restricted = await connect("");
+  const denied = await call(restricted, "captain_repository_audit", { ...args, checkout: foreign.root, hosted: true });
+  assert.equal(denied.repository, null);
+  assert.equal(denied.task_continuity, null);
+  assert.equal(denied.hosted.pull_requests, null);
+  assert.equal(denied.coverage, "restricted");
+  const lookup = await call(restricted, "captain_intent_lookup", { checkout: foreign.root, query: historicalId });
+  assert.equal(lookup.candidates, null);
+  assert.equal(lookup.status, "access_restricted");
+
+  const operator = await connect("operator");
+  const report = await call(operator, "captain_repository_audit", args);
+  const { stdout } = await exec(process.execPath, [path.join(plugin, "scripts", "repository-diagnostics.mjs"), "reconcile",
+    "--checkout", f.root, "--target-ref", f.target, "--session-id", args.session_id], { env, windowsHide: true });
+  const cli = JSON.parse(stdout);
+  for (const field of ["repository", "target", "inventory_coverage", "local_git", "task_continuity", "hosted", "reconciliation_counts"])
+    assert.deepEqual(cli[field], report[field], field);
+  assert.equal(report.inventory_coverage.pending_tasks, "complete");
+  assert.equal(report.local_git.worktrees.length, 2);
+  assert.ok(report.local_git.branches.some(branch => branch.ref === "refs/heads/branch-without-checkout"));
+  assert.ok(report.task_continuity.some(task => task.intent_id === "fixture-pending"));
+  const proof = await call(operator, "captain_project_task_evidence", { checkout: historical, intent_id: historicalId, receipt_index: 0 });
+  assert.equal(proof.revisions.testedTree, tree);
+  assert.equal(proof.verification.outcome, "passed");
+  const wrongRepository = await operator.callTool({ name: "captain_project_task_evidence",
+    arguments: { checkout: foreign.root, intent_id: historicalId, receipt_index: 0 } });
+  assert.equal(wrongRepository.isError, true);
+  const mutation = await operator.callTool({ name: "captain_commit", arguments: {
+    intent_id: "fresh-session", paths: ["base.txt"], subject: "fix(fixture): denied change" } });
+  assert.equal(mutation.isError, true);
+  const publication = await operator.callTool({ name: "captain_publish_draft", arguments: {
+    preview: false, intent_id: "fresh-session", session_id: "fresh-session", repository: { id: 17, full_name: "fixtures/discovery" },
+    target_ref: f.target, source_head: f.head, target_head: f.head, expected_remote_head: null,
+    public_text: { title: "Synthetic draft", scope: "Fixture scope", acceptance: ["Fixture passes"], next_action: "Review" } } });
+  assert.equal(publication.isError, true);
+  assert.deepEqual(await snapshot(f.folder), before);
 });
 
 test("an operator can discover unpublished Git work without an authority store", async t => {
@@ -179,9 +281,9 @@ test("an operator can discover unpublished Git work without an authority store",
   assert.ok(observed, "The branch survives its checkout and belongs in the local report");
   assert.equal(observed.oid, head);
   assert.deepEqual(observed.work.unique_commits, [head]);
-  assert.equal(report.safe_to_retire.length, 0);
+  assert.equal(report.safe_to_retire, null);
   const restricted = await auditRepository(f.data, { checkout: f.root, target_ref: f.target }, { operator: false });
-  assert.equal(restricted.unmatched_git.branches.length, 0);
+  assert.equal(restricted.unmatched_git, null);
   assert.deepEqual(await snapshot(f.folder), before);
 });
 
@@ -231,14 +333,16 @@ test("host observations distinguish changed pull heads from a signed draft and c
       branches: [{ ref: sourceRef, head: localHead }], pull_requests: [
         { number: 5, state: "open", draft: true, source_repository_id: repository.id, source_ref: sourceRef,
           source_head: localHead, target_ref: f.target, target_head: f.head },
-        { number: 6, state: "open", draft: true, source_repository_id: 99, source_ref: sourceRef,
-          source_head: localHead, target_ref: f.target, target_head: f.head },
+        { number: 6, state: "closed", draft: false, source_repository_id: 99, source_ref: sourceRef,
+          source_head: localHead, target_ref: f.target, target_head: f.head, integrated_head: f.head },
       ],
     } });
   assert.deepEqual(report.cached_tracking_refs, [{ ref: tracking, oid: f.head, cache_only: true }]);
   assert.equal(report.hosted.pull_requests[0].binding?.kind, "signed_draft");
   assert.equal(report.hosted.pull_requests[0].binding?.source_changed, true);
   assert.deepEqual(report.hosted.unmatched_pull_requests, [6]);
+  assert.equal(report.hosted.pull_requests[1].state, "closed");
+  assert.equal(report.hosted.pull_requests[1].integrated_head, f.head);
   const task = report.task_continuity.find(item => item.intent_id === intentId);
   assert.equal(task?.last_published_head, f.head);
   assert.equal(task?.live_pull_head, localHead);

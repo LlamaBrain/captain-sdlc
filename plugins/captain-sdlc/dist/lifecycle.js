@@ -2367,12 +2367,29 @@ export class LifecycleStore {
         await releaseAuthorizedLeaseAtGeneration(this.dataRoot, run.sessionLeaseId, run.intentId, run.sessionLeaseToken, args.expectedSessionLeaseRevision, args.resourceGeneration);
         return putAuthorizedOnceExact(this.dataRoot, "session-interruption-results", this.interruptionSelectorId(args), handoff);
     }
-    async interruptionRunReadOnly(intentId) {
+    async readHistoricalRun(intentId) {
+        return this.interruptionRunReadOnly(intentId, true);
+    }
+    async interruptionRunReadOnly(intentId, allowLegacy = false) {
         const id = safeId(intentId), prefix = `${id}-`;
-        const names = await readdir(path.join(this.dataRoot, "run-revisions"));
+        const list = (bucket) => readdir(path.join(this.dataRoot, bucket)).catch(error => {
+            if (allowLegacy && error.code === "ENOENT")
+                return [];
+            throw error;
+        });
+        const names = await list("run-revisions");
         const revisions = names.map(name => name.startsWith(prefix) && /^(\d+)\.json$/.exec(name.slice(prefix.length))).filter(Boolean).map(match => Number(match[1])).sort((a, b) => a - b);
-        if (!revisions.length)
-            throw new Error("legacy run has no authenticated revision chain for interruption recovery");
+        if (!revisions.length) {
+            if (!allowLegacy)
+                throw new Error("legacy run has no authenticated revision chain for interruption recovery");
+            const watermarks = await list("run-watermarks");
+            if (watermarks.some(name => name.startsWith(prefix) && /^\d+\.json$/.test(name.slice(prefix.length))))
+                throw new Error("signed run revision history is missing behind its watermark");
+            const run = await readAuthorizedReadOnly(this.dataRoot, "runs", id);
+            if (run.intentId !== id || run.schemaVersion !== 1 || run.documentationScope || (run.revision ?? 0) !== 0)
+                throw new Error("legacy run does not bind an authenticated historical revision");
+            return run;
+        }
         let previous;
         for (let index = 0; index < revisions.length; index++) {
             if (revisions[index] !== index)

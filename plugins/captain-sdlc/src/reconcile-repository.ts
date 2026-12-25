@@ -7,15 +7,23 @@ import { inventoryRecoveryRoots } from "./recovery-inventory.js";
 type AuditArgs = Parameters<typeof auditRepository>[1];
 
 export async function reconcileRepository(dataRoot: string, args: AuditArgs, access: { operator: boolean; hosted?: boolean; recoveryRoots?: string[] }) {
-  if (!access.operator) return auditRepository(dataRoot, args, { operator: false });
-  const host = observeHostedContinuity(args.checkout, access.hosted === true);
-  const [hostedSnapshot, reconciliation] = await Promise.all([
-    host,
-    observeRepositoryContinuity(dataRoot, args.checkout, host).catch(incompleteRepositoryContinuity),
+  let continuity: ReturnType<typeof observeRepositoryContinuity> | undefined;
+  const audit = await auditRepository(dataRoot, args, { operator: access.operator, loadHosted: checkout => {
+    const host = observeHostedContinuity(checkout, access.hosted === true);
+    continuity = observeRepositoryContinuity(dataRoot, checkout, host).catch(incompleteRepositoryContinuity);
+    return host;
+  } });
+  if (!audit.local_git || !audit.repository) return { ...audit, reconciliation: null };
+  const [summary, recovery] = await Promise.all([
+    continuity,
+    access.recoveryRoots?.length ? inventoryRecoveryRoots(access.recoveryRoots, audit.repository.common_git_dir) : undefined,
   ]);
-  const audit = await auditRepository(dataRoot, args, { operator: true, hostedSnapshot });
-  const inventory = access.recoveryRoots?.length ? await inventoryRecoveryRoots(access.recoveryRoots, audit.repository.common_git_dir) : undefined;
-  return { ...audit, reconciliation, ...(inventory ? { recovery_inventory: inventory } : {}) };
+  const reconciliation = summary && { ...summary,
+    ...(summary.coverage === "incomplete" || audit.inventory_coverage.pending_tasks !== "complete" ? { task_count: null } : {}),
+    ...(audit.inventory_coverage.pending_tasks === "unavailable" ? { tasks: null } : {}),
+    ...(summary.coverage === "incomplete" || audit.inventory_coverage.git !== "complete" ? { legacy_branch_count: null } : {}),
+  };
+  return { ...audit, reconciliation: reconciliation ?? null, ...(recovery ? { recovery_inventory: recovery } : {}) };
 }
 
 export async function observeStartupContinuity(dataRoot: string, checkout: string) {

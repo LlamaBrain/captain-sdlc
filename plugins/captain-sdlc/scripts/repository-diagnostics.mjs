@@ -4,19 +4,10 @@ import { parseArgs } from "node:util";
 import { reconcileRepository } from "../dist/reconcile-repository.js";
 import { diagnoseMergeTarget } from "../dist/target-diagnostics.js";
 import { lookupRepositoryIntent } from "../dist/intent-lookup.js";
+import { repositoryDiagnosticOptions as options } from "../dist/policy.js";
 
 try {
   const [command, ...args] = process.argv.slice(2);
-  const common = { checkout: { type: "string" } };
-  const session = { "session-id": { type: "string" } };
-  const target = { "target-ref": { type: "string" } };
-  const reconcile = { ...common, ...target, ...session, hosted: { type: "boolean" }, "inventory-root": { type: "string", multiple: true } };
-  const options = {
-    audit: reconcile,
-    reconcile,
-    "diagnose-target": { ...common, ...target, ...session, "source-ref": { type: "string", multiple: true } },
-    "lookup-intent": { ...common, query: { type: "string" } },
-  };
   if (!Object.hasOwn(options, command)) throw new Error("expected reconcile, audit, diagnose-target, or lookup-intent");
   const { values } = parseArgs({ args, options: options[command] });
   if (!values.checkout) throw new Error("--checkout is required");

@@ -2,15 +2,42 @@
 
 ## Reconcile a repository from a fresh session
 
-Run `reconcile` from the installed plugin. The original `audit` command is an alias. The installed `captain_repository_audit` MCP tool accepts the same checkout and target, plus `hosted` and `inventory_roots`.
+Run `reconcile` from the installed plugin before deciding whether to start an implementation. It needs an exact, authorized Git worktree root and the local identity that can read the Captain authority store. `audit` is an alias. Use the full comparison ref when it is known. The audit uses the registered Git common directory to include linked worktrees.
+
+Use the absolute diagnostics script path from the installed Captain plugin that supplies the current hook. Codex caches the plugin at `<Codex home>/plugins/cache/<marketplace>/captain-sdlc/<version>`. The installed `pending-work` skill also identifies the plugin root. In a governed Codex session, use one literal command with forward slashes on Windows. Replace both example paths with the installed script and your worktree root.
 
 ```powershell
-node "$captainPlugin/scripts/repository-diagnostics.mjs" reconcile --checkout "$repo" --target-ref refs/heads/dev
-node "$captainPlugin/scripts/repository-diagnostics.mjs" reconcile --checkout "$repo" --target-ref refs/remotes/origin/dev --hosted
-node "$captainPlugin/scripts/repository-diagnostics.mjs" reconcile --checkout "$repo" --inventory-root "$referenceRoot" --inventory-root "$retainedCloneRoot"
+node "C:/example/installed/captain-sdlc/scripts/repository-diagnostics.mjs" reconcile --checkout "D:/work/example" --target-ref refs/heads/dev
+node "C:/example/installed/captain-sdlc/scripts/repository-diagnostics.mjs" reconcile --checkout "D:/work/example" --target-ref refs/remotes/origin/dev --hosted
 ```
 
-Local-only diagnostics work in ordinary Git repositories and signed projects. A missing authority store leaves Git evidence visible with incomplete ownership coverage. A remote-tracking ref is a cached comparison pin. `--hosted` reads the configured GitHub origin through the authenticated provider. A partial listing, denial or lost connectivity retains the last available observation with an explicit coverage state. Hosted observations in a running process are shared and reused for up to 30 seconds.
+The hook permits `reconcile`, `audit`, `diagnose-target` and `lookup-intent` with the installed script, literal arguments and the current repository's Git common directory. Run the command on its own. Scope a recovery scan to an existing directory within the current checkout from this session. For other exact recovery roots use the authorized operator shell or operator MCP process. Filesystem and Git ownership checks still apply.
+
+An authorized operator can call `captain_repository_audit` before Begin. In a local profile controlled by the operator, register the installed server under `captain-sdlc` and provide the existing authority directory. Replace the example paths with your installed runtime and store.
+
+```toml
+[mcp_servers.captain-sdlc]
+command = "node"
+args = ["C:/example/installed/captain-sdlc/dist/server.js"]
+
+[mcp_servers.captain-sdlc.env]
+CAPTAIN_DIAGNOSTIC_SCOPE = "operator"
+CAPTAIN_PLUGIN_DATA = "C:/example/captain-authority"
+```
+
+Supply `checkout`, optionally `target_ref`, and add `hosted: true` or `inventory_roots` only for authorized sources. The default restricted MCP connection reports `operator_access_required`. Use the installed CLI under the authorized local identity when that happens. A `session_id` selects a comparison session. Operator access comes from the transport.
+
+Read `inventory_coverage` for each source.
+
+| State | Interpretation |
+| --- | --- |
+| `complete` | The source was checked. An empty list is a verified empty inventory for that source. |
+| `partial` | Only observations within the stated limits are available. Check `coverage_gaps`, `changed_during_inspection` and the hosted state before using the results. |
+| `unavailable` | Captain could not inspect the source or the source was omitted. Its unknown records and totals are `null`. |
+
+`local_git` records branches and registered worktrees. `task_continuity` includes signed pending and historical work. With missing authority, Git observations remain visible and ownership stays unresolved. Read `unmatched_git` as provisional under incomplete coverage. Remote-tracking refs are cached comparison pins. `--hosted` reads the configured GitHub origin through the authenticated provider and includes observed open, closed and merged PRs. Captain retains any cached observation with its age and coverage when the provider cannot complete a refresh. Use the exact repository and task selectors for `captain_project_task_evidence` or the pinned published reference for `captain_read_task_evidence`.
+
+Inventory findings never authorize Begin, publication, lifecycle changes or retirement. Use the applicable approval and signed lifecycle workflow for any subsequent action.
 
 The Begin and Resume response includes a bounded `reconciliation` summary before a new checkout is allocated or the retained task resumes. `awaiting_begin` identifies a signed request without a worktree. `legacy_branches` lists unassigned local branches whose tips are outside the observed primary ref, including branches between checkouts. Expand the summary with the operator audit to see exact source, target, local and published revisions, integration and acceptance, and signed retirement obligations.
 
@@ -130,6 +157,4 @@ The report also found a detached unpublished commit, one unattached stash, and a
 
 ## Transport and activation
 
-The source MCP server advertises all three diagnostic tools through `tools/list`. Restricted MCP returns a redacted destination report or an explicit audit and lookup access gap. A local operator with OS access to the same authority store can use the CLI. An operator-owned MCP process may be launched with `CAPTAIN_DIAGNOSTIC_SCOPE=operator` and the existing authority directory supplied through `CAPTAIN_PLUGIN_DATA`. Keep that process within the authorized operator boundary. An MCP request's session field selects the comparison session and cannot enable operator access.
-
-The installed `0.12.7` runtime checked for this task has the existing pair, branch-lease and failed-Begin diagnostics. It lacks these three new entry points. Build the source with `npm run build`, use its `dist/server.js` with an isolated authority directory to verify the tools, and refresh MCP discovery after a separately authorized deployment. Until then, use the existing installed diagnostics with their exact selectors. For retained commit A followed by dirty edits B, see [Prepared commit recovery](prepared-commit-recovery.md).
+Check `tools/list`, the connected MCP version and the hook source after upgrading Captain. Restricted MCP returns a redacted destination report or an explicit audit and lookup access gap. For retained commit A followed by dirty edits B, see [Prepared commit recovery](prepared-commit-recovery.md).

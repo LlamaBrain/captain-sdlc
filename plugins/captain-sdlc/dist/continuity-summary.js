@@ -238,7 +238,7 @@ function describeHostedDraft(task, hosted) {
     const receipt = task.publication_receipt;
     if (!receipt || !sameHostedRepository(hosted.repository, receipt.repository))
         return task;
-    const candidates = hosted.pull_requests.filter(pull => pull.binding?.kind === "signed_draft" && pull.binding.intent_id === task.intent_id);
+    const candidates = (hosted.pull_requests ?? []).filter(pull => pull.binding?.kind === "signed_draft" && pull.binding.intent_id === task.intent_id);
     const live = hosted.state === "verified" || hosted.state === "partial";
     const observed = candidates.length === 1 ? candidates[0] : undefined;
     const blocker = hostedPullBlocker(hosted.state, observed);
