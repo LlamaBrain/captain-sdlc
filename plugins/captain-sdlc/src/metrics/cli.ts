@@ -26,6 +26,10 @@ const help = [
   "  portable-replay --manifest FILE --bundle FILE [--trust FILE --attestation FILE]",
   "  merge FILE [FILE...]",
   "  report [--text] [--captain-context FILE] FILE [FILE...]",
+  "  hosted-discover --github-query FILE [--previous SNAPSHOT] [--snapshot-only]",
+  "  hosted-discover --replay SNAPSHOT [--context FILE]",
+  "  hosted-propose --replay SNAPSHOT --request FILE [--context FILE] [--previous PROPOSAL]",
+  "  Hosted Actions guidance in docs/quota-aware-verification.md and docs/hosted-actions-discovery.md",
 ].join("\n");
 
 const importContext = z.object({
@@ -168,6 +172,20 @@ function formatHistory(report: Awaited<ReturnType<typeof readHistoryReport>>) {
 }
 
 
+async function readJSON(path: string, limit = maxSourceBytes): Promise<unknown> {
+  return JSON.parse(await readMetricsInput(path, limit));
+}
+
+async function readHostedReplay(path: string, contextPath?: string) {
+  const { analyzeHostedActions, hostedActionsAnalysisContext } = await import("./hosted-actions.js");
+  const { hostedActionsSnapshotSchema } = await import("./hosted-actions-collector.js");
+  const snapshot = hostedActionsSnapshotSchema.parse(await readJSON(path));
+  const context = contextPath
+    ? hostedActionsAnalysisContext.parse(await readJSON(contextPath, 512 * 1024))
+    : undefined;
+  return analyzeHostedActions({ ...snapshot, source: snapshot.source === "fixture" ? "fixture" : "operator" }, context);
+}
+
 async function main([command, ...args]: string[]) {
   switch (command) {
     case undefined:
@@ -270,6 +288,44 @@ async function main([command, ...args]: string[]) {
         ...context, cwd: process.cwd(), executable: args[divider + 1], args: args.slice(divider + 2),
         outputDirectory: required(values.output, "--output"),
       });
+      return;
+    }
+    case "hosted-discover": {
+      const { values } = parseArgs({ args, options: {
+        "github-query": { type: "string" }, replay: { type: "string" },
+        context: { type: "string" }, previous: { type: "string" },
+        "snapshot-only": { type: "boolean" },
+      } });
+      if (values.replay) {
+        if (values["github-query"] || values.previous || values["snapshot-only"]) {
+          throw new Error("Replay and live collection options are mutually exclusive");
+        }
+        writeJSON(await readHostedReplay(values.replay, values.context));
+        return;
+      }
+      if (values.context) throw new Error("Apply evidence context to a replay of the captured snapshot");
+      const { collectHostedActions, hostedActionsQuerySchema, hostedActionsSnapshotSchema } =
+        await import("./hosted-actions-collector.js");
+      const query = hostedActionsQuerySchema.parse(await readJSON(required(values["github-query"], "--github-query"), 32 * 1024));
+      const previous = values.previous ? hostedActionsSnapshotSchema.parse(await readJSON(values.previous)) : undefined;
+      const snapshot = await collectHostedActions({ ...query, previous });
+      if (values["snapshot-only"]) writeJSON(snapshot);
+      else {
+        const { analyzeHostedActions } = await import("./hosted-actions.js");
+        writeJSON(analyzeHostedActions(snapshot));
+      }
+      return;
+    }
+    case "hosted-propose": {
+      const { values } = parseArgs({ args, options: {
+        replay: { type: "string" }, request: { type: "string" },
+        context: { type: "string" }, previous: { type: "string" },
+      } });
+      const { createHostedProposal } = await import("./hosted-actions-proposal.js");
+      const request = await readJSON(required(values.request, "--request"), 128 * 1024);
+      const report = await readHostedReplay(required(values.replay, "--replay"), values.context);
+      const previous = values.previous ? await readJSON(values.previous) : undefined;
+      writeJSON(createHostedProposal(report, request, previous));
       return;
     }
     case "merge":

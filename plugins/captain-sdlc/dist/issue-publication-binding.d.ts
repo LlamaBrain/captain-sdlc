@@ -12,6 +12,11 @@ type Dependencies = {
     verifySource?: typeof localNativePublicationPolicyBlob;
 };
 declare const defaultTransport: import("./github-host-transport.js").GitHubHostTransport & {
+    openActionsRepository(repository: import("./hosted-squash.js").HostedRepository, control: {
+        signal: AbortSignal;
+        beforeRequest(): void;
+        exhaustedRateLimit(): void;
+    }): Promise<import("./github-host-transport.js").GitHubActionsReader>;
     observeRepository(fullName: string): Promise<import("./github-host-transport.js").GitHubRepositoryObservation>;
     draft: Omit<import("./draft-publication.js").DraftPublicationHost, "pushRef">;
     tasks: {

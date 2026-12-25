@@ -4,6 +4,8 @@
 
 ### Added
 
+- Discover bounded hosted Actions inefficiencies, preserve exact proof context, and prepare scoped reconciliation proposals (v0.23.0).
+
 - Stage and verify bounded task evidence in Git, recover interrupted custody, publish approved issue checkpoint updates, link authorized GitHub Project items, and resolve historical Taskout and Flay keys from approved Git lineage (v0.22.0).
 
 - Collect metrics from configured Captain checkpoints, report incremental history, and verify portable evidence bundles (v0.21.0).
