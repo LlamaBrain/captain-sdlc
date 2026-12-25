@@ -6004,6 +6004,18 @@ function setupTime(job) {
   if (spans.some((span2) => !span2 || span2[0] < execution[0] || span2[1] > execution[1])) return null;
   return intervalLength(union(spans.filter((span2) => span2 !== null)));
 }
+function reusableWorkflowPins(subject) {
+  const pins = subject.attempt.referencedWorkflows ?? (subject.attempt.number === subject.run.runAttempt ? subject.run.referencedWorkflows : void 0);
+  if (!pins) return null;
+  const unique = new Map(pins.map((pin) => [JSON.stringify([pin.path, pin.sha]), pin]));
+  return [...unique].sort(([left], [right]) => left.localeCompare(right)).map(([, pin]) => pin);
+}
+function matchingPullContext(left, right) {
+  const leftPulls = left.run.pullRequests;
+  const rightPulls = right.run.pullRequests;
+  if (!leftPulls.length || !rightPulls.length) return true;
+  return leftPulls.some((a) => rightPulls.some((b) => a.number === b.number && (a.baseRef === null || b.baseRef === null || a.baseRef === b.baseRef) && (a.baseRepositoryId === null || b.baseRepositoryId === null || a.baseRepositoryId === b.baseRepositoryId)));
+}
 function link4(subject) {
   const root = `https://github.com/${subject.repository.fullName}/actions/runs/${subject.run.id}`;
   return {
@@ -6012,7 +6024,7 @@ function link4(subject) {
     workflowId: subject.run.workflowId,
     workflowPath: subject.run.path,
     workflowDefinitions: subject.run.workflowDefinitions ?? [],
-    referencedWorkflows: subject.attempt.referencedWorkflows ?? subject.run.referencedWorkflows ?? [],
+    referencedWorkflows: reusableWorkflowPins(subject),
     runArtifacts: subject.run.artifacts ?? null,
     event: subject.run.event,
     pullRequests: subject.run.pullRequests,
@@ -6082,6 +6094,8 @@ function applicable(subject) {
   if (!proof || !attempt.complete || !job.labels.length || epoch(job.startedAt) === null) return null;
   if (job.headSha && job.headSha !== run2.headSha && job.headSha !== proof.testedSha) return null;
   if (attempt.headSha && attempt.headSha !== run2.headSha) return null;
+  const primaryPin = run2.path?.match(/@([a-f0-9]{40}|[a-f0-9]{64})$/)?.[1];
+  if (primaryPin && primaryPin !== proof.workflowSha) return null;
   const reportedBases = run2.pullRequests.flatMap((pull) => pull.baseSha ?? []);
   if (reportedBases.length && (!proof.baseSha || !reportedBases.includes(proof.baseSha))) return null;
   return JSON.stringify([
@@ -6098,7 +6112,8 @@ function applicable(subject) {
     proof.artifacts,
     proof.runnerProfile,
     proof.checkName,
-    proof.checkAppId
+    proof.checkAppId,
+    reusableWorkflowPins(subject)
   ]);
 }
 function compareTime(left, right) {
@@ -6168,7 +6183,7 @@ function finding(category, disposition, subject, reason, comparison, recoverable
   };
 }
 function supersededTime(row, successor) {
-  if (!row.proof || !successor.proof || row.proof.requirement !== "optional" || !applicable(row) || !applicable(successor) || successor.job.conclusion !== "success" || row.run.headSha === successor.run.headSha || row.run.headBranch !== successor.run.headBranch || row.run.event !== successor.run.event || row.proof.lineage !== successor.proof.lineage || row.proof.purpose !== successor.proof.purpose || row.proof.jobKey !== successor.proof.jobKey || row.proof.checkName !== successor.proof.checkName || row.proof.checkAppId !== successor.proof.checkAppId || row.proof.runnerProfile !== successor.proof.runnerProfile || JSON.stringify(sameWorkflow(row)) !== JSON.stringify(sameWorkflow(successor))) return null;
+  if (!row.proof || !successor.proof || row.proof.requirement !== "optional" || !applicable(row) || !applicable(successor) || successor.job.conclusion !== "success" || row.run.headSha === successor.run.headSha || row.run.headBranch !== successor.run.headBranch || row.run.event !== successor.run.event || row.proof.lineage !== successor.proof.lineage || row.proof.purpose !== successor.proof.purpose || row.proof.jobKey !== successor.proof.jobKey || row.proof.checkName !== successor.proof.checkName || row.proof.checkAppId !== successor.proof.checkAppId || row.proof.runnerProfile !== successor.proof.runnerProfile || !matchingPullContext(row, successor) || JSON.stringify(sameWorkflow(row)) !== JSON.stringify(sameWorkflow(successor))) return null;
   if (row.job.conclusion !== "success" && row.job.conclusion !== "cancelled") return null;
   const oldCreated = epoch(row.run.createdAt);
   const newCreated = epoch(successor.run.createdAt);
@@ -6211,7 +6226,7 @@ function analyzeFindings(rows, subjects) {
     const retained = matching.find((row) => !attributed.has(key(row)));
     if (!retained) continue;
     for (const row of matching) {
-      if (row === retained || row.proof?.requirement !== "optional" || attributed.has(key(row)) || row.executionMs === null || row.executionMs <= 0) continue;
+      if (row === retained || row.proof?.requirement !== "optional" || attributed.has(key(row)) || !matchingPullContext(row, retained) || row.executionMs === null || row.executionMs <= 0) continue;
       attributed.add(key(row));
       findings.push(finding(
         classification(row, retained),
@@ -8321,7 +8336,7 @@ function createHostedProposal(report, request, previous, now = /* @__PURE__ */ n
   };
   return { ...content, receiptDigest: digest7(content) };
 }
-var hostedProposalFreshnessMs, statement, repository, timestamp6, source, milliseconds2, sha2564, safeguards, evidence, exactFile, hostedProposalRequestSchema, priorReceiptSchema, reportHeader, selectedFinding;
+var hostedProposalFreshnessMs, statement, repository, timestamp6, source, milliseconds2, sha2564, policyRevision, maximumSafeguardsPerInput, safeguards, evidence, exactFile, hostedProposalRequestSchema, priorReceiptSchema, reportHeader, selectedFinding;
 var init_hosted_actions_proposal = __esm({
   "src/metrics/hosted-actions-proposal.ts"() {
     "use strict";
@@ -8333,7 +8348,9 @@ var init_hosted_actions_proposal = __esm({
     source = external_exports.enum(["github", "fixture", "operator"]);
     milliseconds2 = external_exports.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable();
     sha2564 = external_exports.string().regex(/^[a-f0-9]{64}$/);
-    safeguards = external_exports.array(statement).max(100);
+    policyRevision = external_exports.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).refine((revision2) => /[1-9a-f]/.test(revision2), "Select the exact policy revision");
+    maximumSafeguardsPerInput = 100;
+    safeguards = external_exports.array(statement).max(maximumSafeguardsPerInput);
     evidence = external_exports.array(external_exports.record(external_exports.unknown())).min(1).max(1e3);
     exactFile = external_exports.string().min(1).max(512).refine(
       (file) => file === file.trim() && !/[\x00-\x1f\x7f\\:*?\[\]]/.test(file) && file.split("/").every((segment) => segment && segment !== "." && segment !== ".."),
@@ -8351,6 +8368,7 @@ var init_hosted_actions_proposal = __esm({
       }).strict(),
       candidatePolicy: external_exports.object({
         ref: statement,
+        revision: policyRevision,
         requiredChecks: external_exports.array(statement).max(100),
         approvalRequirement: statement
       }).strict(),
@@ -8378,7 +8396,8 @@ var init_hosted_actions_proposal = __esm({
       evidenceDigest: sha2564,
       receiptDigest: sha2564,
       disposition: hostedProposalRequestSchema.shape.disposition.unwrap().nullable(),
-      approvalRequired: external_exports.literal(true)
+      approvalRequired: external_exports.literal(true),
+      safeguards: external_exports.array(statement).max(maximumSafeguardsPerInput * 2)
     });
     reportHeader = external_exports.object({ source, observedAt: timestamp6 });
     selectedFinding = external_exports.object({

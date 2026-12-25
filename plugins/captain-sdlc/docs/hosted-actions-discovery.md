@@ -33,7 +33,7 @@ node $metrics hosted-discover --replay "$evidence/hosted-snapshot.json" --contex
 
 For a live report, omit `--snapshot-only` to print the analysis from the same collection. Pass `--previous` with the prior snapshot when collecting again. Captain confirms current run metadata before reusing complete attempts and refreshes attempts when identities, metadata or freshness call for it. Replaying the same snapshot and proof inputs preserves observation and finding identity. Replay accepts trusted job-proof context selected by the operator. Each proof binds the exact repository ID, run, attempt and job to a verification purpose, tested inputs and an evidence reference. Verify its source and linkage before interpreting a candidate. Omit `--context` when that proof is unavailable to retain the timing and coverage observations.
 
-Use the execution and queue totals independently. Summed job execution can overlap, and setup is part of execution. Recoverable execution is an estimate for an identified candidate. Billing and quota remain unknown without authorized accounting data. The reported 90% utilization was operator context for this investigation. It carries no accounting denominator. The report's `provenance` and each finding's `observationSource` disclose which timing came directly from GitHub, from a prior snapshot or from a replay. Portable metrics observations keep the same identities and measurements across those reads.
+Use the execution and queue totals independently. Summed job execution can overlap. Setup includes recognized setup and checkout steps within execution. Recoverable execution is an estimate for an identified candidate. Billing and quota remain unknown without authorized accounting data. The reported 90% utilization was operator context for this investigation. It carries no accounting denominator. The report's `provenance` and each finding's `observationSource` disclose which timing came directly from GitHub, from a prior snapshot or from a replay. Portable metrics observations keep the same identities and measurements across those reads.
 
 ## Compare and hand off
 
@@ -49,7 +49,8 @@ Use an exact candidate finding ID from a report observed within the past 24 hour
   "scope": { "repository": "Example/Consumer", "files": [".github/workflows/ci.yml"] },
   "estimate": { "expectedRunnerMs": 360000, "basis": "Measured duration of the matched optional job" },
   "candidatePolicy": {
-    "ref": "Example/Consumer@1111111111111111111111111111111111111111:.captain-sdlc/codex-policy.json",
+    "ref": "Example/Consumer:.captain-sdlc/codex-policy.json",
+    "revision": "1111111111111111111111111111111111111111",
     "requiredChecks": ["Verify (Linux), app 9"],
     "approvalRequirement": "Capture approval in a separate Captain reconciliation task"
   },
@@ -68,7 +69,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Proposal generation failed' }
 Set-Content -LiteralPath "$evidence/proposal.json" -Value $proposal -Encoding UTF8
 ```
 
-Keep the receipt in the same evidence directory. Use `--previous` with that receipt to resume the same proposal. Record an operator decision by adding `disposition` with a `decision` of `accept`, `deny` or `defer` and a `comment` to the request. Refresh stale evidence and explicitly record a decision on the updated evidence. Material scope or policy changes require a new proposal. The local receipt digests bind its data for replay. Captain authorization for corrective work requires a separately approved CAP-PERF-RECON task. [Repository-native task linkage](repository-native-tasks.md)
+Keep the receipt in the same evidence directory. Use `--previous` with that receipt to resume the same proposal. Pin the policy to its exact revision and verify that pin through the reconciliation task's existing authority. Record an operator decision by adding `disposition` with a `decision` of `accept`, `deny` or `defer` and a `comment` to the request. Refresh stale evidence and explicitly record a decision on the updated evidence. Material scope or policy changes require a new proposal. The local receipt digests bind its data for replay. Captain authorization for corrective work requires a separately approved CAP-PERF-RECON task. [Repository-native task linkage](repository-native-tasks.md)
 
 Before a corrective task changes a trigger or scope, replay the original matched inputs and check the exact required names and app identities. After the approved change, use the same inputs to verify the retained jobs and compare execution and queue time separately. Check that the intended head and base evidence still holds. Use a local fixture for proof of the proposal handoff.
 

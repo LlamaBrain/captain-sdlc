@@ -37,13 +37,16 @@ declare const hostedProposalRequestSchema: z.ZodObject<{
     }>;
     candidatePolicy: z.ZodObject<{
         ref: z.ZodString;
+        revision: z.ZodEffects<z.ZodString, string, string>;
         requiredChecks: z.ZodArray<z.ZodString, "many">;
         approvalRequirement: z.ZodString;
     }, "strict", z.ZodTypeAny, {
+        revision: string;
         ref: string;
         requiredChecks: string[];
         approvalRequirement: string;
     }, {
+        revision: string;
         ref: string;
         requiredChecks: string[];
         approvalRequirement: string;
@@ -88,6 +91,7 @@ declare const hostedProposalRequestSchema: z.ZodObject<{
         expectedRunnerMs: number | null;
     };
     candidatePolicy: {
+        revision: string;
         ref: string;
         requiredChecks: string[];
         approvalRequirement: string;
@@ -113,6 +117,7 @@ declare const hostedProposalRequestSchema: z.ZodObject<{
         expectedRunnerMs: number | null;
     };
     candidatePolicy: {
+        revision: string;
         ref: string;
         requiredChecks: string[];
         approvalRequirement: string;
@@ -148,18 +153,20 @@ declare const priorReceiptSchema: z.ZodObject<{
     }>;
     candidatePolicy: z.ZodObject<{
         ref: z.ZodString;
+        revision: z.ZodEffects<z.ZodString, string, string>;
         requiredChecks: z.ZodArray<z.ZodString, "many">;
         approvalRequirement: z.ZodString;
     }, "strict", z.ZodTypeAny, {
+        revision: string;
         ref: string;
         requiredChecks: string[];
         approvalRequirement: string;
     }, {
+        revision: string;
         ref: string;
         requiredChecks: string[];
         approvalRequirement: string;
     }>;
-    safeguards: z.ZodArray<z.ZodString, "many">;
     validation: z.ZodObject<{
         before: z.ZodString;
         after: z.ZodString;
@@ -196,6 +203,7 @@ declare const priorReceiptSchema: z.ZodObject<{
         decision: "accept" | "deny" | "defer";
     }>>;
     approvalRequired: z.ZodLiteral<true>;
+    safeguards: z.ZodArray<z.ZodString, "many">;
 }, "strict", z.ZodTypeAny, {
     schema_version: 1;
     validation: {
@@ -220,6 +228,7 @@ declare const priorReceiptSchema: z.ZodObject<{
         expectedRunnerMs: number | null;
     };
     candidatePolicy: {
+        revision: string;
         ref: string;
         requiredChecks: string[];
         approvalRequirement: string;
@@ -257,6 +266,7 @@ declare const priorReceiptSchema: z.ZodObject<{
         expectedRunnerMs: number | null;
     };
     candidatePolicy: {
+        revision: string;
         ref: string;
         requiredChecks: string[];
         approvalRequirement: string;

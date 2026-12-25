@@ -33,6 +33,7 @@ const request: HostedProposalRequest = {
   estimate: { expectedRunnerMs: 45_000, basis: "Matched fixture job execution time per avoided run." },
   candidatePolicy: {
     ref: "fixtures/consumer@1111111111111111111111111111111111111111:.captain-sdlc/codex-policy.json",
+    revision: "1".repeat(40),
     requiredChecks: ["verify (ubuntu-latest)"],
     approvalRequirement: "Capture approval in a separate Captain reconciliation task.",
   },
@@ -141,4 +142,26 @@ test("refuses scope expansion or a changed policy on resume and detects a modifi
   assert.throws(() => createHostedProposal(report, request, {
     ...previous, disposition: { decision: "accept", comment: "Forged prior receipt." },
   }, now), /receipt/i);
+});
+
+test("requires an immutable policy revision and refuses to carry approval to a different revision", () => {
+  const previous = createHostedProposal(report, request, undefined, now);
+  assert.throws(() => createHostedProposal(report, {
+    ...request, candidatePolicy: { ...request.candidatePolicy, ref: "dev", revision: "dev" },
+  }, undefined, now), /revision/i);
+  assert.throws(() => createHostedProposal(report, {
+    ...request, candidatePolicy: { ...request.candidatePolicy, revision: "2".repeat(40) },
+  }, previous, now), /policy/i);
+});
+
+test("round-trips a proposal at the maximum combined safeguard bound", () => {
+  const many = { ...request, safeguards: Array.from({ length: 100 }, (_, index) => `Retain request guard ${index}.`) };
+  const enriched = {
+    ...report, findings: [{ ...report.findings[0],
+      safeguards: Array.from({ length: 100 }, (_, index) => `Retain report guard ${index}.`),
+    }],
+  };
+  const pending = createHostedProposal(enriched, many, undefined, now);
+  assert.equal(pending.safeguards.length, 200);
+  assert.deepEqual(createHostedProposal(enriched, many, pending, now), pending);
 });

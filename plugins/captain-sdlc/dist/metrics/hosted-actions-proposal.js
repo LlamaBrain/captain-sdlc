@@ -7,7 +7,10 @@ const timestamp = z.string().datetime({ offset: true }).refine(value => Number.i
 const source = z.enum(["github", "fixture", "operator"]);
 const milliseconds = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable();
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
-const safeguards = z.array(statement).max(100);
+const policyRevision = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+    .refine(revision => /[1-9a-f]/.test(revision), "Select the exact policy revision");
+const maximumSafeguardsPerInput = 100;
+const safeguards = z.array(statement).max(maximumSafeguardsPerInput);
 const evidence = z.array(z.record(z.unknown())).min(1).max(1_000);
 const exactFile = z.string().min(1).max(512).refine(file => file === file.trim() && !/[\x00-\x1f\x7f\\:*?\[\]]/.test(file)
     && file.split("/").every(segment => segment && segment !== "." && segment !== ".."), { message: "Scope requires exact repository-relative file paths" });
@@ -23,6 +26,7 @@ const hostedProposalRequestSchema = z.object({
     }).strict(),
     candidatePolicy: z.object({
         ref: statement,
+        revision: policyRevision,
         requiredChecks: z.array(statement).max(100),
         approvalRequirement: statement,
     }).strict(),
@@ -51,6 +55,7 @@ const priorReceiptSchema = hostedProposalRequestSchema.extend({
     receiptDigest: sha256,
     disposition: hostedProposalRequestSchema.shape.disposition.unwrap().nullable(),
     approvalRequired: z.literal(true),
+    safeguards: z.array(statement).max(maximumSafeguardsPerInput * 2),
 });
 const reportHeader = z.object({ source, observedAt: timestamp });
 const selectedFinding = z.object({

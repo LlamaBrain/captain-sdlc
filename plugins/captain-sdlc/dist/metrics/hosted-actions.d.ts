@@ -422,7 +422,7 @@ export declare function analyzeHostedActions(snapshot: HostedActionsSnapshot, in
             referencedWorkflows: {
                 path: string;
                 sha: string;
-            }[];
+            }[] | null;
             runArtifacts: {
                 entries: {
                     id: number;

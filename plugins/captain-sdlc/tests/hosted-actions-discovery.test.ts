@@ -95,6 +95,35 @@ test("preserves a changed base, workflow, config, dependencies, artifact, platfo
   assert.equal(unknown.findings.every((row: { recoverableRunnerMs: number | null }) => row.recoverableRunnerMs === null), true);
 });
 
+test("retains checks when provider workflow and PR facts contradict a claimed equivalence", async () => {
+  const { analyzeHostedActions } = await import("../src/metrics/hosted-actions.js");
+  const before = run(10, "push");
+  const later = run(14, "pull_request");
+  const pins = (value: string) => [{
+    path: "Example/Consumer/.github/workflows/reusable.yml@refs/heads/dev", sha: value,
+  }];
+  const withPins = (row: typeof before, value: string) => ({
+    ...row, attempts: row.attempts.map(attempt => ({ ...attempt, referencedWorkflows: pins(value) })),
+  });
+  const pull = (number: number, baseRef: string) => ({
+    number, baseRef, headSha: head, headRef: "feature", headRepositoryId: repository.id,
+    baseSha: base, baseRepositoryId: repository.id,
+  });
+  const contexts = { proofs: [proof(10), proof(14, { requirement: "required" })] };
+  const cases = [
+    [withPins(before, head), withPins(later, nextHead)],
+    [{ ...before, path: `${before.path}@${nextHead}` }, { ...later, path: `${later.path}@${nextHead}` }],
+    [{ ...before, pullRequests: [pull(7, "dev")] }, { ...later, pullRequests: [pull(8, "release")] }],
+    [{ ...before, pullRequests: [pull(7, "dev")] }, { ...later, pullRequests: [pull(7, "release")] }],
+  ];
+  for (const [earlier, newer] of cases) {
+    assert.equal(analyzeHostedActions(snapshot([earlier, newer]), contexts)
+      .findings.some(row => row.disposition === "candidate"), false);
+  }
+  assert.ok(analyzeHostedActions(snapshot([withPins(before, head), withPins(later, head)]), contexts)
+    .findings.some(row => row.disposition === "candidate"));
+});
+
 test("bounds recoverable execution after a proven supersession and retains failures", async () => {
   const { analyzeHostedActions } = await import("../src/metrics/hosted-actions.js");
   const before = run(10, "pull_request", { started: 10, completed: 20 });
@@ -206,7 +235,7 @@ test("public CLI replays a bounded fixture, reuses metrics, and produces a recon
   const request = await write("request.json", {
     findingId: finding.id, scope: { repository: repository.fullName, files: [".github/workflows/ci.yml"] },
     estimate: { expectedRunnerMs: finding.recoverableRunnerMs, basis: "Measured fixture job." },
-    candidatePolicy: { ref: "dev", requiredChecks: ["Verify (Linux)"], approvalRequirement: "Signed reconciler task." },
+    candidatePolicy: { ref: "dev", revision: base, requiredChecks: ["Verify (Linux)"], approvalRequirement: "Signed reconciler task." },
     safeguards: ["Retain the active required check."],
     validation: { before: "Retain exact proof inputs.", after: "Replay the exact matched fixture.",
       nextMeasurement: "Compare only the same runner and inputs." },

@@ -74,6 +74,23 @@ function setupTime(job) {
         return null;
     return intervalLength(union(spans.filter((span) => span !== null)));
 }
+function reusableWorkflowPins(subject) {
+    const pins = subject.attempt.referencedWorkflows
+        ?? (subject.attempt.number === subject.run.runAttempt ? subject.run.referencedWorkflows : undefined);
+    if (!pins)
+        return null;
+    const unique = new Map(pins.map(pin => [JSON.stringify([pin.path, pin.sha]), pin]));
+    return [...unique].sort(([left], [right]) => left.localeCompare(right)).map(([, pin]) => pin);
+}
+function matchingPullContext(left, right) {
+    const leftPulls = left.run.pullRequests;
+    const rightPulls = right.run.pullRequests;
+    if (!leftPulls.length || !rightPulls.length)
+        return true;
+    return leftPulls.some(a => rightPulls.some(b => a.number === b.number
+        && (a.baseRef === null || b.baseRef === null || a.baseRef === b.baseRef)
+        && (a.baseRepositoryId === null || b.baseRepositoryId === null || a.baseRepositoryId === b.baseRepositoryId)));
+}
 function link(subject) {
     const root = `https://github.com/${subject.repository.fullName}/actions/runs/${subject.run.id}`;
     return {
@@ -82,7 +99,7 @@ function link(subject) {
         workflowId: subject.run.workflowId,
         workflowPath: subject.run.path,
         workflowDefinitions: subject.run.workflowDefinitions ?? [],
-        referencedWorkflows: subject.attempt.referencedWorkflows ?? subject.run.referencedWorkflows ?? [],
+        referencedWorkflows: reusableWorkflowPins(subject),
         runArtifacts: subject.run.artifacts ?? null,
         event: subject.run.event,
         pullRequests: subject.run.pullRequests,
@@ -140,12 +157,15 @@ function applicable(subject) {
         return null;
     if (attempt.headSha && attempt.headSha !== run.headSha)
         return null;
+    const primaryPin = run.path?.match(/@([a-f0-9]{40}|[a-f0-9]{64})$/)?.[1];
+    if (primaryPin && primaryPin !== proof.workflowSha)
+        return null;
     const reportedBases = run.pullRequests.flatMap(pull => pull.baseSha ?? []);
     if (reportedBases.length && (!proof.baseSha || !reportedBases.includes(proof.baseSha)))
         return null;
     return JSON.stringify([sameWorkflow(subject), run.headSha, proof.purpose, proof.jobKey, proof.lineage,
         proof.baseSha, proof.testedSha, proof.workflowSha, proof.configuration, proof.dependencies,
-        proof.artifacts, proof.runnerProfile, proof.checkName, proof.checkAppId]);
+        proof.artifacts, proof.runnerProfile, proof.checkName, proof.checkAppId, reusableWorkflowPins(subject)]);
 }
 function compareTime(left, right) {
     return (epoch(left.job.completedAt) ?? Infinity) - (epoch(right.job.completedAt) ?? Infinity)
@@ -211,6 +231,7 @@ function supersededTime(row, successor) {
         || row.proof.jobKey !== successor.proof.jobKey
         || row.proof.checkName !== successor.proof.checkName || row.proof.checkAppId !== successor.proof.checkAppId
         || row.proof.runnerProfile !== successor.proof.runnerProfile
+        || !matchingPullContext(row, successor)
         || JSON.stringify(sameWorkflow(row)) !== JSON.stringify(sameWorkflow(successor)))
         return null;
     if (row.job.conclusion !== "success" && row.job.conclusion !== "cancelled")
@@ -257,6 +278,7 @@ function analyzeFindings(rows, subjects) {
             continue;
         for (const row of matching) {
             if (row === retained || row.proof?.requirement !== "optional" || attributed.has(key(row))
+                || !matchingPullContext(row, retained)
                 || row.executionMs === null || row.executionMs <= 0)
                 continue;
             attributed.add(key(row));
