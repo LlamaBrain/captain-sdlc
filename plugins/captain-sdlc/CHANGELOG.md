@@ -18,6 +18,8 @@
 
 ### Changed
 
+- Retain stopped process handles through Windows merge diagnosis and worktree cleanup tests (v0.22.4).
+
 - Prioritize measured Windows test durations and run package tests, the native launcher, and both smoke commands concurrently after one successful build (v0.22.3).
 
 - Use compiled Windows ACL and no-replace directory operations, batch same-stage Git metadata reads, and overlap independent qualification work with configurable local test workers (v0.22.2).
