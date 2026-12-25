@@ -21,6 +21,41 @@ test("read-only tools remain available before Captain begins", () => {
   assert.equal(mutationDecision({ toolName: "exec_command", cwd: "C:/repo", sessionId: "s", permit: null, command: "Get-Content -Raw 'C:\\repo\\SKILL.md'" }).allow, true);
 });
 
+test("fresh sessions can invoke only the installed diagnostics CLI with literal read arguments", () => {
+  const cwd = path.resolve("fixture repo");
+  const diagnosticsScript = path.resolve("installed plugin/scripts/repository-diagnostics.mjs").replaceAll("\\", "/");
+  const checkout = cwd.replaceAll("\\", "/");
+  const input = { toolName: "exec_command", cwd, sessionId: "fresh", permit: null, diagnosticsScript };
+  const cli = `node "${diagnosticsScript}"`;
+  for (const arguments_ of [
+    `audit --checkout "${checkout}"`,
+    `reconcile --checkout "${checkout}" --target-ref refs/heads/dev --hosted`,
+    `reconcile --checkout "${checkout}" --inventory-root "${checkout}/archive"`,
+    `lookup-intent --checkout "${checkout}" --query 'Synthetic task'`,
+    `diagnose-target --checkout "${checkout}" --target-ref refs/heads/dev --source-ref refs/heads/task`,
+  ]) assert.equal(mutationDecision({ ...input, command: `${cli} ${arguments_}` }).allow, true, arguments_);
+  for (const command of [
+    `node ./scripts/repository-diagnostics.mjs reconcile --checkout "${checkout}"`,
+    `${cli} retire --checkout "${checkout}"`,
+    `${cli} reconcile --checkout "${checkout}" --apply`,
+    `${cli} reconcile --checkout "${checkout}" --checkout elsewhere`,
+    `${cli} reconcile --checkout "${checkout}"; git add .`,
+    `${cli} reconcile --checkout "${checkout}" > result.json`,
+    `${cli} reconcile --checkout "$repo"`,
+    `${cli} reconcile --checkout "${checkout}" --inventory-root`,
+    `node --require fixture.js "${diagnosticsScript}" reconcile --checkout "${checkout}"`,
+    "git push origin dev",
+  ]) assert.equal(mutationDecision({ ...input, command }).allow, false, command);
+});
+
+test("fresh sessions can inspect historical evidence while lifecycle writes remain gated", () => {
+  const input = { cwd: path.resolve("repo"), sessionId: "fresh", permit: null };
+  for (const tool of ["repository_audit", "intent_lookup", "merge_target_diagnose", "project_task_evidence", "read_task_evidence"])
+    assert.equal(mutationDecision({ ...input, toolName: `mcp__captain_sdlc__captain_${tool}` }).allow, true, tool);
+  for (const tool of ["archive_task_evidence", "stage_task_evidence", "publish_task_evidence", "repossess_branch_lease", "commit", "retire_external_worktree"])
+    assert.equal(mutationDecision({ ...input, toolName: `mcp__captain_sdlc__captain_${tool}` }).allow, false, tool);
+});
+
 test("authorization lookup is read-only before and during a governed run", () => {
   for (const toolName of ["mcp__captain-sdlc__captain_user_authorization_status", "mcp__captain_sdlc__captain_user_authorization_status", "tools.captain-sdlc__captain_user_authorization_status"]) {
     for (const permit of [null, { sessionId: "s", worktreePath: "C:/repo", phase: "tdd_red" }]) {

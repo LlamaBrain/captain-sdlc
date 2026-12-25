@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- Allow authorized pre-intent discovery through the installed diagnostics CLI and operator MCP, report unavailable inventories explicitly, and inspect historical signed evidence without repair writes (v0.22.1).
 - Integrate the verified task lookup and native Windows retirement fixture fixes with task continuity (v0.19.2).
 - Scope automatic task lookup to the selected Git repository and qualify external retirement fixtures from deep Windows worktrees (v0.18.4).
 - Keep checkpoint projections outside signed status records and preserve exact target-specific task identity and retry generations (v0.19.1).

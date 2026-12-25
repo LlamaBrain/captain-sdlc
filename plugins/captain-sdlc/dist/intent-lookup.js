@@ -6,15 +6,15 @@ import { git, primaryRepositoryRoot } from "./workspace.js";
 const pathKey = (value) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
 const samePath = (left, right) => typeof left === "string" && pathKey(left) === pathKey(right);
 export async function lookupRepositoryIntent(dataRoot, { checkout, query }, operator) {
+    if (!operator)
+        return { read_only: true, repository: null, status: "access_restricted", candidates: null,
+            next_step: { command: "Use the absolute installed scripts/repository-diagnostics.mjs path with node, lookup-intent, --checkout, and --query.",
+                arguments: { checkout, query } } };
     const topLevel = await git(["--no-optional-locks", "rev-parse", "--show-toplevel"], checkout);
     const common = path.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], topLevel));
     const primary = await primaryRepositoryRoot(topLevel, common);
     const repository = { primary_checkout: primary, common_git_dir: common };
-    const result = (status, candidates = []) => ({ read_only: true, repository, status, candidates });
-    if (!operator)
-        return { ...result("access_restricted"),
-            next_step: { command: "node plugins/captain-sdlc/scripts/repository-diagnostics.mjs lookup-intent --checkout <checkout> --query <selector>",
-                arguments: { checkout: topLevel, query } } };
+    const result = (status, candidates = null) => ({ read_only: true, repository, status, candidates });
     const text = query.trim().toLowerCase();
     if (!text || text.length > 512 || /[\x00-\x1f]/.test(text))
         throw new Error("supply a full intent ID, unique prefix, task label, branch, or worktree");

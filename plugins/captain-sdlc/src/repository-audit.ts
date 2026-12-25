@@ -527,8 +527,7 @@ async function intentRows(context: AuditContext, tasks: Map<string, AuthorityInv
 }
 
 const noCounts = { total: null, counts: null };
-const emptyGit = { worktrees: [] as Array<Work & Unassigned>, branches: [] as Array<Ref & Unassigned & { work?: Work }>, stashes: [] as Array<{ oid: string } & Unassigned>, checkpoint_refs: [] as Ref[], recorded_missing_checkouts: [] as Array<{ checkout: string; intent_id: string }> };
-const operatorCommand = "Run node plugins/captain-sdlc/scripts/repository-diagnostics.mjs audit --checkout <checkout> using the local identity authorized to read that Captain authority store.";
+const operatorCommand = "Use an operator-owned MCP server or run node with the absolute installed scripts/repository-diagnostics.mjs path, reconcile, and --checkout with the exact repository root. Both require the local identity authorized to read the Captain authority store.";
 
 function unassigned(common: string, kind: string, key: string, next_action: string): Unassigned {
   return { observation_id: "git-" + digest([pathKey(common), kind, key]), owner: "unassigned", next_action };
@@ -567,8 +566,8 @@ export function projectHostedObservation(snapshot: RepositoryHostedSnapshot | un
     repository: repository ? { id: repository.id, fullName: repository.fullName } : undefined,
     observed_at: snapshot?.observed_at,
     branches: snapshot?.branches?.map(branch => ({ ref: branch.ref, head: branch.head })),
-    pull_requests: observations,
-    unmatched_pull_requests: observations.filter(pull => !pull.binding).map(pull => pull.number),
+    pull_requests: snapshot?.pull_requests ? observations : null,
+    unmatched_pull_requests: snapshot?.pull_requests ? observations.filter(pull => !pull.binding).map(pull => pull.number) : null,
   };
 }
 
@@ -603,7 +602,7 @@ async function projectTaskContinuity(checkout: string, intents: IntentRow[], pub
     const mergeOperations = operations.map(operation => operation as unknown as MergeRecord)
       .filter(operation => row.checkout && operation.source_worktree && samePath(row.checkout, operation.source_worktree) &&
         (!row.branch || operation.source_binding?.branch && localRef(operation.source_binding.branch) === localRef(row.branch)));
-    const pulls = hosted.pull_requests.filter(pull => pull.binding?.kind === "signed_draft" ? pull.binding.intent_id === row.intent_id :
+    const pulls = (hosted.pull_requests ?? []).filter(pull => pull.binding?.kind === "signed_draft" ? pull.binding.intent_id === row.intent_id :
       pull.binding?.kind === "signed_merge" && mergeOperations.some(merge => pull.binding?.kind === "signed_merge" && merge.merge_id === pull.binding.merge_id));
     const observed = pulls.length === 1 ? pulls[0] : undefined;
     const publishedHead = publication?.publishedHead;
@@ -812,35 +811,44 @@ async function compactionObligations(context: AuditContext): Promise<RetirementO
 
 /** Read a repository-scoped inventory. Operator permission is supplied by the
  * trusted transport, never by a session selector in caller arguments. */
-export type AuditAccess = { operator: boolean; afterSnapshot?: () => Promise<void>; hostedSnapshot?: RepositoryHostedSnapshot };
+export type AuditAccess = { operator: boolean; afterSnapshot?: () => Promise<void>; hostedSnapshot?: RepositoryHostedSnapshot;
+  loadHosted?: (checkout: string) => Promise<RepositoryHostedSnapshot> };
 export function auditRepository(dataRoot: string, args: RepositoryAuditArgs, access: AuditAccess) {
   return withReadOnlyGit(() => auditBoundRepository(dataRoot, args, access));
 }
 
-async function auditBoundRepository(dataRoot: string, args: RepositoryAuditArgs, access: AuditAccess) {
-  const repository = await repositoryIdentity(args.checkout);
-  const snapshot_at = new Date().toISOString();
-  const git = await readGitInventory(repository.checkout);
-  const baseTarget = readTarget(git.refs, args.target_ref);
-  const gaps: Blocker[] = [];
-  if (args.target_ref && !baseTarget) gaps.push(finding("requested_target_missing", "The requested target is not an existing local ref.", "Choose an exact local branch or cached tracking ref."));
-  const empty = (coverage: "restricted" | "incomplete") => ({
-    read_only: true as const, coverage, coverage_gaps: gaps, repository, target: baseTarget, snapshot_at,
-    summary: noCounts, safe_to_retire: [] as IntentRow[], at_risk: [] as IntentRow[],
-    shared_blockers: [] as Resource[], intents: [] as IntentRow[], resources: [] as Resource[],
-    unmatched_git: emptyGit, merge_operations: [], target_diagnostics: [] as Awaited<ReturnType<typeof diagnoseMergeTarget>>[],
-    cached_tracking_refs: [] as Array<Target & { cache_only: true }>, hosted: projectHostedObservation(undefined, [], []),
-    retirement_obligations: [] as RetirementObligation[],
-    publication_attempts: [] as SignedDraftAttemptFinding[],
-    task_continuity: [] as Awaited<ReturnType<typeof projectTaskContinuity>>,
+function unavailableAudit(coverage: "restricted" | "unavailable", gap: Blocker, snapshot_at: string,
+  repository: Awaited<ReturnType<typeof repositoryIdentity>> | null = null) {
+  return {
+    read_only: true as const, coverage, coverage_gaps: [gap], repository, target: null, snapshot_at,
+    inventory_coverage: { git: "unavailable", pending_tasks: "unavailable", hosted: "unavailable" } as const,
+    summary: noCounts, safe_to_retire: null, at_risk: null, shared_blockers: null, intents: null, resources: null,
+    local_git: null, unmatched_git: null, merge_operations: null, target_diagnostics: null,
+    cached_tracking_refs: null, hosted: projectHostedObservation(undefined, [], []),
+    retirement_obligations: null, publication_attempts: null, task_continuity: null,
     reconciliation_counts: { signed_tasks: null, unassigned_local_scopes: null, signed_drafts: null,
       local_awaiting_publication: null, unresolved_tasks: null, unassigned_pull_requests: null },
     changed_during_inspection: false,
-  });
-  if (!access.operator) {
-    gaps.push(finding("operator_access_required", "This transport cannot authenticate repository-wide cross-session access.", operatorCommand));
-    return empty("restricted");
+  };
+}
+
+async function auditBoundRepository(dataRoot: string, args: RepositoryAuditArgs, access: AuditAccess) {
+  const snapshot_at = new Date().toISOString();
+  if (!access.operator) return unavailableAudit("restricted", finding("operator_access_required",
+    "This transport cannot authenticate repository-wide cross-session access. Repository inventory is unavailable.", operatorCommand), snapshot_at);
+  let repository: Awaited<ReturnType<typeof repositoryIdentity>> | null = null;
+  let git: Awaited<ReturnType<typeof readGitInventory>>;
+  try {
+    repository = await repositoryIdentity(args.checkout);
+    git = await readGitInventory(repository.checkout);
+  } catch {
+    return unavailableAudit("unavailable", finding("git_inventory_unavailable", "The Git repository or its inventory could not be read.",
+      "Use the exact readable Git worktree root and verify repository access with the local operator."), snapshot_at, repository);
   }
+  const baseTarget = readTarget(git.refs, args.target_ref);
+  const gaps: Blocker[] = [];
+  if (args.target_ref && !baseTarget) gaps.push(finding("requested_target_missing", "The requested target is not an existing local ref.", "Choose an exact local branch or cached tracking ref."));
+  const observingHosted = access.loadHosted?.(repository.checkout).catch(() => ({ state: "unavailable" } as const));
   const probeResource = branchLeaseResourceId(repository.common_git_dir, baseTarget?.ref ?? "refs/heads/captain-audit-absent");
   let authority: Awaited<ReturnType<typeof readCaptainInventory>> | undefined;
   try { authority = await readCaptainInventory(dataRoot, probeResource); }
@@ -975,24 +983,45 @@ async function auditBoundRepository(dataRoot: string, args: RepositoryAuditArgs,
   }
   const counts = { safe_to_retire: 0, preserve_work_first: 0, recover_first: 0, keep_active: 0, unknown: 0 };
   for (const row of intents) counts[row.verdict]++;
-  const hosted = projectHostedObservation(access.hostedSnapshot, changed_during_inspection ? [] : operations, changed_during_inspection ? [] : publications);
+  const hostedSnapshot = access.hostedSnapshot ?? await observingHosted;
+  const hosted = projectHostedObservation(hostedSnapshot, changed_during_inspection ? [] : operations, changed_during_inspection ? [] : publications);
+  const inventory_coverage = {
+    git: changed_during_inspection || worktrees.some(item => item.inspection !== "verified") ? "partial" : "complete",
+    pending_tasks: !authorityAtStart ? "unavailable" : changed_during_inspection || !publicationsReadable || !attemptsReadable ||
+      gaps.some(gap => gap.code.endsWith("_retirement_unavailable")) ? "partial" : "complete",
+    hosted: !hosted.pull_requests ? "unavailable" : hosted.state === "verified" ? "complete" : "partial",
+  } as const;
+  if (hosted.state !== "offline" && (access.loadHosted || access.hostedSnapshot) && inventory_coverage.hosted !== "complete") {
+    gaps.push(finding("hosted_inventory_" + inventory_coverage.hosted, "The hosted pull request inventory is unavailable or incomplete.",
+      "Verify provider access and use the available observations with their coverage state."));
+  }
   const task_continuity = await projectTaskContinuity(repository.checkout, intents, publications, publication_attempts,
     publicationsReadable && attemptsReadable, hosted, retirement_obligations, operations);
   const legacyIds = new Set([...unmatched_git.worktrees, ...unmatched_git.branches].map(item => item.observation_id));
   const reconciliation_counts = {
-    signed_tasks: authorityAtStart ? task_continuity.length : null, unassigned_local_scopes: legacyIds.size,
-    signed_drafts: publicationsReadable ? publications.filter(publication => publication.state === "draft").length : null,
-    local_awaiting_publication: publicationsReadable ? task_continuity.filter(task => task.state === "awaiting_publication" || task.state === "awaiting_first_commit").length : null,
-    unresolved_tasks: authorityAtStart ? task_continuity.filter(task => task.state === "unknown").length : null,
-    unassigned_pull_requests: access.hostedSnapshot?.pull_requests ? hosted.unmatched_pull_requests.length : null,
+    signed_tasks: inventory_coverage.pending_tasks === "complete" ? task_continuity.length : null,
+    unassigned_local_scopes: authorityAtStart && inventory_coverage.git === "complete" ? legacyIds.size : null,
+    signed_drafts: publicationsReadable && !changed_during_inspection ? publications.filter(publication => publication.state === "draft").length : null,
+    local_awaiting_publication: inventory_coverage.pending_tasks === "complete" ? task_continuity.filter(task => task.state === "awaiting_publication" || task.state === "awaiting_first_commit").length : null,
+    unresolved_tasks: inventory_coverage.pending_tasks === "complete" ? task_continuity.filter(task => task.state === "unknown").length : null,
+    unassigned_pull_requests: publicationsReadable && !changed_during_inspection && inventory_coverage.hosted === "complete" ? hosted.unmatched_pull_requests?.length ?? null : null,
   };
   return {
     read_only: true as const, coverage: gaps.length ? "incomplete" as const : "verified" as const,
-    coverage_gaps: gaps, repository, target: context.target, snapshot_at, summary: authorityAtStart ? { total: intents.length, counts } : noCounts,
-    safe_to_retire: intents.filter(row => row.verdict === "safe_to_retire"),
-    at_risk: intents.filter(row => row.verdict === "preserve_work_first"),
-    shared_blockers, intents, resources, unmatched_git, merge_operations, target_diagnostics, changed_during_inspection,
+    coverage_gaps: gaps, repository, target: context.target, snapshot_at, inventory_coverage,
+    summary: authorityAtStart ? { total: intents.length, counts } : noCounts,
+    local_git: { branches: git.refs.filter(ref => ref.ref.startsWith("refs/heads/")),
+      worktrees: worktrees.map(({ checkout, head, ref, detached, locked, prunable, inspection }) =>
+        ({ checkout, head, ref, detached, locked, prunable, inspection })) },
+    safe_to_retire: authorityAtStart ? intents.filter(row => row.verdict === "safe_to_retire") : null,
+    at_risk: authorityAtStart ? intents.filter(row => row.verdict === "preserve_work_first") : null,
+    shared_blockers: authorityAtStart ? shared_blockers : null, intents: authorityAtStart ? intents : null,
+    resources: authorityAtStart ? resources : null, unmatched_git, merge_operations: authorityAtStart ? merge_operations : null,
+    target_diagnostics, changed_during_inspection,
     cached_tracking_refs: git.refs.filter(ref => ref.ref.startsWith("refs/remotes/")).map(ref => ({ ref: ref.ref, oid: ref.oid, cache_only: true as const })),
-    hosted, retirement_obligations, task_continuity, reconciliation_counts, publication_attempts,
+    hosted: { ...hosted, unmatched_pull_requests: publicationsReadable && !changed_during_inspection ? hosted.unmatched_pull_requests : null },
+    retirement_obligations: authorityAtStart ? retirement_obligations : null,
+    task_continuity: authorityAtStart ? task_continuity : null, reconciliation_counts,
+    publication_attempts: attemptsReadable ? publication_attempts : null,
   };
 }

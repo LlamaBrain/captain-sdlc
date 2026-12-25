@@ -518,7 +518,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.22.0" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.22.1" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -714,7 +714,7 @@ server.registerTool("captain_merge_target_diagnose", {
     session_id: z.string().min(1).max(256).optional(), source_refs: z.array(z.string().min(1)).max(256).optional() },
 }, async args => guarded(() => diagnoseMergeTarget(dataRoot, args, { operator: operatorDiagnostics })));
 server.registerTool("captain_repository_audit", {
-  description: "Read-only reconciliation of task, Git, publication and retirement evidence. Supply the exact integration ref when known. The hosted option queries the configured GitHub repository through the operator-owned transport. Local reconciliation works offline.",
+  description: "Reconcile authorized Git, signed task, publication and retirement evidence without an implementation intent. Use an operator-owned transport for repository-wide access. Restricted or unavailable sources report null inventories and explicit coverage. Supply the full integration ref when known. Hosted inspection queries the configured GitHub origin.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: { checkout: z.string().min(1), target_ref: z.string().min(1).optional(), session_id: z.string().min(1).max(256).optional(),
     hosted: z.boolean().optional(), inventory_roots: z.array(z.string().min(1)).max(20).optional() },
@@ -734,7 +734,7 @@ server.registerTool("captain_project_task_evidence", {
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: { checkout: z.string().min(1), intent_id: z.string().min(1), receipt_index: z.number().int().nonnegative() },
 }, async args => guarded(async () => {
-  const run = await store.status(args.intent_id);
+  const run = await store.readHistoricalRun(args.intent_id);
   const common = await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], args.checkout);
   const sameRepository = process.platform === "win32"
     ? path.resolve(common).toLowerCase() === path.resolve(run.commonGitDir).toLowerCase()
