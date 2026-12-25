@@ -1,10 +1,30 @@
 # Captain SDLC enforcement contract
 
-Captain Orchestrator owns lifecycle enforcement. claude-release owns release computation, changelog manufacturing and release tags. Repositories configure their contract in .captain-sdlc/project-policy.json. [ADR-0025](ADR/0025-branch-driven-release-manufacturing.md) defines branch-driven adoption and supersession.
+The [installed Captain plugin](plugins/captain-sdlc/README.md) owns the common
+lifecycle for repositories enrolled through committed `.captain-sdlc/codex-policy.json`.
+It captures the proof contract and the commit policy at `commitPolicyPath` when
+configured. Separately enrolled Captain Orchestrator and claude-release workflows
+use their own integration and release contracts. [ADR-0025](ADR/0025-branch-driven-release-manufacturing.md)
+defines branch-driven adoption and supersession.
 
 ## Verification and task identity
 
-Implementation success requires the configured verification command to return zero at the recorded exact Git revision. Approval rejects stale evidence. Preserve Implements:, Completes:, Needs-QA: and Captain-Run: relationships and the existing task identity. Review, compatibility adjudication, Git merge permission, release verification and publication are separate authorities.
+Use the run's captured commands, profiles, artifacts and human gates. A generic
+build or smoke instruction cannot add or remove a captured check. If a profile
+requires focused ticket proof, use the captured ticket selection. When it
+requires broader build, smoke, regression or release proof, run the applicable
+checks. Retain results at the actual revision and reuse them only while their
+recorded inputs and policy still apply. Checkpoint verification and final proof
+have distinct scopes. The [enforcement skill](plugins/captain-sdlc/skills/captain-sdlc-enforce/SKILL.md#checkpoint-and-publication-cadence)
+and [plugin proof guide](plugins/captain-sdlc/README.md#local-verification) describe
+these operations.
+
+Preserve task identity and the `Implements:`, `Completes:`, `Needs-QA:` and
+`Captain-Run:` relationships where required. Review, compatibility adjudication,
+Git merge permission, release verification and publication are separate authorities.
+Use the [documentation transition](plugins/captain-sdlc/README.md#documentation-only-work)
+for eligible prose. It enters implementation without RED and retains captured
+proof. Agent and skill instructions require the supported control-change route.
 
 ## Atomic implementation history
 
@@ -14,7 +34,12 @@ Approval requires a clean owned worktree descended from its pinned base. Each im
 
 An adopted branch_driven policy requires valid Conventional Commit intent, nonempty compatibility descriptions, unchanged configured version values in implementation history, and durable semantic/task traceability. Workers do not update a common changelog. Release-intent validation combines commit intent and supported-contract evidence; missing evidence is explicit. The Codex plugin requires a captured trusted release-intent proof command in this mode.
 
-At configured candidate/stable boundaries, claude-release calculates the aggregate impact from an explicit baseline and target, compiles the selected changelog and synchronizes configured version surfaces. A MAJOR candidate requires revision-bound human compatibility adjudication. NONE/PATCH/MINOR classifications introduce no additional semantic approval ceremony once their checks pass.
+At configured candidate and stable boundaries, the adopted release workflow
+calculates aggregate impact from an explicit baseline and target, compiles the
+selected changelog and synchronizes configured version surfaces. Use the enrolled
+release tool at that boundary. A MAJOR candidate requires revision-bound human
+compatibility adjudication. NONE, PATCH and MINOR introduce no additional semantic
+approval once their checks pass.
 
 Legacy per_commit policies and already signed runs retain their captured version suffix, deterministic version-surface mutation and version-linked changelog requirements until explicitly migrated. This is migration compatibility, not an alternate rule to apply simultaneously to branch_driven work. Bootstrap/supplemental commits obey their own captured policy.
 
@@ -24,6 +49,11 @@ Branch roles and transitions are configurable. Preserve repository protections a
 
 ## Containment and enforcement
 
-Owned worktrees remain under the primary repository's .captain-sdlc/worktrees container. Core validates policy, Orchestrator enforces lifecycle, hooks guard manual Git operations, and CI reruns the validators. Local hooks are defense in depth; host protections remain merge authority. New adopted policy does not rewrite old signed evidence.
+Captain-owned worktrees remain under the primary repository's
+`.captain-sdlc/worktrees` container. The enrolled runtime validates captured
+policy, and compatible active hooks guard mutation in the supported client. CI
+and host protections apply at their configured boundaries. Verify the installed
+client and hook coverage before relying on enforcement. New policy applies to
+its authorized scope and preserves old signed evidence.
 
 The Codex plugin pins releaseIntentChecker.path and sha256 from the trusted base, requires the bundled checker outside repository-controlled source, synthesizes its command, and validates its digest before and after proof. The checker must enforce exact revision, compatibility and human-decision requirements. A mutable in-repository checker or an always-successful manifest printer is insufficient. Configured commit.type_impacts extends nonbreaking types. Version surfaces can additionally protect JSON mirrors through json_pointers. The governed commit API uses breaking_description to retain a compatibility description in the signed request and Git message.

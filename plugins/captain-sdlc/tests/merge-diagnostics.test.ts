@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
-import { once } from "node:events";
 import path from "node:path";
 import { promisify } from "node:util";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, releaseAuthorizedLease, writeAuthorized } from "../src/authority.js";
 import { assertWorktreeBinding, loadPolicy } from "../src/workspace.js";
 import { MergeWorkflowStore, type MergeRecord } from "../src/merge-workflow.js";
+import { stoppedOwnerPid } from "./fixtures/stopped-owner.js";
 
 const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await exec("git", ["--no-optional-locks", ...args], { cwd, windowsHide: true })).stdout.trim();
@@ -123,7 +123,7 @@ test("diagnose released target lease preserves its authenticated state without r
 
 for (const state of ["legacy", "stopped", "foreign_host", "unknown"] as const) test(`diagnose signed legacy target lease reports ${state} owner without conversion`, async t => {
   const f = await fixture(t); let owner: Record<string, unknown> = {};
-  if (state === "stopped") { const child = spawn(process.execPath, ["-e", ""], { windowsHide: true }); const pid = child.pid; await once(child, "close"); assert.ok(pid); owner = { ownerPid: pid, ownerHost: hostname() }; }
+  if (state === "stopped") owner = { ownerPid: await stoppedOwnerPid(t), ownerHost: hostname() };
   if (state === "foreign_host") owner = { ownerPid: process.pid, ownerHost: "captain-different-host.invalid" };
   if (state === "unknown") owner = { ownerPid: -1, ownerHost: hostname() };
   await writeAuthorized(f.data, "leases", await targetLeaseId(f), { intentId: "legacy-target", leaseToken: "private-legacy-token", operation: "integration-branch", ...owner });

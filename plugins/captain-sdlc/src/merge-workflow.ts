@@ -20,6 +20,7 @@ import { captureReferenceArtifacts, publishReferenceArchive, type ReferenceArchi
 import { applyLfsFastForward, assertVisibleFastForwardIndex, prepareLfsFastForward, validateLfsFastForwardRecovery, type LfsFastForwardPlan, type LfsNestedWorktree } from "./git-lfs-fastforward.js";
 import { applyLfsMerge, assertJournalTrackedStatus, prepareLfsMerge, type LfsMergePlan } from "./git-lfs-merge.js";
 import { listIndexedLfs } from "./git-safe-status.js";
+import { readGitPaths } from "./git-paths.js";
 import { verifyLfsObject } from "./lfs.js";
 import { validateSupersessionArgs, verifySupersedingIntegration, type PrepSupersessionArgs, type SupersedingIntegration } from "./merge-prep-supersession.js";
 import { userAuthorizationStatus, type MergeSupersessionSelection } from "./user-authorization.js";
@@ -1949,7 +1950,7 @@ async function readOnlyBinding(worktree: string, expectedBranch?: string, expect
   if (!samePath(topLevel, owned)) throw new Error("Git top-level does not match the requested worktree");
   const branch = await readGit(["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (!branch || (expectedBranch !== undefined && branch !== expectedBranch)) throw new Error("worktree symbolic target branch binding diverged");
-  const commonGitDir = path.resolve(await readGit(["rev-parse", "--path-format=absolute", "--git-common-dir"])), gitDir = path.resolve(await readGit(["rev-parse", "--path-format=absolute", "--git-dir"]));
+  const [commonGitDir, gitDir] = await readGitPaths(owned, readGit, [["--git-common-dir"], ["--git-dir"]]);
   if (expectedCommonGitDir && !samePath(commonGitDir, expectedCommonGitDir)) throw new Error("worktree common Git repository binding diverged");
   const head = await readGit(["rev-parse", "--verify", "HEAD^{commit}"]);
   if (head !== await readGit(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])) throw new Error("worktree branch ref binding diverged");
@@ -1958,9 +1959,11 @@ async function readOnlyBinding(worktree: string, expectedBranch?: string, expect
 async function optionalGit(args: string[], cwd: string): Promise<string | undefined> { try { return await git(args, cwd); } catch { return undefined; } }
 async function ancestor(before: string, after: string, cwd: string) { try { await git(["merge-base", "--is-ancestor", before, after], cwd); return true; } catch (error: any) { if (error.code === 1) return false; throw error; } }
 async function assertNoOperation(cwd: string, allowMerge = false) {
-  for (const name of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer"]) {
-    if (name === "MERGE_HEAD" && allowMerge) continue;
-    const file = await git(["rev-parse", "--path-format=absolute", "--git-path", name], cwd);
+  const names = ["CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer"];
+  if (!allowMerge) names.unshift("MERGE_HEAD");
+  const files = await readGitPaths(cwd, git, names.map(name => ["--git-path", name]));
+  for (const [index, name] of names.entries()) {
+    const file = files[index];
     try { await lstat(file); throw new Error(`preexisting Git operation ${name} must be resolved by its owner`); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
   }
 }
