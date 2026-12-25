@@ -30,12 +30,12 @@ declare const timingRow: z.ZodObject<{
         overflow: boolean;
     }>;
 }, "strict", z.ZodTypeAny, {
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     elapsedMs: {
         samples: number;
         total: number | null;
         overflow: boolean;
     };
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     observations: number;
     processMs: {
         samples: number;
@@ -43,12 +43,12 @@ declare const timingRow: z.ZodObject<{
         overflow: boolean;
     };
 }, {
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     elapsedMs: {
         samples: number;
         total: number | null;
         overflow: boolean;
     };
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     observations: number;
     processMs: {
         samples: number;
@@ -88,13 +88,13 @@ declare const phaseRow: z.ZodObject<{
 } & {
     phase: z.ZodString;
 }, "strict", z.ZodTypeAny, {
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+    phase: string;
     elapsedMs: {
         samples: number;
         total: number | null;
         overflow: boolean;
     };
-    phase: string;
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     observations: number;
     processMs: {
         samples: number;
@@ -102,13 +102,13 @@ declare const phaseRow: z.ZodObject<{
         overflow: boolean;
     };
 }, {
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+    phase: string;
     elapsedMs: {
         samples: number;
         total: number | null;
         overflow: boolean;
     };
-    phase: string;
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     observations: number;
     processMs: {
         samples: number;
@@ -127,13 +127,13 @@ declare const usageRow: z.ZodObject<{
             missing: z.ZodNumber;
             overflow: z.ZodBoolean;
         }, "strict", z.ZodTypeAny, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }>;
@@ -143,13 +143,13 @@ declare const usageRow: z.ZodObject<{
             missing: z.ZodNumber;
             overflow: z.ZodBoolean;
         }, "strict", z.ZodTypeAny, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }>;
@@ -159,13 +159,13 @@ declare const usageRow: z.ZodObject<{
             missing: z.ZodNumber;
             overflow: z.ZodBoolean;
         }, "strict", z.ZodTypeAny, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }>;
@@ -175,13 +175,13 @@ declare const usageRow: z.ZodObject<{
             missing: z.ZodNumber;
             overflow: z.ZodBoolean;
         }, "strict", z.ZodTypeAny, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }>;
@@ -191,75 +191,75 @@ declare const usageRow: z.ZodObject<{
             missing: z.ZodNumber;
             overflow: z.ZodBoolean;
         }, "strict", z.ZodTypeAny, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }, {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         }>;
     }, "strict", z.ZodTypeAny, {
         input: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         output: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         cachedInput: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         cacheWrite: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         reasoningOutput: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
     }, {
         input: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         output: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         cachedInput: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         cacheWrite: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         reasoningOutput: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
@@ -270,32 +270,32 @@ declare const usageRow: z.ZodObject<{
     observations: number;
     tokens: {
         input: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         output: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         cachedInput: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         cacheWrite: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         reasoningOutput: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
@@ -306,32 +306,32 @@ declare const usageRow: z.ZodObject<{
     observations: number;
     tokens: {
         input: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         output: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         cachedInput: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         cacheWrite: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
         reasoningOutput: {
-            missing: number;
             observed: number;
+            missing: number;
             overflow: boolean;
             tokens: number | null;
         };
@@ -382,12 +382,12 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
             overflow: boolean;
         }>;
     }, "strict", z.ZodTypeAny, {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -395,12 +395,12 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
             overflow: boolean;
         };
     }, {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -440,13 +440,13 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
     } & {
         phase: z.ZodString;
     }, "strict", z.ZodTypeAny, {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase: string;
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
-        phase: string;
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -454,13 +454,13 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
             overflow: boolean;
         };
     }, {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase: string;
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
-        phase: string;
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -479,13 +479,13 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
                 missing: z.ZodNumber;
                 overflow: z.ZodBoolean;
             }, "strict", z.ZodTypeAny, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }>;
@@ -495,13 +495,13 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
                 missing: z.ZodNumber;
                 overflow: z.ZodBoolean;
             }, "strict", z.ZodTypeAny, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }>;
@@ -511,13 +511,13 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
                 missing: z.ZodNumber;
                 overflow: z.ZodBoolean;
             }, "strict", z.ZodTypeAny, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }>;
@@ -527,13 +527,13 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
                 missing: z.ZodNumber;
                 overflow: z.ZodBoolean;
             }, "strict", z.ZodTypeAny, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }>;
@@ -543,75 +543,75 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
                 missing: z.ZodNumber;
                 overflow: z.ZodBoolean;
             }, "strict", z.ZodTypeAny, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }, {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             }>;
         }, "strict", z.ZodTypeAny, {
             input: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             output: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cachedInput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cacheWrite: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             reasoningOutput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
         }, {
             input: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             output: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cachedInput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cacheWrite: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             reasoningOutput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
@@ -622,32 +622,32 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
         observations: number;
         tokens: {
             input: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             output: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cachedInput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cacheWrite: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             reasoningOutput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
@@ -658,32 +658,32 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
         observations: number;
         tokens: {
             input: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             output: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cachedInput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cacheWrite: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             reasoningOutput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
@@ -699,44 +699,44 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
         observations: number;
         tokens: {
             input: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             output: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cachedInput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cacheWrite: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             reasoningOutput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
         };
     }[];
     activities: {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -751,13 +751,13 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
     };
     scopeCount: 1;
     phases: {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase: string;
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
-        phase: string;
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -775,44 +775,44 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
         observations: number;
         tokens: {
             input: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             output: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cachedInput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cacheWrite: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             reasoningOutput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
         };
     }[];
     activities: {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -827,13 +827,13 @@ export declare const historyMeasurementsSchema: z.ZodObject<{
     };
     scopeCount: 1;
     phases: {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase: string;
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
-        phase: string;
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -861,12 +861,12 @@ export declare function newHistoryMeasurements(): AccumulatedMeasurements;
 export declare function addHistoryMeasurements(sum: AccumulatedMeasurements, next: Measurements): void;
 export declare function historyMeasurementReport(sum: AccumulatedMeasurements): {
     activities: {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -875,13 +875,13 @@ export declare function historyMeasurementReport(sum: AccumulatedMeasurements): 
         };
     }[];
     phases: {
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase: string;
         elapsedMs: {
             samples: number;
             total: number | null;
             overflow: boolean;
         };
-        phase: string;
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         observations: number;
         processMs: {
             samples: number;
@@ -895,32 +895,32 @@ export declare function historyMeasurementReport(sum: AccumulatedMeasurements): 
         observations: number;
         tokens: {
             input: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             output: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cachedInput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             cacheWrite: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
             reasoningOutput: {
-                missing: number;
                 observed: number;
+                missing: number;
                 overflow: boolean;
                 tokens: number | null;
             };
@@ -947,44 +947,44 @@ export declare function measureHistoryScope(observations: readonly Observation[]
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
             };
         }[];
         activities: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -999,13 +999,13 @@ export declare function measureHistoryScope(observations: readonly Observation[]
         };
         scopeCount: 1;
         phases: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;

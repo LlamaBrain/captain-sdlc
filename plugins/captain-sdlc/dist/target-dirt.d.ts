@@ -32,7 +32,7 @@ export declare function inspectTargetDirt(binding: Binding): Promise<{
     };
     notebook_disposition: NotebookDisposition | null;
     git_operations: string[];
-    git_operation_coverage: "inaccessible" | "observed";
+    git_operation_coverage: "observed" | "inaccessible";
     clean: boolean;
     changed_during_inspection: boolean;
     changes: Change[];

@@ -108,7 +108,7 @@ async function substantiveCommit(run: Run, targetHead: string, sourceHead: strin
   return sourceTree !== targetTree;
 }
 
-async function verifiedSourcePublication(run: Run, head: string) {
+export async function verifiedSourcePublication(run: Run, head: string) {
   const committed = run.committedState;
   const checkpoint = checkpointStatus(run);
   if (!committed || committed.head !== head || run.status === "paused" || run.accountedCommit ||

@@ -19,7 +19,7 @@ export declare function accountSpans(spans: Span[], diagnostic: Diagnostic): {
     activeWallMs: number | null;
     overlapMs: number | null;
     waitingOverlapWithWorkMs: number | null;
-    activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", ActivityTotal>;
+    activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", ActivityTotal>;
     processMs: number | null;
 };
 export {};

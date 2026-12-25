@@ -775,6 +775,21 @@ var init_worktree_storage = __esm({
   }
 });
 
+// src/task-evidence.ts
+var init_task_evidence = __esm({
+  "src/task-evidence.ts"() {
+    "use strict";
+  }
+});
+
+// src/repository-native-policy.ts
+var init_repository_native_policy = __esm({
+  "src/repository-native-policy.ts"() {
+    "use strict";
+    init_task_evidence();
+  }
+});
+
 // src/workspace.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile as execFile3, spawn as spawn2 } from "node:child_process";
@@ -962,6 +977,7 @@ var init_workspace = __esm({
     init_git_lfs_stage();
     init_lfs();
     init_worktree_storage();
+    init_repository_native_policy();
     exec3 = promisify3(execFile3);
     maxGitBuffer = 10 * 1024 * 1024;
     maxPolicyInput = 1024 * 1024;

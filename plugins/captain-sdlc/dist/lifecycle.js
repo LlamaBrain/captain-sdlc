@@ -712,7 +712,7 @@ export class LifecycleStore {
                 throw error;
         }
         if (existing) {
-            this.assertBeginReservation(existing, intent, input);
+            this.assertBeginReservation(existing, intent, { ...input, taskId: input.taskId ?? existing.taskId });
             await putAuthorizedOnceExact(this.dataRoot, "begin-intent-consumed", existing.operationToken, { schemaVersion: 1, operationToken: existing.operationToken, intentId: existing.intentId });
             if (!intent.consumed)
                 await this.project("intents", input.intentId, { ...intent, consumed: true });
@@ -722,6 +722,9 @@ export class LifecycleStore {
             throw new Error("implementation intent is consumed without a signed begin reservation");
         if (!samePath(intent.projectRoot, input.projectRoot))
             throw new Error("intent project root mismatch");
+        if (intent.taskId && input.taskId !== undefined && input.taskId !== intent.taskId)
+            throw new Error("Begin task_id conflicts with the signed intent");
+        input = { ...input, taskId: intent.taskId ?? input.taskId };
         const candidate = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: new Date().toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path.resolve(intent.projectRoot), objective: input.objective, ...(input.taskId ? { taskId: input.taskId } : {}), ...(intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}), ...(intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : {}) };
         let operation;
         try {
@@ -1834,6 +1837,7 @@ export class LifecycleStore {
             throw new Error("checkpoint verification session ownership changed");
         const receipt = { kind: "checkpoint_verification", checkpointKind: checkpoint.kind, head: expectedHead,
             tree: checkpoint.tree, scope, commandSha256, ...(after.manifest ? { sourceManifest: after.manifest } : {}),
+            ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),
             ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}),
             exitCode: result.exitCode };
         const verified = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}),
@@ -1926,6 +1930,7 @@ export class LifecycleStore {
             } : undefined;
             storageIssue ??= gate.storageIssue;
             proof.push({ scope, commandSha256: digest(command), exitCode: result.exitCode,
+                ...(run.policy.repositoryNative ? { head: run.committedState.head, tree: run.committedState.tree, recordedAt: new Date().toISOString() } : {}),
                 ...(scope === "release-intent" ? { checkerSha256: checker.sha256, outputSha256: digest(result.stdout + "\n" + result.stderr),
                     ...("summary" in result && result.summary ? { releaseIntent: result.summary } : {}) } : {}) });
             if (result.exitCode !== 0) {

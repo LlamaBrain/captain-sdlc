@@ -19,16 +19,16 @@ declare const metadataSchema: z.ZodObject<{
         lane: z.ZodOptional<z.ZodString>;
         buildMode: z.ZodOptional<z.ZodEnum<["full", "incremental"]>>;
     }, "strict", z.ZodTypeAny, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -36,16 +36,16 @@ declare const metadataSchema: z.ZodObject<{
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     }, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -60,16 +60,16 @@ declare const metadataSchema: z.ZodObject<{
     captainIntentId: z.ZodOptional<z.ZodString>;
 }, "strict", z.ZodTypeAny, {
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -84,16 +84,16 @@ declare const metadataSchema: z.ZodObject<{
     captainIntentId?: string | undefined;
 }, {
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -126,16 +126,16 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         lane: z.ZodOptional<z.ZodString>;
         buildMode: z.ZodOptional<z.ZodEnum<["full", "incremental"]>>;
     }, "strict", z.ZodTypeAny, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -143,16 +143,16 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     }, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -243,12 +243,12 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 overflow: boolean;
             }>;
         }, "strict", z.ZodTypeAny, {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -256,12 +256,12 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 overflow: boolean;
             };
         }, {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -301,13 +301,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         } & {
             phase: z.ZodString;
         }, "strict", z.ZodTypeAny, {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -315,13 +315,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 overflow: boolean;
             };
         }, {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -340,13 +340,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                     missing: z.ZodNumber;
                     overflow: z.ZodBoolean;
                 }, "strict", z.ZodTypeAny, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }>;
@@ -356,13 +356,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                     missing: z.ZodNumber;
                     overflow: z.ZodBoolean;
                 }, "strict", z.ZodTypeAny, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }>;
@@ -372,13 +372,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                     missing: z.ZodNumber;
                     overflow: z.ZodBoolean;
                 }, "strict", z.ZodTypeAny, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }>;
@@ -388,13 +388,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                     missing: z.ZodNumber;
                     overflow: z.ZodBoolean;
                 }, "strict", z.ZodTypeAny, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }>;
@@ -404,75 +404,75 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                     missing: z.ZodNumber;
                     overflow: z.ZodBoolean;
                 }, "strict", z.ZodTypeAny, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }, {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 }>;
             }, "strict", z.ZodTypeAny, {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
             }, {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
@@ -483,32 +483,32 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
@@ -519,32 +519,32 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
@@ -560,44 +560,44 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
             };
         }[];
         activities: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -612,13 +612,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         };
         scopeCount: 1;
         phases: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -636,44 +636,44 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
             };
         }[];
         activities: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -688,13 +688,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         };
         scopeCount: 1;
         phases: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -707,6 +707,25 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         omittedUsageObservations: number;
     }>>;
 }, "strict", z.ZodTypeAny, {
+    schemaVersion: 1;
+    reference: {
+        repository: string;
+        schemaVersion: 1;
+        runId: string;
+        attemptId: string;
+        revision: string;
+        taskId?: string | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
+        artifactId?: string | undefined;
+        milestone?: string | undefined;
+        taskType?: string | undefined;
+        engine?: string | undefined;
+        estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
+        hardware?: string | undefined;
+        lane?: string | undefined;
+        buildMode?: "full" | "incremental" | undefined;
+    };
     coverage: {
         observations: number;
         inputObservations: number;
@@ -717,25 +736,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         conflictingIdentities: number;
         invalidObservations: number;
         portableTaskClaims: number;
-    };
-    schemaVersion: 1;
-    reference: {
-        revision: string;
-        schemaVersion: 1;
-        repository: string;
-        runId: string;
-        attemptId: string;
-        taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
-        artifactId?: string | undefined;
-        milestone?: string | undefined;
-        project?: string | undefined;
-        taskType?: string | undefined;
-        engine?: string | undefined;
-        estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
-        hardware?: string | undefined;
-        lane?: string | undefined;
-        buildMode?: "full" | "incremental" | undefined;
     };
     generation: number;
     sourceId: string;
@@ -749,44 +749,44 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
             };
         }[];
         activities: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -801,13 +801,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         };
         scopeCount: 1;
         phases: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -820,6 +820,25 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         omittedUsageObservations: number;
     } | undefined;
 }, {
+    schemaVersion: 1;
+    reference: {
+        repository: string;
+        schemaVersion: 1;
+        runId: string;
+        attemptId: string;
+        revision: string;
+        taskId?: string | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
+        artifactId?: string | undefined;
+        milestone?: string | undefined;
+        taskType?: string | undefined;
+        engine?: string | undefined;
+        estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
+        hardware?: string | undefined;
+        lane?: string | undefined;
+        buildMode?: "full" | "incremental" | undefined;
+    };
     coverage: {
         observations: number;
         inputObservations: number;
@@ -830,25 +849,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         conflictingIdentities: number;
         invalidObservations: number;
         portableTaskClaims: number;
-    };
-    schemaVersion: 1;
-    reference: {
-        revision: string;
-        schemaVersion: 1;
-        repository: string;
-        runId: string;
-        attemptId: string;
-        taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
-        artifactId?: string | undefined;
-        milestone?: string | undefined;
-        project?: string | undefined;
-        taskType?: string | undefined;
-        engine?: string | undefined;
-        estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
-        hardware?: string | undefined;
-        lane?: string | undefined;
-        buildMode?: "full" | "incremental" | undefined;
     };
     generation: number;
     sourceId: string;
@@ -862,44 +862,44 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
             };
         }[];
         activities: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -914,13 +914,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         };
         scopeCount: 1;
         phases: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -933,6 +933,25 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         omittedUsageObservations: number;
     } | undefined;
 }>, {
+    schemaVersion: 1;
+    reference: {
+        repository: string;
+        schemaVersion: 1;
+        runId: string;
+        attemptId: string;
+        revision: string;
+        taskId?: string | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
+        artifactId?: string | undefined;
+        milestone?: string | undefined;
+        taskType?: string | undefined;
+        engine?: string | undefined;
+        estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
+        hardware?: string | undefined;
+        lane?: string | undefined;
+        buildMode?: "full" | "incremental" | undefined;
+    };
     coverage: {
         observations: number;
         inputObservations: number;
@@ -943,25 +962,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         conflictingIdentities: number;
         invalidObservations: number;
         portableTaskClaims: number;
-    };
-    schemaVersion: 1;
-    reference: {
-        revision: string;
-        schemaVersion: 1;
-        repository: string;
-        runId: string;
-        attemptId: string;
-        taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
-        artifactId?: string | undefined;
-        milestone?: string | undefined;
-        project?: string | undefined;
-        taskType?: string | undefined;
-        engine?: string | undefined;
-        estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
-        hardware?: string | undefined;
-        lane?: string | undefined;
-        buildMode?: "full" | "incremental" | undefined;
     };
     generation: number;
     sourceId: string;
@@ -975,44 +975,44 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
             };
         }[];
         activities: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -1027,13 +1027,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         };
         scopeCount: 1;
         phases: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -1046,6 +1046,25 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         omittedUsageObservations: number;
     } | undefined;
 }, {
+    schemaVersion: 1;
+    reference: {
+        repository: string;
+        schemaVersion: 1;
+        runId: string;
+        attemptId: string;
+        revision: string;
+        taskId?: string | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
+        artifactId?: string | undefined;
+        milestone?: string | undefined;
+        taskType?: string | undefined;
+        engine?: string | undefined;
+        estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
+        hardware?: string | undefined;
+        lane?: string | undefined;
+        buildMode?: "full" | "incremental" | undefined;
+    };
     coverage: {
         observations: number;
         inputObservations: number;
@@ -1056,25 +1075,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         conflictingIdentities: number;
         invalidObservations: number;
         portableTaskClaims: number;
-    };
-    schemaVersion: 1;
-    reference: {
-        revision: string;
-        schemaVersion: 1;
-        repository: string;
-        runId: string;
-        attemptId: string;
-        taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
-        artifactId?: string | undefined;
-        milestone?: string | undefined;
-        project?: string | undefined;
-        taskType?: string | undefined;
-        engine?: string | undefined;
-        estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
-        hardware?: string | undefined;
-        lane?: string | undefined;
-        buildMode?: "full" | "incremental" | undefined;
     };
     generation: number;
     sourceId: string;
@@ -1088,44 +1088,44 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
             };
         }[];
         activities: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -1140,13 +1140,13 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         };
         scopeCount: 1;
         phases: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -1178,16 +1178,16 @@ declare const markerSchema: z.ZodObject<{
         lane: z.ZodOptional<z.ZodString>;
         buildMode: z.ZodOptional<z.ZodEnum<["full", "incremental"]>>;
     }, "strict", z.ZodTypeAny, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1195,16 +1195,16 @@ declare const markerSchema: z.ZodObject<{
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     }, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1223,16 +1223,16 @@ declare const markerSchema: z.ZodObject<{
 }, "strict", z.ZodTypeAny, {
     schemaVersion: 1;
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1249,16 +1249,16 @@ declare const markerSchema: z.ZodObject<{
 }, {
     schemaVersion: 1;
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;

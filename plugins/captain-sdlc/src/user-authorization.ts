@@ -14,13 +14,16 @@ export type MergeSupersessionSelection = {
   archivedReplacement?: { archivedRef: string; archivedHead: string; replacementHead: string; historicalCommonGitDir: string; repositoryId: number };
 };
 export type UserAuthorization = {
-  operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft";
+  operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft" | "publish-task-issue" |
+    "link-task-project" | "publish-task-evidence" | "publish-issue-progress";
   decision: "approve" | "revoke";
   targetBranch?: string;
   quote: string;
   supersession?: MergeSupersessionSelection;
   externalRetirement?: ExternalRetirementSelection;
   draftPublicationDigest?: string;
+  issuePublicationDigest?: string;
+  repositoryNativeActionDigest?: string;
 };
 export type AuthorizationReceipt = UserAuthorization & {
   schemaVersion: 1;
@@ -38,7 +41,7 @@ export type AuthorizationReceipt = UserAuthorization & {
 };
 type RecordInput = { projectRoot: string; sessionId: string; turnId: string; prompt: string; intentId?: string; taskId?: string; source: AuthorizationReceipt["source"] };
 export type AuthorizationQuery = { projectRoot: string; sessionId?: string; intentId?: string; operation?: UserAuthorization["operation"]; targetBranch?: string; sourceBranch?: string;
-  externalRetirement?: ExternalRetirementSelection };
+  externalRetirement?: ExternalRetirementSelection; issueProgressDigest?: string };
 const guidance = "Receipts preserve the user's original authorization for the same task. Honor later revocations and the recorded operation/target; a commit receipt does not authorize push, merge, or disabling controls. Check Git hygiene, then act without asking again. Missing parser receipts do not negate authorization already present in the conversation.";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const pathKey = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
@@ -85,9 +88,16 @@ export function parseUserAuthorizations(prompt: string): UserAuthorization[] {
     const negative = /^(?:do not|don't|stop|cancel)\s+/i.test(text);
     const action = negative ? text.replace(/^(?:do not|don't|stop|cancel)\s+/i, "") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
     const decision = negative ? "revoke" : "approve";
-    const draft = /^(?:(revoke)\s+(?:the\s+)?)?draft publication ([a-f0-9]{64})$/i.exec(action);
-    if (draft && /^(?:approve|authorize|revoke|do not|don't|stop|cancel)\s+/i.test(text)) {
-      result.push({ operation: "publish-draft", decision: draft[1] ? "revoke" : decision, quote, draftPublicationDigest: draft[2].toLowerCase() });
+    const publication = /^(?:(revoke)\s+(?:the\s+)?)?(draft publication|issue publication|project membership|evidence publication|issue progress) ([a-f0-9]{64})$/i.exec(action);
+    if (publication && /^(?:approve|authorize|revoke|do not|don't|stop|cancel)\s+/i.test(text)) {
+      const outcome = publication[1] ? "revoke" : decision;
+      const digest = publication[3].toLowerCase();
+      const scope = publication[2].toLowerCase();
+      if (scope === "draft publication") result.push({ operation: "publish-draft", decision: outcome, quote, draftPublicationDigest: digest });
+      else if (scope === "issue publication") result.push({ operation: "publish-task-issue", decision: outcome, quote, issuePublicationDigest: digest });
+      else if (scope === "issue progress") result.push({ operation: "publish-issue-progress", decision: outcome, quote, repositoryNativeActionDigest: digest });
+      else result.push({ operation: scope === "project membership" ? "link-task-project" : "publish-task-evidence",
+        decision: outcome, quote, repositoryNativeActionDigest: digest });
       continue;
     }
     const supersession = /^supersede merge prep ([A-Za-z0-9_-]+) revision ([0-9]+) with ([a-f0-9]{40}|[a-f0-9]{64}) on ([A-Za-z0-9_][A-Za-z0-9._/-]*)(?: for PR #([0-9]+) of ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?(?: retaining ([a-f0-9]{40}|[a-f0-9]{64}) at (refs\/heads\/archive\/[A-Za-z0-9._/-]+) and replacing it with ([a-f0-9]{40}|[a-f0-9]{64}) from "([^"\r\n]+)" in repository ([0-9]+))?$/i.exec(action);
@@ -160,6 +170,10 @@ export async function recordUserAuthorizations(data: string, input: RecordInput)
 
 export async function userAuthorizationStatus(data: string, query: AuthorizationQuery) {
   if (!query.sessionId && !query.intentId && !query.externalRetirement) throw new Error("Select a source session or governed intent for authorization lookup");
+  if (query.issueProgressDigest !== undefined && (!/^[a-f0-9]{64}$/.test(query.issueProgressDigest) ||
+      query.operation !== "publish-issue-progress" || !query.intentId || !query.sessionId || query.externalRetirement)) {
+    throw new Error("Exact issue progress lookup requires the digest, recorded intent and owning session");
+  }
   let names: string[];
   try { names = await readdir(path.join(data, "user-authorizations")); }
   catch (error: any) { if (error.code === "ENOENT") return { receipts: [] as AuthorizationReceipt[], guidance }; throw error; }
@@ -172,6 +186,10 @@ export async function userAuthorizationStatus(data: string, query: Authorization
           externalSelectionKey(receipt.externalRetirement) !== externalSelectionKey(query.externalRetirement)) continue;
       const { schemaVersion: _schema, id, recordedAt: _recordedAt, ...binding } = receipt;
       if (id !== name.slice(0, -5) || hash(binding) !== id) throw new Error("External retirement user authorization receipt binding is invalid.");
+    } else if (query.issueProgressDigest !== undefined) {
+      const exactOwner = receipt.intentId === query.intentId ||
+        (receipt.intentId === undefined && receipt.sessionId === query.sessionId);
+      if (!exactOwner || receipt.source !== "UserPromptSubmit" || receipt.repositoryNativeActionDigest !== query.issueProgressDigest) continue;
     } else if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId ||
         (query.operation !== "external-worktree-retirement" && receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch))) continue;
     if (query.operation && receipt.operation !== query.operation) continue;

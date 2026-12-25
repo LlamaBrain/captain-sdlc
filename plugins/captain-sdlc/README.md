@@ -28,6 +28,9 @@ Doxygen can be repaired in that new commit. Every candidate version surface must
 
 Each governed repository must commit `.captain-sdlc/codex-policy.json`. When `commitPolicyPath` is configured, its schema-versioned repository policy is also loaded from the captured base. Proof commands and commit rules come only from that trusted state; MCP callers cannot replace them with `exit 0` or mutable working-tree policy.
 
+Use [repository-native tasks](docs/repository-native-tasks.md) to opt a repository
+into GitHub issue association and authorized issue publication.
+
 ## Documentation-only work
 
 After Begin, use `captain_prepare_documentation` before editing a clean documentation

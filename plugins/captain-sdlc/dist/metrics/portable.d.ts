@@ -8,16 +8,16 @@ export declare const portableEvidenceRefSchema: z.ZodObject<{
     commit: z.ZodString;
     path: z.ZodEffects<z.ZodString, string, string>;
 }, "strict", z.ZodTypeAny, {
-    sha256: string;
-    path: string;
     repository: string;
+    sha256: string;
     commit: string;
+    path: string;
     byteLength: number;
 }, {
-    sha256: string;
-    path: string;
     repository: string;
+    sha256: string;
     commit: string;
+    path: string;
     byteLength: number;
 }>;
 export type PortableEvidenceRef = z.infer<typeof portableEvidenceRefSchema>;
@@ -34,39 +34,39 @@ export declare const portableMetricsBindingSchema: z.ZodObject<{
         commit: z.ZodString;
         path: z.ZodEffects<z.ZodString, string, string>;
     }, "strict", z.ZodTypeAny, {
-        sha256: string;
-        path: string;
         repository: string;
+        sha256: string;
         commit: string;
+        path: string;
         byteLength: number;
     }, {
-        sha256: string;
-        path: string;
         repository: string;
+        sha256: string;
         commit: string;
+        path: string;
         byteLength: number;
     }>, "many">>;
 }, "strict", z.ZodTypeAny, {
-    intentId?: string | undefined;
     artifacts?: {
-        sha256: string;
-        path: string;
         repository: string;
+        sha256: string;
         commit: string;
+        path: string;
         byteLength: number;
     }[] | undefined;
+    intentId?: string | undefined;
     baseSha?: string | undefined;
     testedSha?: string | undefined;
     integratedSha?: string | undefined;
 }, {
-    intentId?: string | undefined;
     artifacts?: {
-        sha256: string;
-        path: string;
         repository: string;
+        sha256: string;
         commit: string;
+        path: string;
         byteLength: number;
     }[] | undefined;
+    intentId?: string | undefined;
     baseSha?: string | undefined;
     testedSha?: string | undefined;
     integratedSha?: string | undefined;
@@ -99,16 +99,16 @@ declare const manifestSchema: z.ZodObject<{
             commit: z.ZodString;
             path: z.ZodEffects<z.ZodString, string, string>;
         }, "strict", z.ZodTypeAny, {
-            sha256: string;
-            path: string;
             repository: string;
+            sha256: string;
             commit: string;
+            path: string;
             byteLength: number;
         }, {
-            sha256: string;
-            path: string;
             repository: string;
+            sha256: string;
             commit: string;
+            path: string;
             byteLength: number;
         }>, "many">>;
     } & {
@@ -117,11 +117,11 @@ declare const manifestSchema: z.ZodObject<{
             name: z.ZodString;
             version: z.ZodString;
         }, "strict", z.ZodTypeAny, {
-            name: string;
             version: string;
+            name: string;
         }, {
-            name: string;
             version: string;
+            name: string;
         }>;
         repository: z.ZodString;
         taskId: z.ZodOptional<z.ZodString>;
@@ -154,72 +154,72 @@ declare const manifestSchema: z.ZodObject<{
         }>>;
     }, "strict", z.ZodTypeAny, {
         repository: string;
+        id: string;
         runId: string;
         attemptId: string;
-        id: string;
         producer: {
-            name: string;
             version: string;
+            name: string;
         };
         observation: {
             sha256: string;
             byteLength: number;
         };
         sourceRevision: string;
-        intentId?: string | undefined;
-        taskId?: string | undefined;
-        sourceRunId?: string | undefined;
         artifacts?: {
-            sha256: string;
-            path: string;
             repository: string;
+            sha256: string;
             commit: string;
+            path: string;
             byteLength: number;
         }[] | undefined;
-        baseSha?: string | undefined;
-        testedSha?: string | undefined;
-        integratedSha?: string | undefined;
-        checkId?: string | undefined;
-        sourceRevisionRole?: "base" | "tested" | "artifact" | undefined;
-        sourceSha256?: string | undefined;
+        taskId?: string | undefined;
+        intentId?: string | undefined;
+        sourceRunId?: string | undefined;
         origin?: {
             kind: "captain-signed-run-payload";
             receiptSha256: string;
         } | undefined;
+        baseSha?: string | undefined;
+        testedSha?: string | undefined;
+        integratedSha?: string | undefined;
+        checkId?: string | undefined;
+        sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
+        sourceSha256?: string | undefined;
     }, {
         repository: string;
+        id: string;
         runId: string;
         attemptId: string;
-        id: string;
         producer: {
-            name: string;
             version: string;
+            name: string;
         };
         observation: {
             sha256: string;
             byteLength: number;
         };
         sourceRevision: string;
-        intentId?: string | undefined;
-        taskId?: string | undefined;
-        sourceRunId?: string | undefined;
         artifacts?: {
-            sha256: string;
-            path: string;
             repository: string;
+            sha256: string;
             commit: string;
+            path: string;
             byteLength: number;
         }[] | undefined;
-        baseSha?: string | undefined;
-        testedSha?: string | undefined;
-        integratedSha?: string | undefined;
-        checkId?: string | undefined;
-        sourceRevisionRole?: "base" | "tested" | "artifact" | undefined;
-        sourceSha256?: string | undefined;
+        taskId?: string | undefined;
+        intentId?: string | undefined;
+        sourceRunId?: string | undefined;
         origin?: {
             kind: "captain-signed-run-payload";
             receiptSha256: string;
         } | undefined;
+        baseSha?: string | undefined;
+        testedSha?: string | undefined;
+        integratedSha?: string | undefined;
+        checkId?: string | undefined;
+        sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
+        sourceSha256?: string | undefined;
     }>, "many">;
     captainProjection: z.ZodOptional<z.ZodObject<{
         sha256: z.ZodString;
@@ -232,42 +232,42 @@ declare const manifestSchema: z.ZodObject<{
         byteLength: number;
     }>>;
 }, "strict", z.ZodTypeAny, {
+    schemaVersion: 1;
     entries: {
         repository: string;
+        id: string;
         runId: string;
         attemptId: string;
-        id: string;
         producer: {
-            name: string;
             version: string;
+            name: string;
         };
         observation: {
             sha256: string;
             byteLength: number;
         };
         sourceRevision: string;
-        intentId?: string | undefined;
-        taskId?: string | undefined;
-        sourceRunId?: string | undefined;
         artifacts?: {
-            sha256: string;
-            path: string;
             repository: string;
+            sha256: string;
             commit: string;
+            path: string;
             byteLength: number;
         }[] | undefined;
-        baseSha?: string | undefined;
-        testedSha?: string | undefined;
-        integratedSha?: string | undefined;
-        checkId?: string | undefined;
-        sourceRevisionRole?: "base" | "tested" | "artifact" | undefined;
-        sourceSha256?: string | undefined;
+        taskId?: string | undefined;
+        intentId?: string | undefined;
+        sourceRunId?: string | undefined;
         origin?: {
             kind: "captain-signed-run-payload";
             receiptSha256: string;
         } | undefined;
+        baseSha?: string | undefined;
+        testedSha?: string | undefined;
+        integratedSha?: string | undefined;
+        checkId?: string | undefined;
+        sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
+        sourceSha256?: string | undefined;
     }[];
-    schemaVersion: 1;
     format: "captain-metrics-portable";
     reportAlgorithmVersion: 1;
     bundle: {
@@ -279,42 +279,42 @@ declare const manifestSchema: z.ZodObject<{
         byteLength: number;
     } | undefined;
 }, {
+    schemaVersion: 1;
     entries: {
         repository: string;
+        id: string;
         runId: string;
         attemptId: string;
-        id: string;
         producer: {
-            name: string;
             version: string;
+            name: string;
         };
         observation: {
             sha256: string;
             byteLength: number;
         };
         sourceRevision: string;
-        intentId?: string | undefined;
-        taskId?: string | undefined;
-        sourceRunId?: string | undefined;
         artifacts?: {
-            sha256: string;
-            path: string;
             repository: string;
+            sha256: string;
             commit: string;
+            path: string;
             byteLength: number;
         }[] | undefined;
-        baseSha?: string | undefined;
-        testedSha?: string | undefined;
-        integratedSha?: string | undefined;
-        checkId?: string | undefined;
-        sourceRevisionRole?: "base" | "tested" | "artifact" | undefined;
-        sourceSha256?: string | undefined;
+        taskId?: string | undefined;
+        intentId?: string | undefined;
+        sourceRunId?: string | undefined;
         origin?: {
             kind: "captain-signed-run-payload";
             receiptSha256: string;
         } | undefined;
+        baseSha?: string | undefined;
+        testedSha?: string | undefined;
+        integratedSha?: string | undefined;
+        checkId?: string | undefined;
+        sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
+        sourceSha256?: string | undefined;
     }[];
-    schemaVersion: 1;
     format: "captain-metrics-portable";
     reportAlgorithmVersion: 1;
     bundle: {
@@ -337,16 +337,16 @@ export declare const portableMetricsAttestationSchema: z.ZodObject<{
         commit: z.ZodString;
         path: z.ZodEffects<z.ZodString, string, string>;
     }, "strict", z.ZodTypeAny, {
-        sha256: string;
-        path: string;
         repository: string;
+        sha256: string;
         commit: string;
+        path: string;
         byteLength: number;
     }, {
-        sha256: string;
-        path: string;
         repository: string;
+        sha256: string;
         commit: string;
+        path: string;
         byteLength: number;
     }>;
     bundle: z.ZodObject<{
@@ -373,10 +373,10 @@ export declare const portableMetricsAttestationSchema: z.ZodObject<{
     kind: "captain-metrics-projection-attestation";
     schemaVersion: 1;
     manifest: {
-        sha256: string;
-        path: string;
         repository: string;
+        sha256: string;
         commit: string;
+        path: string;
         byteLength: number;
     };
     bundle: {
@@ -391,10 +391,10 @@ export declare const portableMetricsAttestationSchema: z.ZodObject<{
     kind: "captain-metrics-projection-attestation";
     schemaVersion: 1;
     manifest: {
-        sha256: string;
-        path: string;
         repository: string;
+        sha256: string;
         commit: string;
+        path: string;
         byteLength: number;
     };
     bundle: {
@@ -443,21 +443,26 @@ export declare function verifyPortableEvidenceBytes(reference: PortableEvidenceR
 /** Verify declared bytes and replay with existing accounting. Authenticated origin requires explicit independent custody. */
 export declare function replayPortableMetrics(options: PortableMetricsReplayOptions): {
     observations: ({
-        reason: string;
+        id: string;
         kind: "span";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+        reason: string;
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -465,34 +470,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-        outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase?: string | undefined;
+        tool?: string | undefined;
         timestamp?: string | undefined;
-        end?: string | undefined;
         elapsedMs?: number | undefined;
+        end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
         dependencyRefs?: {
             id: string;
             producer: string;
         }[] | undefined;
-        tool?: string | undefined;
         flowId?: string | undefined;
         wallClock?: "comparable" | "uncertain" | undefined;
         timingRole?: "envelope" | "activity" | undefined;
         suite?: string | undefined;
         testCase?: string | undefined;
-        phase?: string | undefined;
         sourceRunId?: string | undefined;
         sourceStageId?: string | undefined;
         retry?: boolean | undefined;
@@ -507,30 +507,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             cancelled: number;
         } | undefined;
     } | {
+        id: string;
         kind: "usage";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
             hardware?: string | undefined;
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
-        };
-        producer: {
-            name: string;
-            version: string;
         };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         provider: string;
@@ -549,20 +549,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         timestamp?: string | undefined;
         model?: string | undefined;
     } | {
+        id: string;
         kind: "task";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -570,35 +575,35 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         timestamp?: string | undefined;
     })[];
     authenticatedCaptain: ({
-        reason: string;
+        id: string;
         kind: "span";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+        reason: string;
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -606,34 +611,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-        outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase?: string | undefined;
+        tool?: string | undefined;
         timestamp?: string | undefined;
-        end?: string | undefined;
         elapsedMs?: number | undefined;
+        end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
         dependencyRefs?: {
             id: string;
             producer: string;
         }[] | undefined;
-        tool?: string | undefined;
         flowId?: string | undefined;
         wallClock?: "comparable" | "uncertain" | undefined;
         timingRole?: "envelope" | "activity" | undefined;
         suite?: string | undefined;
         testCase?: string | undefined;
-        phase?: string | undefined;
         sourceRunId?: string | undefined;
         sourceStageId?: string | undefined;
         retry?: boolean | undefined;
@@ -648,30 +648,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             cancelled: number;
         } | undefined;
     } | {
+        id: string;
         kind: "usage";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
             hardware?: string | undefined;
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
-        };
-        producer: {
-            name: string;
-            version: string;
         };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         provider: string;
@@ -690,20 +690,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         timestamp?: string | undefined;
         model?: string | undefined;
     } | {
+        id: string;
         kind: "task";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -711,17 +716,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         timestamp?: string | undefined;
     })[];
     manifestDigest: {
@@ -742,21 +742,26 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         tasks: {
             timeline: ({
-                reason: string;
+                id: string;
                 kind: "span";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+                reason: string;
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -764,34 +769,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-                outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+                activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                phase?: string | undefined;
+                tool?: string | undefined;
                 timestamp?: string | undefined;
-                end?: string | undefined;
                 elapsedMs?: number | undefined;
+                end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
                 dependencyRefs?: {
                     id: string;
                     producer: string;
                 }[] | undefined;
-                tool?: string | undefined;
                 flowId?: string | undefined;
                 wallClock?: "comparable" | "uncertain" | undefined;
                 timingRole?: "envelope" | "activity" | undefined;
                 suite?: string | undefined;
                 testCase?: string | undefined;
-                phase?: string | undefined;
                 sourceRunId?: string | undefined;
                 sourceStageId?: string | undefined;
                 retry?: boolean | undefined;
@@ -806,30 +806,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     cancelled: number;
                 } | undefined;
             } | {
+                id: string;
                 kind: "usage";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
                     hardware?: string | undefined;
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
-                };
-                producer: {
-                    name: string;
-                    version: string;
                 };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 provider: string;
@@ -848,20 +848,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 timestamp?: string | undefined;
                 model?: string | undefined;
             } | {
+                id: string;
                 kind: "task";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -869,17 +874,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 timestamp?: string | undefined;
             })[];
             observations: number;
@@ -893,7 +893,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             activeWallMs: number | null;
             overlapMs: number | null;
             waitingOverlapWithWorkMs: number | null;
-            activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
+            activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
                 observed: number;
                 wallSamples: number;
                 elapsedSamples: number;
@@ -907,16 +907,16 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             acceptedAt: string | null;
             leadMs: number | null;
             terminalReference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -929,21 +929,26 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         unassociated: {
             timeline: ({
-                reason: string;
+                id: string;
                 kind: "span";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+                reason: string;
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -951,34 +956,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-                outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+                activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                phase?: string | undefined;
+                tool?: string | undefined;
                 timestamp?: string | undefined;
-                end?: string | undefined;
                 elapsedMs?: number | undefined;
+                end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
                 dependencyRefs?: {
                     id: string;
                     producer: string;
                 }[] | undefined;
-                tool?: string | undefined;
                 flowId?: string | undefined;
                 wallClock?: "comparable" | "uncertain" | undefined;
                 timingRole?: "envelope" | "activity" | undefined;
                 suite?: string | undefined;
                 testCase?: string | undefined;
-                phase?: string | undefined;
                 sourceRunId?: string | undefined;
                 sourceStageId?: string | undefined;
                 retry?: boolean | undefined;
@@ -993,30 +993,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     cancelled: number;
                 } | undefined;
             } | {
+                id: string;
                 kind: "usage";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
                     hardware?: string | undefined;
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
-                };
-                producer: {
-                    name: string;
-                    version: string;
                 };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 provider: string;
@@ -1035,20 +1035,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 timestamp?: string | undefined;
                 model?: string | undefined;
             } | {
+                id: string;
                 kind: "task";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1056,17 +1061,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 timestamp?: string | undefined;
             })[];
             observations: number;
@@ -1080,7 +1080,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             activeWallMs: number | null;
             overlapMs: number | null;
             waitingOverlapWithWorkMs: number | null;
-            activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
+            activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
                 observed: number;
                 wallSamples: number;
                 elapsedSamples: number;
@@ -1094,16 +1094,16 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             acceptedAt: string | null;
             leadMs: number | null;
             terminalReference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1148,7 +1148,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         bottlenecks: {
             cumulativeShareOfMeasuredBurden: number | null;
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             reason: string;
             workload: {
                 repository: string;
@@ -1162,8 +1162,8 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 buildMode: "full" | "incremental" | null;
                 tool: string | null;
                 producer: {
-                    name: string;
                     version: string;
+                    name: string;
                 };
             };
             recurrence: number;
@@ -1193,11 +1193,11 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 buildMode: "full" | "incremental" | null;
                 tool: string | null;
                 producer: {
-                    name: string;
                     version: string;
+                    name: string;
                 };
             };
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             suite: string | null;
             testCase: string | null;
             phase: string | null;
@@ -1237,42 +1237,42 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
     integrity: "self-consistent";
     origin: "not-attested";
     manifest: {
+        schemaVersion: 1;
         entries: {
             repository: string;
+            id: string;
             runId: string;
             attemptId: string;
-            id: string;
             producer: {
-                name: string;
                 version: string;
+                name: string;
             };
             observation: {
                 sha256: string;
                 byteLength: number;
             };
             sourceRevision: string;
-            intentId?: string | undefined;
-            taskId?: string | undefined;
-            sourceRunId?: string | undefined;
             artifacts?: {
-                sha256: string;
-                path: string;
                 repository: string;
+                sha256: string;
                 commit: string;
+                path: string;
                 byteLength: number;
             }[] | undefined;
-            baseSha?: string | undefined;
-            testedSha?: string | undefined;
-            integratedSha?: string | undefined;
-            checkId?: string | undefined;
-            sourceRevisionRole?: "base" | "tested" | "artifact" | undefined;
-            sourceSha256?: string | undefined;
+            taskId?: string | undefined;
+            intentId?: string | undefined;
+            sourceRunId?: string | undefined;
             origin?: {
                 kind: "captain-signed-run-payload";
                 receiptSha256: string;
             } | undefined;
+            baseSha?: string | undefined;
+            testedSha?: string | undefined;
+            integratedSha?: string | undefined;
+            checkId?: string | undefined;
+            sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
+            sourceSha256?: string | undefined;
         }[];
-        schemaVersion: 1;
         format: "captain-metrics-portable";
         reportAlgorithmVersion: 1;
         bundle: {
@@ -1286,21 +1286,26 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
     };
 } | {
     observations: ({
-        reason: string;
+        id: string;
         kind: "span";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+        reason: string;
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1308,34 +1313,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-        outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase?: string | undefined;
+        tool?: string | undefined;
         timestamp?: string | undefined;
-        end?: string | undefined;
         elapsedMs?: number | undefined;
+        end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
         dependencyRefs?: {
             id: string;
             producer: string;
         }[] | undefined;
-        tool?: string | undefined;
         flowId?: string | undefined;
         wallClock?: "comparable" | "uncertain" | undefined;
         timingRole?: "envelope" | "activity" | undefined;
         suite?: string | undefined;
         testCase?: string | undefined;
-        phase?: string | undefined;
         sourceRunId?: string | undefined;
         sourceStageId?: string | undefined;
         retry?: boolean | undefined;
@@ -1350,30 +1350,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             cancelled: number;
         } | undefined;
     } | {
+        id: string;
         kind: "usage";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
             hardware?: string | undefined;
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
-        };
-        producer: {
-            name: string;
-            version: string;
         };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         provider: string;
@@ -1392,20 +1392,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         timestamp?: string | undefined;
         model?: string | undefined;
     } | {
+        id: string;
         kind: "task";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1413,35 +1418,35 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         timestamp?: string | undefined;
     })[];
     authenticatedCaptain: ({
-        reason: string;
+        id: string;
         kind: "span";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+        reason: string;
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1449,34 +1454,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-        outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase?: string | undefined;
+        tool?: string | undefined;
         timestamp?: string | undefined;
-        end?: string | undefined;
         elapsedMs?: number | undefined;
+        end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
         dependencyRefs?: {
             id: string;
             producer: string;
         }[] | undefined;
-        tool?: string | undefined;
         flowId?: string | undefined;
         wallClock?: "comparable" | "uncertain" | undefined;
         timingRole?: "envelope" | "activity" | undefined;
         suite?: string | undefined;
         testCase?: string | undefined;
-        phase?: string | undefined;
         sourceRunId?: string | undefined;
         sourceStageId?: string | undefined;
         retry?: boolean | undefined;
@@ -1491,30 +1491,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             cancelled: number;
         } | undefined;
     } | {
+        id: string;
         kind: "usage";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
             hardware?: string | undefined;
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
-        };
-        producer: {
-            name: string;
-            version: string;
         };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         provider: string;
@@ -1533,20 +1533,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         timestamp?: string | undefined;
         model?: string | undefined;
     } | {
+        id: string;
         kind: "task";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1554,17 +1559,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         timestamp?: string | undefined;
     })[];
     manifestDigest: {
@@ -1585,21 +1585,26 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         tasks: {
             timeline: ({
-                reason: string;
+                id: string;
                 kind: "span";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+                reason: string;
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1607,34 +1612,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-                outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+                activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                phase?: string | undefined;
+                tool?: string | undefined;
                 timestamp?: string | undefined;
-                end?: string | undefined;
                 elapsedMs?: number | undefined;
+                end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
                 dependencyRefs?: {
                     id: string;
                     producer: string;
                 }[] | undefined;
-                tool?: string | undefined;
                 flowId?: string | undefined;
                 wallClock?: "comparable" | "uncertain" | undefined;
                 timingRole?: "envelope" | "activity" | undefined;
                 suite?: string | undefined;
                 testCase?: string | undefined;
-                phase?: string | undefined;
                 sourceRunId?: string | undefined;
                 sourceStageId?: string | undefined;
                 retry?: boolean | undefined;
@@ -1649,30 +1649,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     cancelled: number;
                 } | undefined;
             } | {
+                id: string;
                 kind: "usage";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
                     hardware?: string | undefined;
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
-                };
-                producer: {
-                    name: string;
-                    version: string;
                 };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 provider: string;
@@ -1691,20 +1691,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 timestamp?: string | undefined;
                 model?: string | undefined;
             } | {
+                id: string;
                 kind: "task";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1712,17 +1717,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 timestamp?: string | undefined;
             })[];
             observations: number;
@@ -1736,7 +1736,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             activeWallMs: number | null;
             overlapMs: number | null;
             waitingOverlapWithWorkMs: number | null;
-            activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
+            activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
                 observed: number;
                 wallSamples: number;
                 elapsedSamples: number;
@@ -1750,16 +1750,16 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             acceptedAt: string | null;
             leadMs: number | null;
             terminalReference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1772,21 +1772,26 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         unassociated: {
             timeline: ({
-                reason: string;
+                id: string;
                 kind: "span";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+                reason: string;
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1794,34 +1799,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-                outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+                activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                phase?: string | undefined;
+                tool?: string | undefined;
                 timestamp?: string | undefined;
-                end?: string | undefined;
                 elapsedMs?: number | undefined;
+                end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
                 dependencyRefs?: {
                     id: string;
                     producer: string;
                 }[] | undefined;
-                tool?: string | undefined;
                 flowId?: string | undefined;
                 wallClock?: "comparable" | "uncertain" | undefined;
                 timingRole?: "envelope" | "activity" | undefined;
                 suite?: string | undefined;
                 testCase?: string | undefined;
-                phase?: string | undefined;
                 sourceRunId?: string | undefined;
                 sourceStageId?: string | undefined;
                 retry?: boolean | undefined;
@@ -1836,30 +1836,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     cancelled: number;
                 } | undefined;
             } | {
+                id: string;
                 kind: "usage";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
                     hardware?: string | undefined;
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
-                };
-                producer: {
-                    name: string;
-                    version: string;
                 };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 provider: string;
@@ -1878,20 +1878,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 timestamp?: string | undefined;
                 model?: string | undefined;
             } | {
+                id: string;
                 kind: "task";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1899,17 +1904,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 timestamp?: string | undefined;
             })[];
             observations: number;
@@ -1923,7 +1923,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             activeWallMs: number | null;
             overlapMs: number | null;
             waitingOverlapWithWorkMs: number | null;
-            activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
+            activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
                 observed: number;
                 wallSamples: number;
                 elapsedSamples: number;
@@ -1937,16 +1937,16 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             acceptedAt: string | null;
             leadMs: number | null;
             terminalReference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -1991,7 +1991,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         bottlenecks: {
             cumulativeShareOfMeasuredBurden: number | null;
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             reason: string;
             workload: {
                 repository: string;
@@ -2005,8 +2005,8 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 buildMode: "full" | "incremental" | null;
                 tool: string | null;
                 producer: {
-                    name: string;
                     version: string;
+                    name: string;
                 };
             };
             recurrence: number;
@@ -2036,11 +2036,11 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 buildMode: "full" | "incremental" | null;
                 tool: string | null;
                 producer: {
-                    name: string;
                     version: string;
+                    name: string;
                 };
             };
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             suite: string | null;
             testCase: string | null;
             phase: string | null;
@@ -2080,42 +2080,42 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
     integrity: "custody-pinned";
     origin: "not-attested";
     manifest: {
+        schemaVersion: 1;
         entries: {
             repository: string;
+            id: string;
             runId: string;
             attemptId: string;
-            id: string;
             producer: {
-                name: string;
                 version: string;
+                name: string;
             };
             observation: {
                 sha256: string;
                 byteLength: number;
             };
             sourceRevision: string;
-            intentId?: string | undefined;
-            taskId?: string | undefined;
-            sourceRunId?: string | undefined;
             artifacts?: {
-                sha256: string;
-                path: string;
                 repository: string;
+                sha256: string;
                 commit: string;
+                path: string;
                 byteLength: number;
             }[] | undefined;
-            baseSha?: string | undefined;
-            testedSha?: string | undefined;
-            integratedSha?: string | undefined;
-            checkId?: string | undefined;
-            sourceRevisionRole?: "base" | "tested" | "artifact" | undefined;
-            sourceSha256?: string | undefined;
+            taskId?: string | undefined;
+            intentId?: string | undefined;
+            sourceRunId?: string | undefined;
             origin?: {
                 kind: "captain-signed-run-payload";
                 receiptSha256: string;
             } | undefined;
+            baseSha?: string | undefined;
+            testedSha?: string | undefined;
+            integratedSha?: string | undefined;
+            checkId?: string | undefined;
+            sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
+            sourceSha256?: string | undefined;
         }[];
-        schemaVersion: 1;
         format: "captain-metrics-portable";
         reportAlgorithmVersion: 1;
         bundle: {
@@ -2129,21 +2129,26 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
     };
 } | {
     observations: ({
-        reason: string;
+        id: string;
         kind: "span";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+        reason: string;
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2151,34 +2156,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-        outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase?: string | undefined;
+        tool?: string | undefined;
         timestamp?: string | undefined;
-        end?: string | undefined;
         elapsedMs?: number | undefined;
+        end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
         dependencyRefs?: {
             id: string;
             producer: string;
         }[] | undefined;
-        tool?: string | undefined;
         flowId?: string | undefined;
         wallClock?: "comparable" | "uncertain" | undefined;
         timingRole?: "envelope" | "activity" | undefined;
         suite?: string | undefined;
         testCase?: string | undefined;
-        phase?: string | undefined;
         sourceRunId?: string | undefined;
         sourceStageId?: string | undefined;
         retry?: boolean | undefined;
@@ -2193,30 +2193,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             cancelled: number;
         } | undefined;
     } | {
+        id: string;
         kind: "usage";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
             hardware?: string | undefined;
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
-        };
-        producer: {
-            name: string;
-            version: string;
         };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         provider: string;
@@ -2235,20 +2235,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         timestamp?: string | undefined;
         model?: string | undefined;
     } | {
+        id: string;
         kind: "task";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2256,35 +2261,35 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         timestamp?: string | undefined;
     })[];
     authenticatedCaptain: ({
-        reason: string;
+        id: string;
         kind: "span";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+        reason: string;
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2292,34 +2297,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-        outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase?: string | undefined;
+        tool?: string | undefined;
         timestamp?: string | undefined;
-        end?: string | undefined;
         elapsedMs?: number | undefined;
+        end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
         dependencyRefs?: {
             id: string;
             producer: string;
         }[] | undefined;
-        tool?: string | undefined;
         flowId?: string | undefined;
         wallClock?: "comparable" | "uncertain" | undefined;
         timingRole?: "envelope" | "activity" | undefined;
         suite?: string | undefined;
         testCase?: string | undefined;
-        phase?: string | undefined;
         sourceRunId?: string | undefined;
         sourceStageId?: string | undefined;
         retry?: boolean | undefined;
@@ -2334,30 +2334,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             cancelled: number;
         } | undefined;
     } | {
+        id: string;
         kind: "usage";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
             hardware?: string | undefined;
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
-        };
-        producer: {
-            name: string;
-            version: string;
         };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         provider: string;
@@ -2376,20 +2376,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         timestamp?: string | undefined;
         model?: string | undefined;
     } | {
+        id: string;
         kind: "task";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2397,17 +2402,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         timestamp?: string | undefined;
     })[];
     manifestDigest: {
@@ -2428,21 +2428,26 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         tasks: {
             timeline: ({
-                reason: string;
+                id: string;
                 kind: "span";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+                reason: string;
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2450,34 +2455,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-                outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+                activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                phase?: string | undefined;
+                tool?: string | undefined;
                 timestamp?: string | undefined;
-                end?: string | undefined;
                 elapsedMs?: number | undefined;
+                end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
                 dependencyRefs?: {
                     id: string;
                     producer: string;
                 }[] | undefined;
-                tool?: string | undefined;
                 flowId?: string | undefined;
                 wallClock?: "comparable" | "uncertain" | undefined;
                 timingRole?: "envelope" | "activity" | undefined;
                 suite?: string | undefined;
                 testCase?: string | undefined;
-                phase?: string | undefined;
                 sourceRunId?: string | undefined;
                 sourceStageId?: string | undefined;
                 retry?: boolean | undefined;
@@ -2492,30 +2492,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     cancelled: number;
                 } | undefined;
             } | {
+                id: string;
                 kind: "usage";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
                     hardware?: string | undefined;
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
-                };
-                producer: {
-                    name: string;
-                    version: string;
                 };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 provider: string;
@@ -2534,20 +2534,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 timestamp?: string | undefined;
                 model?: string | undefined;
             } | {
+                id: string;
                 kind: "task";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2555,17 +2560,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 timestamp?: string | undefined;
             })[];
             observations: number;
@@ -2579,7 +2579,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             activeWallMs: number | null;
             overlapMs: number | null;
             waitingOverlapWithWorkMs: number | null;
-            activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
+            activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
                 observed: number;
                 wallSamples: number;
                 elapsedSamples: number;
@@ -2593,16 +2593,16 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             acceptedAt: string | null;
             leadMs: number | null;
             terminalReference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2615,21 +2615,26 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         unassociated: {
             timeline: ({
-                reason: string;
+                id: string;
                 kind: "span";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+                reason: string;
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2637,34 +2642,29 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-                outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+                activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                phase?: string | undefined;
+                tool?: string | undefined;
                 timestamp?: string | undefined;
-                end?: string | undefined;
                 elapsedMs?: number | undefined;
+                end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
                 dependencyRefs?: {
                     id: string;
                     producer: string;
                 }[] | undefined;
-                tool?: string | undefined;
                 flowId?: string | undefined;
                 wallClock?: "comparable" | "uncertain" | undefined;
                 timingRole?: "envelope" | "activity" | undefined;
                 suite?: string | undefined;
                 testCase?: string | undefined;
-                phase?: string | undefined;
                 sourceRunId?: string | undefined;
                 sourceStageId?: string | undefined;
                 retry?: boolean | undefined;
@@ -2679,30 +2679,30 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     cancelled: number;
                 } | undefined;
             } | {
+                id: string;
                 kind: "usage";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
                     hardware?: string | undefined;
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
-                };
-                producer: {
-                    name: string;
-                    version: string;
                 };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 provider: string;
@@ -2721,20 +2721,25 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 timestamp?: string | undefined;
                 model?: string | undefined;
             } | {
+                id: string;
                 kind: "task";
                 schemaVersion: 1;
-                id: string;
+                producer: {
+                    version: string;
+                    name: string;
+                };
+                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 reference: {
-                    revision: string;
-                    schemaVersion: 1;
                     repository: string;
+                    schemaVersion: 1;
                     runId: string;
                     attemptId: string;
+                    revision: string;
                     taskId?: string | undefined;
-                    revisionRole?: "base" | "tested" | "artifact" | undefined;
+                    project?: string | undefined;
+                    revisionRole?: "tested" | "base" | "artifact" | undefined;
                     artifactId?: string | undefined;
                     milestone?: string | undefined;
-                    project?: string | undefined;
                     taskType?: string | undefined;
                     engine?: string | undefined;
                     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2742,17 +2747,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                     lane?: string | undefined;
                     buildMode?: "full" | "incremental" | undefined;
                 };
-                producer: {
-                    name: string;
-                    version: string;
-                };
                 confidence: "unavailable" | "exact" | "derived" | "estimated";
                 evidence: {
                     id: string;
                     sha256?: string | undefined;
                     authority?: "captain" | "runner" | "provider" | "operator" | undefined;
                 };
-                outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
                 timestamp?: string | undefined;
             })[];
             observations: number;
@@ -2766,7 +2766,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             activeWallMs: number | null;
             overlapMs: number | null;
             waitingOverlapWithWorkMs: number | null;
-            activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
+            activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
                 observed: number;
                 wallSamples: number;
                 elapsedSamples: number;
@@ -2780,16 +2780,16 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             acceptedAt: string | null;
             leadMs: number | null;
             terminalReference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -2834,7 +2834,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         }[];
         bottlenecks: {
             cumulativeShareOfMeasuredBurden: number | null;
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             reason: string;
             workload: {
                 repository: string;
@@ -2848,8 +2848,8 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 buildMode: "full" | "incremental" | null;
                 tool: string | null;
                 producer: {
-                    name: string;
                     version: string;
+                    name: string;
                 };
             };
             recurrence: number;
@@ -2879,11 +2879,11 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 buildMode: "full" | "incremental" | null;
                 tool: string | null;
                 producer: {
-                    name: string;
                     version: string;
+                    name: string;
                 };
             };
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             suite: string | null;
             testCase: string | null;
             phase: string | null;
@@ -2923,42 +2923,42 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
     integrity: "custody-pinned";
     origin: "custodian-attested";
     manifest: {
+        schemaVersion: 1;
         entries: {
             repository: string;
+            id: string;
             runId: string;
             attemptId: string;
-            id: string;
             producer: {
-                name: string;
                 version: string;
+                name: string;
             };
             observation: {
                 sha256: string;
                 byteLength: number;
             };
             sourceRevision: string;
-            intentId?: string | undefined;
-            taskId?: string | undefined;
-            sourceRunId?: string | undefined;
             artifacts?: {
-                sha256: string;
-                path: string;
                 repository: string;
+                sha256: string;
                 commit: string;
+                path: string;
                 byteLength: number;
             }[] | undefined;
-            baseSha?: string | undefined;
-            testedSha?: string | undefined;
-            integratedSha?: string | undefined;
-            checkId?: string | undefined;
-            sourceRevisionRole?: "base" | "tested" | "artifact" | undefined;
-            sourceSha256?: string | undefined;
+            taskId?: string | undefined;
+            intentId?: string | undefined;
+            sourceRunId?: string | undefined;
             origin?: {
                 kind: "captain-signed-run-payload";
                 receiptSha256: string;
             } | undefined;
+            baseSha?: string | undefined;
+            testedSha?: string | undefined;
+            integratedSha?: string | undefined;
+            checkId?: string | undefined;
+            sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
+            sourceSha256?: string | undefined;
         }[];
-        schemaVersion: 1;
         format: "captain-metrics-portable";
         reportAlgorithmVersion: 1;
         bundle: {

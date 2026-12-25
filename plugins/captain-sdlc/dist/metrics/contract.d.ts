@@ -20,16 +20,16 @@ export declare const metricsReference: z.ZodObject<{
     lane: z.ZodOptional<z.ZodString>;
     buildMode: z.ZodOptional<z.ZodEnum<["full", "incremental"]>>;
 }, "strict", z.ZodTypeAny, {
-    revision: string;
-    schemaVersion: 1;
     repository: string;
+    schemaVersion: 1;
     runId: string;
     attemptId: string;
+    revision: string;
     taskId?: string | undefined;
-    revisionRole?: "base" | "tested" | "artifact" | undefined;
+    project?: string | undefined;
+    revisionRole?: "tested" | "base" | "artifact" | undefined;
     artifactId?: string | undefined;
     milestone?: string | undefined;
-    project?: string | undefined;
     taskType?: string | undefined;
     engine?: string | undefined;
     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -37,16 +37,16 @@ export declare const metricsReference: z.ZodObject<{
     lane?: string | undefined;
     buildMode?: "full" | "incremental" | undefined;
 }, {
-    revision: string;
-    schemaVersion: 1;
     repository: string;
+    schemaVersion: 1;
     runId: string;
     attemptId: string;
+    revision: string;
     taskId?: string | undefined;
-    revisionRole?: "base" | "tested" | "artifact" | undefined;
+    project?: string | undefined;
+    revisionRole?: "tested" | "base" | "artifact" | undefined;
     artifactId?: string | undefined;
     milestone?: string | undefined;
-    project?: string | undefined;
     taskType?: string | undefined;
     engine?: string | undefined;
     estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -75,16 +75,16 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane: z.ZodOptional<z.ZodString>;
         buildMode: z.ZodOptional<z.ZodEnum<["full", "incremental"]>>;
     }, "strict", z.ZodTypeAny, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -92,16 +92,16 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     }, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -113,11 +113,11 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         name: z.ZodString;
         version: z.ZodString;
     }, "strict", z.ZodTypeAny, {
-        name: string;
         version: string;
+        name: string;
     }, {
-        name: string;
         version: string;
+        name: string;
     }>;
     confidence: z.ZodEnum<["exact", "derived", "estimated", "unavailable"]>;
     evidence: z.ZodObject<{
@@ -190,21 +190,26 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         cancelled: number;
     }>>;
 }, "strict", z.ZodTypeAny, {
-    reason: string;
+    id: string;
     kind: "span";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
+    outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+    reason: string;
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -212,34 +217,29 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
-    producer: {
-        name: string;
-        version: string;
-    };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     evidence: {
         id: string;
         sha256?: string | undefined;
         authority?: "captain" | "runner" | "provider" | "operator" | undefined;
     };
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-    outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+    phase?: string | undefined;
+    tool?: string | undefined;
     timestamp?: string | undefined;
-    end?: string | undefined;
     elapsedMs?: number | undefined;
+    end?: string | undefined;
     parentId?: string | undefined;
     dependsOn?: string[] | undefined;
     dependencyRefs?: {
         id: string;
         producer: string;
     }[] | undefined;
-    tool?: string | undefined;
     flowId?: string | undefined;
     wallClock?: "comparable" | "uncertain" | undefined;
     timingRole?: "envelope" | "activity" | undefined;
     suite?: string | undefined;
     testCase?: string | undefined;
-    phase?: string | undefined;
     sourceRunId?: string | undefined;
     sourceStageId?: string | undefined;
     retry?: boolean | undefined;
@@ -254,21 +254,26 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         cancelled: number;
     } | undefined;
 }, {
-    reason: string;
+    id: string;
     kind: "span";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
+    outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+    reason: string;
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -276,34 +281,29 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
-    producer: {
-        name: string;
-        version: string;
-    };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     evidence: {
         id: string;
         sha256?: string | undefined;
         authority?: "captain" | "runner" | "provider" | "operator" | undefined;
     };
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-    outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+    phase?: string | undefined;
+    tool?: string | undefined;
     timestamp?: string | undefined;
-    end?: string | undefined;
     elapsedMs?: number | undefined;
+    end?: string | undefined;
     parentId?: string | undefined;
     dependsOn?: string[] | undefined;
     dependencyRefs?: {
         id: string;
         producer: string;
     }[] | undefined;
-    tool?: string | undefined;
     flowId?: string | undefined;
     wallClock?: "comparable" | "uncertain" | undefined;
     timingRole?: "envelope" | "activity" | undefined;
     suite?: string | undefined;
     testCase?: string | undefined;
-    phase?: string | undefined;
     sourceRunId?: string | undefined;
     sourceStageId?: string | undefined;
     retry?: boolean | undefined;
@@ -338,16 +338,16 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane: z.ZodOptional<z.ZodString>;
         buildMode: z.ZodOptional<z.ZodEnum<["full", "incremental"]>>;
     }, "strict", z.ZodTypeAny, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -355,16 +355,16 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     }, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -376,11 +376,11 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         name: z.ZodString;
         version: z.ZodString;
     }, "strict", z.ZodTypeAny, {
-        name: string;
         version: string;
+        name: string;
     }, {
-        name: string;
         version: string;
+        name: string;
     }>;
     confidence: z.ZodEnum<["exact", "derived", "estimated", "unavailable"]>;
     evidence: z.ZodObject<{
@@ -421,30 +421,30 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         reasoningOutput?: number | undefined;
     }>;
 }, "strict", z.ZodTypeAny, {
+    id: string;
     kind: "usage";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
         hardware?: string | undefined;
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
-    };
-    producer: {
-        name: string;
-        version: string;
     };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     provider: string;
@@ -463,30 +463,30 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     timestamp?: string | undefined;
     model?: string | undefined;
 }, {
+    id: string;
     kind: "usage";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
         hardware?: string | undefined;
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
-    };
-    producer: {
-        name: string;
-        version: string;
     };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     provider: string;
@@ -525,16 +525,16 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane: z.ZodOptional<z.ZodString>;
         buildMode: z.ZodOptional<z.ZodEnum<["full", "incremental"]>>;
     }, "strict", z.ZodTypeAny, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -542,16 +542,16 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     }, {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -563,11 +563,11 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         name: z.ZodString;
         version: z.ZodString;
     }, "strict", z.ZodTypeAny, {
-        name: string;
         version: string;
+        name: string;
     }, {
-        name: string;
         version: string;
+        name: string;
     }>;
     confidence: z.ZodEnum<["exact", "derived", "estimated", "unavailable"]>;
     evidence: z.ZodObject<{
@@ -588,20 +588,25 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     kind: z.ZodLiteral<"task">;
     outcome: z.ZodEnum<["approved-start", "accepted", "cancelled", "unfinished"]>;
 }, "strict", z.ZodTypeAny, {
+    id: string;
     kind: "task";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
+    outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -609,33 +614,33 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
-    producer: {
-        name: string;
-        version: string;
-    };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     evidence: {
         id: string;
         sha256?: string | undefined;
         authority?: "captain" | "runner" | "provider" | "operator" | undefined;
     };
-    outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
     timestamp?: string | undefined;
 }, {
+    id: string;
     kind: "task";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
+    outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -643,34 +648,34 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
-    producer: {
-        name: string;
-        version: string;
-    };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     evidence: {
         id: string;
         sha256?: string | undefined;
         authority?: "captain" | "runner" | "provider" | "operator" | undefined;
     };
-    outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
     timestamp?: string | undefined;
 }>]>, {
-    reason: string;
+    id: string;
     kind: "span";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
+    outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+    reason: string;
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -678,34 +683,29 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
-    producer: {
-        name: string;
-        version: string;
-    };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     evidence: {
         id: string;
         sha256?: string | undefined;
         authority?: "captain" | "runner" | "provider" | "operator" | undefined;
     };
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-    outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+    phase?: string | undefined;
+    tool?: string | undefined;
     timestamp?: string | undefined;
-    end?: string | undefined;
     elapsedMs?: number | undefined;
+    end?: string | undefined;
     parentId?: string | undefined;
     dependsOn?: string[] | undefined;
     dependencyRefs?: {
         id: string;
         producer: string;
     }[] | undefined;
-    tool?: string | undefined;
     flowId?: string | undefined;
     wallClock?: "comparable" | "uncertain" | undefined;
     timingRole?: "envelope" | "activity" | undefined;
     suite?: string | undefined;
     testCase?: string | undefined;
-    phase?: string | undefined;
     sourceRunId?: string | undefined;
     sourceStageId?: string | undefined;
     retry?: boolean | undefined;
@@ -720,30 +720,30 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         cancelled: number;
     } | undefined;
 } | {
+    id: string;
     kind: "usage";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
         hardware?: string | undefined;
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
-    };
-    producer: {
-        name: string;
-        version: string;
     };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     provider: string;
@@ -762,20 +762,25 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     timestamp?: string | undefined;
     model?: string | undefined;
 } | {
+    id: string;
     kind: "task";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
+    outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -783,34 +788,34 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
-    producer: {
-        name: string;
-        version: string;
-    };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     evidence: {
         id: string;
         sha256?: string | undefined;
         authority?: "captain" | "runner" | "provider" | "operator" | undefined;
     };
-    outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
     timestamp?: string | undefined;
 }, {
-    reason: string;
+    id: string;
     kind: "span";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
+    outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+    reason: string;
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -818,34 +823,29 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
-    producer: {
-        name: string;
-        version: string;
-    };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     evidence: {
         id: string;
         sha256?: string | undefined;
         authority?: "captain" | "runner" | "provider" | "operator" | undefined;
     };
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-    outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+    phase?: string | undefined;
+    tool?: string | undefined;
     timestamp?: string | undefined;
-    end?: string | undefined;
     elapsedMs?: number | undefined;
+    end?: string | undefined;
     parentId?: string | undefined;
     dependsOn?: string[] | undefined;
     dependencyRefs?: {
         id: string;
         producer: string;
     }[] | undefined;
-    tool?: string | undefined;
     flowId?: string | undefined;
     wallClock?: "comparable" | "uncertain" | undefined;
     timingRole?: "envelope" | "activity" | undefined;
     suite?: string | undefined;
     testCase?: string | undefined;
-    phase?: string | undefined;
     sourceRunId?: string | undefined;
     sourceStageId?: string | undefined;
     retry?: boolean | undefined;
@@ -860,30 +860,30 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         cancelled: number;
     } | undefined;
 } | {
+    id: string;
     kind: "usage";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
         hardware?: string | undefined;
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
-    };
-    producer: {
-        name: string;
-        version: string;
     };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     provider: string;
@@ -902,20 +902,25 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     timestamp?: string | undefined;
     model?: string | undefined;
 } | {
+    id: string;
     kind: "task";
     schemaVersion: 1;
-    id: string;
+    producer: {
+        version: string;
+        name: string;
+    };
+    outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
     reference: {
-        revision: string;
-        schemaVersion: 1;
         repository: string;
+        schemaVersion: 1;
         runId: string;
         attemptId: string;
+        revision: string;
         taskId?: string | undefined;
-        revisionRole?: "base" | "tested" | "artifact" | undefined;
+        project?: string | undefined;
+        revisionRole?: "tested" | "base" | "artifact" | undefined;
         artifactId?: string | undefined;
         milestone?: string | undefined;
-        project?: string | undefined;
         taskType?: string | undefined;
         engine?: string | undefined;
         estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -923,17 +928,12 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
-    producer: {
-        name: string;
-        version: string;
-    };
     confidence: "unavailable" | "exact" | "derived" | "estimated";
     evidence: {
         id: string;
         sha256?: string | undefined;
         authority?: "captain" | "runner" | "provider" | "operator" | undefined;
     };
-    outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
     timestamp?: string | undefined;
 }>;
 export type MetricsReference = z.infer<typeof metricsReference>;

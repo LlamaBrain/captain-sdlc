@@ -35,16 +35,16 @@ export declare function projectCheckpointMetrics(event: CheckpointGate, producer
     diagnostics: string[];
     metadata: {
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;

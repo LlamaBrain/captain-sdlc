@@ -2,21 +2,26 @@ import { type Observation } from "./contract.js";
 import { type Diagnostic } from "./intervals.js";
 export declare function normalizeObservations(input: unknown[], diagnostic: Diagnostic): {
     observations: ({
-        reason: string;
+        id: string;
         kind: "span";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+        reason: string;
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -24,34 +29,29 @@ export declare function normalizeObservations(input: unknown[], diagnostic: Diag
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-        outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        phase?: string | undefined;
+        tool?: string | undefined;
         timestamp?: string | undefined;
-        end?: string | undefined;
         elapsedMs?: number | undefined;
+        end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
         dependencyRefs?: {
             id: string;
             producer: string;
         }[] | undefined;
-        tool?: string | undefined;
         flowId?: string | undefined;
         wallClock?: "comparable" | "uncertain" | undefined;
         timingRole?: "envelope" | "activity" | undefined;
         suite?: string | undefined;
         testCase?: string | undefined;
-        phase?: string | undefined;
         sourceRunId?: string | undefined;
         sourceStageId?: string | undefined;
         retry?: boolean | undefined;
@@ -66,30 +66,30 @@ export declare function normalizeObservations(input: unknown[], diagnostic: Diag
             cancelled: number;
         } | undefined;
     } | {
+        id: string;
         kind: "usage";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
             hardware?: string | undefined;
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
-        };
-        producer: {
-            name: string;
-            version: string;
         };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         provider: string;
@@ -108,20 +108,25 @@ export declare function normalizeObservations(input: unknown[], diagnostic: Diag
         timestamp?: string | undefined;
         model?: string | undefined;
     } | {
+        id: string;
         kind: "task";
         schemaVersion: 1;
-        id: string;
+        producer: {
+            version: string;
+            name: string;
+        };
+        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         reference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -129,17 +134,12 @@ export declare function normalizeObservations(input: unknown[], diagnostic: Diag
             lane?: string | undefined;
             buildMode?: "full" | "incremental" | undefined;
         };
-        producer: {
-            name: string;
-            version: string;
-        };
         confidence: "unavailable" | "exact" | "derived" | "estimated";
         evidence: {
             id: string;
             sha256?: string | undefined;
             authority?: "captain" | "runner" | "provider" | "operator" | undefined;
         };
-        outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
         timestamp?: string | undefined;
     })[];
     duplicates: number;
@@ -159,21 +159,26 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
     }[];
     tasks: {
         timeline: ({
-            reason: string;
+            id: string;
             kind: "span";
             schemaVersion: 1;
-            id: string;
+            producer: {
+                version: string;
+                name: string;
+            };
+            outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+            reason: string;
             reference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -181,34 +186,29 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
                 lane?: string | undefined;
                 buildMode?: "full" | "incremental" | undefined;
             };
-            producer: {
-                name: string;
-                version: string;
-            };
             confidence: "unavailable" | "exact" | "derived" | "estimated";
             evidence: {
                 id: string;
                 sha256?: string | undefined;
                 authority?: "captain" | "runner" | "provider" | "operator" | undefined;
             };
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-            outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase?: string | undefined;
+            tool?: string | undefined;
             timestamp?: string | undefined;
-            end?: string | undefined;
             elapsedMs?: number | undefined;
+            end?: string | undefined;
             parentId?: string | undefined;
             dependsOn?: string[] | undefined;
             dependencyRefs?: {
                 id: string;
                 producer: string;
             }[] | undefined;
-            tool?: string | undefined;
             flowId?: string | undefined;
             wallClock?: "comparable" | "uncertain" | undefined;
             timingRole?: "envelope" | "activity" | undefined;
             suite?: string | undefined;
             testCase?: string | undefined;
-            phase?: string | undefined;
             sourceRunId?: string | undefined;
             sourceStageId?: string | undefined;
             retry?: boolean | undefined;
@@ -223,30 +223,30 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
                 cancelled: number;
             } | undefined;
         } | {
+            id: string;
             kind: "usage";
             schemaVersion: 1;
-            id: string;
+            producer: {
+                version: string;
+                name: string;
+            };
             reference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
                 hardware?: string | undefined;
                 lane?: string | undefined;
                 buildMode?: "full" | "incremental" | undefined;
-            };
-            producer: {
-                name: string;
-                version: string;
             };
             confidence: "unavailable" | "exact" | "derived" | "estimated";
             provider: string;
@@ -265,20 +265,25 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
             timestamp?: string | undefined;
             model?: string | undefined;
         } | {
+            id: string;
             kind: "task";
             schemaVersion: 1;
-            id: string;
+            producer: {
+                version: string;
+                name: string;
+            };
+            outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
             reference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -286,17 +291,12 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
                 lane?: string | undefined;
                 buildMode?: "full" | "incremental" | undefined;
             };
-            producer: {
-                name: string;
-                version: string;
-            };
             confidence: "unavailable" | "exact" | "derived" | "estimated";
             evidence: {
                 id: string;
                 sha256?: string | undefined;
                 authority?: "captain" | "runner" | "provider" | "operator" | undefined;
             };
-            outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
             timestamp?: string | undefined;
         })[];
         observations: number;
@@ -310,7 +310,7 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
         activeWallMs: number | null;
         overlapMs: number | null;
         waitingOverlapWithWorkMs: number | null;
-        activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
+        activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
             observed: number;
             wallSamples: number;
             elapsedSamples: number;
@@ -324,16 +324,16 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
         acceptedAt: string | null;
         leadMs: number | null;
         terminalReference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -346,21 +346,26 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
     }[];
     unassociated: {
         timeline: ({
-            reason: string;
+            id: string;
             kind: "span";
             schemaVersion: 1;
-            id: string;
+            producer: {
+                version: string;
+                name: string;
+            };
+            outcome: "passed" | "failed" | "blocked" | "unknown" | "completed" | "skipped" | "cancelled" | "interrupted" | "open";
+            reason: string;
             reference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -368,34 +373,29 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
                 lane?: string | undefined;
                 buildMode?: "full" | "incremental" | undefined;
             };
-            producer: {
-                name: string;
-                version: string;
-            };
             confidence: "unavailable" | "exact" | "derived" | "estimated";
             evidence: {
                 id: string;
                 sha256?: string | undefined;
                 authority?: "captain" | "runner" | "provider" | "operator" | undefined;
             };
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-            outcome: "blocked" | "unknown" | "completed" | "passed" | "failed" | "skipped" | "cancelled" | "interrupted" | "open";
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase?: string | undefined;
+            tool?: string | undefined;
             timestamp?: string | undefined;
-            end?: string | undefined;
             elapsedMs?: number | undefined;
+            end?: string | undefined;
             parentId?: string | undefined;
             dependsOn?: string[] | undefined;
             dependencyRefs?: {
                 id: string;
                 producer: string;
             }[] | undefined;
-            tool?: string | undefined;
             flowId?: string | undefined;
             wallClock?: "comparable" | "uncertain" | undefined;
             timingRole?: "envelope" | "activity" | undefined;
             suite?: string | undefined;
             testCase?: string | undefined;
-            phase?: string | undefined;
             sourceRunId?: string | undefined;
             sourceStageId?: string | undefined;
             retry?: boolean | undefined;
@@ -410,30 +410,30 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
                 cancelled: number;
             } | undefined;
         } | {
+            id: string;
             kind: "usage";
             schemaVersion: 1;
-            id: string;
+            producer: {
+                version: string;
+                name: string;
+            };
             reference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
                 hardware?: string | undefined;
                 lane?: string | undefined;
                 buildMode?: "full" | "incremental" | undefined;
-            };
-            producer: {
-                name: string;
-                version: string;
             };
             confidence: "unavailable" | "exact" | "derived" | "estimated";
             provider: string;
@@ -452,20 +452,25 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
             timestamp?: string | undefined;
             model?: string | undefined;
         } | {
+            id: string;
             kind: "task";
             schemaVersion: 1;
-            id: string;
+            producer: {
+                version: string;
+                name: string;
+            };
+            outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
             reference: {
-                revision: string;
-                schemaVersion: 1;
                 repository: string;
+                schemaVersion: 1;
                 runId: string;
                 attemptId: string;
+                revision: string;
                 taskId?: string | undefined;
-                revisionRole?: "base" | "tested" | "artifact" | undefined;
+                project?: string | undefined;
+                revisionRole?: "tested" | "base" | "artifact" | undefined;
                 artifactId?: string | undefined;
                 milestone?: string | undefined;
-                project?: string | undefined;
                 taskType?: string | undefined;
                 engine?: string | undefined;
                 estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -473,17 +478,12 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
                 lane?: string | undefined;
                 buildMode?: "full" | "incremental" | undefined;
             };
-            producer: {
-                name: string;
-                version: string;
-            };
             confidence: "unavailable" | "exact" | "derived" | "estimated";
             evidence: {
                 id: string;
                 sha256?: string | undefined;
                 authority?: "captain" | "runner" | "provider" | "operator" | undefined;
             };
-            outcome: "cancelled" | "approved-start" | "accepted" | "unfinished";
             timestamp?: string | undefined;
         })[];
         observations: number;
@@ -497,7 +497,7 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
         activeWallMs: number | null;
         overlapMs: number | null;
         waitingOverlapWithWorkMs: number | null;
-        activities: Record<"design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
+        activities: Record<"verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention", {
             observed: number;
             wallSamples: number;
             elapsedSamples: number;
@@ -511,16 +511,16 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
         acceptedAt: string | null;
         leadMs: number | null;
         terminalReference: {
-            revision: string;
-            schemaVersion: 1;
             repository: string;
+            schemaVersion: 1;
             runId: string;
             attemptId: string;
+            revision: string;
             taskId?: string | undefined;
-            revisionRole?: "base" | "tested" | "artifact" | undefined;
+            project?: string | undefined;
+            revisionRole?: "tested" | "base" | "artifact" | undefined;
             artifactId?: string | undefined;
             milestone?: string | undefined;
-            project?: string | undefined;
             taskType?: string | undefined;
             engine?: string | undefined;
             estimateBucket?: "sand" | "pebble" | "stone" | "rock" | "boulder" | "mountain" | undefined;
@@ -565,7 +565,7 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
     }[];
     bottlenecks: {
         cumulativeShareOfMeasuredBurden: number | null;
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         reason: string;
         workload: {
             repository: string;
@@ -579,8 +579,8 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
             buildMode: "full" | "incremental" | null;
             tool: string | null;
             producer: {
-                name: string;
                 version: string;
+                name: string;
             };
         };
         recurrence: number;
@@ -610,11 +610,11 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
             buildMode: "full" | "incremental" | null;
             tool: string | null;
             producer: {
-                name: string;
                 version: string;
+                name: string;
             };
         };
-        activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+        activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
         suite: string | null;
         testCase: string | null;
         phase: string | null;

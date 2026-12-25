@@ -34,11 +34,11 @@ export declare function summarizeVerification(timing: Timing[]): {
         buildMode: "full" | "incremental" | null;
         tool: string | null;
         producer: {
-            name: string;
             version: string;
+            name: string;
         };
     };
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     suite: string | null;
     testCase: string | null;
     phase: string | null;
@@ -60,7 +60,7 @@ export declare function summarizeVerification(timing: Timing[]): {
 }[];
 export declare function summarizeBottlenecks(timing: Timing[]): {
     cumulativeShareOfMeasuredBurden: number | null;
-    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
     reason: string;
     workload: {
         repository: string;
@@ -74,8 +74,8 @@ export declare function summarizeBottlenecks(timing: Timing[]): {
         buildMode: "full" | "incremental" | null;
         tool: string | null;
         producer: {
-            name: string;
             version: string;
+            name: string;
         };
     };
     recurrence: number;

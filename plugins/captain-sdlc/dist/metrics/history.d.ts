@@ -47,12 +47,12 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
     population: Counts;
     measurements: {
         activities: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -61,13 +61,13 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
             };
         }[];
         phases: {
-            activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            phase: string;
             elapsedMs: {
                 samples: number;
                 total: number | null;
                 overflow: boolean;
             };
-            phase: string;
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
             observations: number;
             processMs: {
                 samples: number;
@@ -81,32 +81,32 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
             observations: number;
             tokens: {
                 input: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 output: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cachedInput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 cacheWrite: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
                 reasoningOutput: {
-                    missing: number;
                     observed: number;
+                    missing: number;
                     overflow: boolean;
                     tokens: number | null;
                 };
@@ -137,12 +137,12 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
             };
             measurements: {
                 activities: {
-                    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     elapsedMs: {
                         samples: number;
                         total: number | null;
                         overflow: boolean;
                     };
+                    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     observations: number;
                     processMs: {
                         samples: number;
@@ -151,13 +151,13 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
                     };
                 }[];
                 phases: {
-                    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                    phase: string;
                     elapsedMs: {
                         samples: number;
                         total: number | null;
                         overflow: boolean;
                     };
-                    phase: string;
+                    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     observations: number;
                     processMs: {
                         samples: number;
@@ -171,32 +171,32 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
                     observations: number;
                     tokens: {
                         input: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         output: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         cachedInput: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         cacheWrite: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         reasoningOutput: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
@@ -233,12 +233,12 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
             };
             measurements: {
                 activities: {
-                    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     elapsedMs: {
                         samples: number;
                         total: number | null;
                         overflow: boolean;
                     };
+                    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     observations: number;
                     processMs: {
                         samples: number;
@@ -247,13 +247,13 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
                     };
                 }[];
                 phases: {
-                    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                    phase: string;
                     elapsedMs: {
                         samples: number;
                         total: number | null;
                         overflow: boolean;
                     };
-                    phase: string;
+                    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     observations: number;
                     processMs: {
                         samples: number;
@@ -267,32 +267,32 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
                     observations: number;
                     tokens: {
                         input: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         output: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         cachedInput: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         cacheWrite: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         reasoningOutput: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
@@ -329,12 +329,12 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
             };
             measurements: {
                 activities: {
-                    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     elapsedMs: {
                         samples: number;
                         total: number | null;
                         overflow: boolean;
                     };
+                    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     observations: number;
                     processMs: {
                         samples: number;
@@ -343,13 +343,13 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
                     };
                 }[];
                 phases: {
-                    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                    phase: string;
                     elapsedMs: {
                         samples: number;
                         total: number | null;
                         overflow: boolean;
                     };
-                    phase: string;
+                    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     observations: number;
                     processMs: {
                         samples: number;
@@ -363,32 +363,32 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
                     observations: number;
                     tokens: {
                         input: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         output: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         cachedInput: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         cacheWrite: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         reasoningOutput: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
@@ -425,12 +425,12 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
             };
             measurements: {
                 activities: {
-                    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     elapsedMs: {
                         samples: number;
                         total: number | null;
                         overflow: boolean;
                     };
+                    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     observations: number;
                     processMs: {
                         samples: number;
@@ -439,13 +439,13 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
                     };
                 }[];
                 phases: {
-                    activity: "design" | "implementation" | "build" | "verification" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+                    phase: string;
                     elapsedMs: {
                         samples: number;
                         total: number | null;
                         overflow: boolean;
                     };
-                    phase: string;
+                    activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
                     observations: number;
                     processMs: {
                         samples: number;
@@ -459,32 +459,32 @@ export declare function readHistoryReport(directory: string, options?: HistoryRe
                     observations: number;
                     tokens: {
                         input: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         output: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         cachedInput: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         cacheWrite: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
                         reasoningOutput: {
-                            missing: number;
                             observed: number;
+                            missing: number;
                             overflow: boolean;
                             tokens: number | null;
                         };
