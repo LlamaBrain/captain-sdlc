@@ -744,17 +744,38 @@ var init_git_lfs_checkout = __esm({
   }
 });
 
-// src/git-lfs-fastforward.ts
+// src/git-paths.ts
+var init_git_paths = __esm({
+  "src/git-paths.ts"() {
+    "use strict";
+  }
+});
+
+// src/windows-filesystem.ts
 import { execFile as execFile2 } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { promisify as promisify2 } from "node:util";
-var maxIndexBytes, exec2;
+var exec2, helper, options;
+var init_windows_filesystem = __esm({
+  "src/windows-filesystem.ts"() {
+    "use strict";
+    exec2 = promisify2(execFile2);
+    helper = fileURLToPath(new URL("../bin/captain-filesystem.exe", import.meta.url));
+    options = { windowsHide: true, maxBuffer: 1024 * 1024 };
+  }
+});
+
+// src/git-lfs-fastforward.ts
+var maxIndexBytes;
 var init_git_lfs_fastforward = __esm({
   "src/git-lfs-fastforward.ts"() {
     "use strict";
     init_lfs();
     init_git_safe_status();
+    init_git_paths();
+    init_windows_filesystem();
+    init_windows_filesystem();
     maxIndexBytes = 32 * 1024 * 1024;
-    exec2 = promisify2(execFile2);
   }
 });
 
@@ -974,6 +995,7 @@ var init_workspace = __esm({
     init_git_safe_status();
     init_git_lfs_checkout();
     init_git_lfs_fastforward();
+    init_git_paths();
     init_git_lfs_stage();
     init_lfs();
     init_worktree_storage();
@@ -2476,48 +2498,48 @@ var ZodString = class _ZodString extends ZodType {
       ...errorUtil.errToObj(message)
     });
   }
-  jwt(options) {
-    return this._addCheck({ kind: "jwt", ...errorUtil.errToObj(options) });
+  jwt(options2) {
+    return this._addCheck({ kind: "jwt", ...errorUtil.errToObj(options2) });
   }
-  ip(options) {
-    return this._addCheck({ kind: "ip", ...errorUtil.errToObj(options) });
+  ip(options2) {
+    return this._addCheck({ kind: "ip", ...errorUtil.errToObj(options2) });
   }
-  cidr(options) {
-    return this._addCheck({ kind: "cidr", ...errorUtil.errToObj(options) });
+  cidr(options2) {
+    return this._addCheck({ kind: "cidr", ...errorUtil.errToObj(options2) });
   }
-  datetime(options) {
-    if (typeof options === "string") {
+  datetime(options2) {
+    if (typeof options2 === "string") {
       return this._addCheck({
         kind: "datetime",
         precision: null,
         offset: false,
         local: false,
-        message: options
+        message: options2
       });
     }
     return this._addCheck({
       kind: "datetime",
-      precision: typeof options?.precision === "undefined" ? null : options?.precision,
-      offset: options?.offset ?? false,
-      local: options?.local ?? false,
-      ...errorUtil.errToObj(options?.message)
+      precision: typeof options2?.precision === "undefined" ? null : options2?.precision,
+      offset: options2?.offset ?? false,
+      local: options2?.local ?? false,
+      ...errorUtil.errToObj(options2?.message)
     });
   }
   date(message) {
     return this._addCheck({ kind: "date", message });
   }
-  time(options) {
-    if (typeof options === "string") {
+  time(options2) {
+    if (typeof options2 === "string") {
       return this._addCheck({
         kind: "time",
         precision: null,
-        message: options
+        message: options2
       });
     }
     return this._addCheck({
       kind: "time",
-      precision: typeof options?.precision === "undefined" ? null : options?.precision,
-      ...errorUtil.errToObj(options?.message)
+      precision: typeof options2?.precision === "undefined" ? null : options2?.precision,
+      ...errorUtil.errToObj(options2?.message)
     });
   }
   duration(message) {
@@ -2530,12 +2552,12 @@ var ZodString = class _ZodString extends ZodType {
       ...errorUtil.errToObj(message)
     });
   }
-  includes(value, options) {
+  includes(value, options2) {
     return this._addCheck({
       kind: "includes",
       value,
-      position: options?.position,
-      ...errorUtil.errToObj(options?.message)
+      position: options2?.position,
+      ...errorUtil.errToObj(options2?.message)
     });
   }
   startsWith(value, message) {
@@ -3819,7 +3841,7 @@ ZodObject.lazycreate = (shape, params) => {
 var ZodUnion = class extends ZodType {
   _parse(input) {
     const { ctx } = this._processInputParams(input);
-    const options = this._def.options;
+    const options2 = this._def.options;
     function handleResults(results) {
       for (const result of results) {
         if (result.result.status === "valid") {
@@ -3840,7 +3862,7 @@ var ZodUnion = class extends ZodType {
       return INVALID;
     }
     if (ctx.common.async) {
-      return Promise.all(options.map(async (option) => {
+      return Promise.all(options2.map(async (option) => {
         const childCtx = {
           ...ctx,
           common: {
@@ -3861,7 +3883,7 @@ var ZodUnion = class extends ZodType {
     } else {
       let dirty = void 0;
       const issues = [];
-      for (const option of options) {
+      for (const option of options2) {
         const childCtx = {
           ...ctx,
           common: {
@@ -3991,9 +4013,9 @@ var ZodDiscriminatedUnion = class _ZodDiscriminatedUnion extends ZodType {
    * @param types an array of object schemas
    * @param params
    */
-  static create(discriminator, options, params) {
+  static create(discriminator, options2, params) {
     const optionsMap = /* @__PURE__ */ new Map();
-    for (const type of options) {
+    for (const type of options2) {
       const discriminatorValues = getDiscriminator(type.shape[discriminator]);
       if (!discriminatorValues.length) {
         throw new Error(`A discriminator value for key \`${discriminator}\` could not be extracted from all schema options`);
@@ -4008,7 +4030,7 @@ var ZodDiscriminatedUnion = class _ZodDiscriminatedUnion extends ZodType {
     return new _ZodDiscriminatedUnion({
       typeName: ZodFirstPartyTypeKind.ZodDiscriminatedUnion,
       discriminator,
-      options,
+      options: options2,
       optionsMap,
       ...processCreateParams(params)
     });
@@ -6420,7 +6442,7 @@ function portableSource(records, sourceId) {
   const contents = fingerprint([...new Set(records.map(fingerprint))].sort());
   return { snapshot, contents };
 }
-async function readHistoryReport(directory, options = {}) {
+async function readHistoryReport(directory, options2 = {}) {
   const tasks = /* @__PURE__ */ new Map();
   const measurements = newHistoryMeasurements();
   const locators = /* @__PURE__ */ new Map();
@@ -6447,7 +6469,7 @@ async function readHistoryReport(directory, options = {}) {
     verifiedLeadTime: 0
   };
   let firstObservedAt = null, lastObservedAt = null;
-  const localSources = options.portable ? /* @__PURE__ */ new Map() : void 0;
+  const localSources = options2.portable ? /* @__PURE__ */ new Map() : void 0;
   function useBoundary(raw, allowedRuns) {
     const normalized = observationSchema.safeParse(raw);
     if (!normalized.success || !exactHistoryBoundary(normalized.data)) return;
@@ -6496,7 +6518,7 @@ async function readHistoryReport(directory, options = {}) {
     observeAt(snapshot.observedAt);
     const key = addReference(tasks, snapshot.reference);
     const { repository, runId } = snapshot.reference;
-    if (options.loadCaptain && key && snapshot.captainIntentId) {
+    if (options2.loadCaptain && key && snapshot.captainIntentId) {
       const locator = { repository, intentId: snapshot.captainIntentId };
       const locatorKey = JSON.stringify(locator);
       const item = locators.get(locatorKey) ?? { locator, allowedRuns: /* @__PURE__ */ new Set() };
@@ -6505,12 +6527,12 @@ async function readHistoryReport(directory, options = {}) {
     }
     if ("projectionId" in snapshot) {
       coverage.latestTaskMarkers++;
-      if (!options.authorityRoot) {
+      if (!options2.authorityRoot) {
         issue("unverified-task-projection");
         continue;
       }
       try {
-        const boundaries = await readHistoryTaskMarker(options.authorityRoot, snapshot);
+        const boundaries = await readHistoryTaskMarker(options2.authorityRoot, snapshot);
         for (const boundary of boundaries) useBoundary(boundary);
         coverage.verifiedTaskMarkers++;
       } catch {
@@ -6521,24 +6543,24 @@ async function readHistoryReport(directory, options = {}) {
     localSources?.set(sourceKey(snapshot.reference, snapshot.sourceId), sourceSummary(snapshot));
     useSource(snapshot, key);
   }
-  if (options.authenticatedCaptain) {
-    for await (const boundary of options.authenticatedCaptain) useBoundary(boundary);
+  if (options2.authenticatedCaptain) {
+    for await (const boundary of options2.authenticatedCaptain) useBoundary(boundary);
   }
-  if (options.loadCaptain) {
+  if (options2.loadCaptain) {
     for (const { locator, allowedRuns } of locators.values()) {
       try {
-        for (const boundary of await options.loadCaptain(locator)) useBoundary(boundary, allowedRuns);
+        for (const boundary of await options2.loadCaptain(locator)) useBoundary(boundary, allowedRuns);
       } catch {
         issue("captain-lookup-failed");
       }
     }
   }
-  if (options.portable) {
+  if (options2.portable) {
     const sources = /* @__PURE__ */ new Map();
     const seen = /* @__PURE__ */ new Map();
     const conflicts = /* @__PURE__ */ new Set();
     const taskClaims = /* @__PURE__ */ new Map();
-    for await (const batch of options.portable) {
+    for await (const batch of options2.portable) {
       if (batch.observations.length > maxObservations || (batch.authenticatedCaptain?.length ?? 0) > maxObservations) {
         issue("portable-batch-limit");
         continue;
@@ -6827,14 +6849,14 @@ function verifyPortableEvidenceBytes(reference, bytes) {
   const pin = custodyReference(reference);
   return bytes.byteLength === pin.byteLength && sameDigest(pin, digest2(bytes));
 }
-function authenticate(options, manifest) {
-  const { trust, attestation } = options;
+function authenticate(options2, manifest) {
+  const { trust, attestation } = options2;
   if (!trust && !attestation) return { integrity: "self-consistent", origin: "not-attested" };
   if (!trust || Boolean(trust.attestation) !== Boolean(attestation)) {
     throw new Error("Portable metrics attestation requires independently trusted custody references and attestation bytes");
   }
   const manifestPin = custodyReference(trust.manifest);
-  if (!verifyPortableEvidenceBytes(manifestPin, options.manifest)) throw new Error("Portable metrics manifest differs from the trusted custody digest");
+  if (!verifyPortableEvidenceBytes(manifestPin, options2.manifest)) throw new Error("Portable metrics manifest differs from the trusted custody digest");
   if (!attestation || !trust.attestation) return { integrity: "custody-pinned", origin: "not-attested" };
   const attestationPin = custodyReference(trust.attestation);
   const claim = readBytes(portableMetricsAttestationSchema, attestation, "attestation", 8192);
@@ -6844,11 +6866,11 @@ function authenticate(options, manifest) {
   }
   return { integrity: "custody-pinned", origin: "custodian-attested" };
 }
-function replayPortableMetrics(options) {
-  const manifest = readBytes(manifestSchema, options.manifest, "manifest", maxSourceBytes, "entries");
-  if (options.bundle.byteLength > maxSourceBytes) throw new Error("Portable metrics bundle exceeds its byte bound");
-  if (!sameDigest(manifest.bundle, digest2(options.bundle))) throw new Error("Portable metrics bundle integrity check failed");
-  const { observations } = readBytes(bundleSchema, options.bundle, "bundle", maxSourceBytes, "observations");
+function replayPortableMetrics(options2) {
+  const manifest = readBytes(manifestSchema, options2.manifest, "manifest", maxSourceBytes, "entries");
+  if (options2.bundle.byteLength > maxSourceBytes) throw new Error("Portable metrics bundle exceeds its byte bound");
+  if (!sameDigest(manifest.bundle, digest2(options2.bundle))) throw new Error("Portable metrics bundle integrity check failed");
+  const { observations } = readBytes(bundleSchema, options2.bundle, "bundle", maxSourceBytes, "observations");
   if (manifest.entries.length !== observations.length) throw new Error("Portable metrics manifest entry count disagrees with the bundle");
   const selected = orderedObservations(observations);
   if (JSON.stringify(selected) !== JSON.stringify(observations)) throw new Error("Portable metrics bundle observations are not canonical");
@@ -6861,7 +6883,7 @@ function replayPortableMetrics(options) {
   if (JSON.stringify(selectedProjection) !== JSON.stringify(manifest.captainProjection)) {
     throw new Error("Portable metrics manifest Captain projection digest disagrees with the selected records");
   }
-  const status = authenticate(options, manifest);
+  const status = authenticate(options2, manifest);
   const authenticatedCaptain = status.origin === "custodian-attested" ? selected.filter(hasCaptainClaim) : [];
   const authenticatedBoundaries = authenticatedCaptain.filter((value) => value.kind === "task");
   return {
@@ -6869,7 +6891,7 @@ function replayPortableMetrics(options) {
     ...status,
     observations: selected,
     authenticatedCaptain,
-    manifestDigest: digest2(options.manifest),
+    manifestDigest: digest2(options2.manifest),
     report: aggregateMetrics(selected, authenticatedBoundaries)
   };
 }
@@ -6908,8 +6930,8 @@ async function canonicalDestination(directory) {
     return path3.join(await canonicalDestination(parent), path3.basename(directory));
   }
 }
-async function writePortableMetrics(directory, options) {
-  const output = buildPortableMetrics(options);
+async function writePortableMetrics(directory, options2) {
+  const output = buildPortableMetrics(options2);
   directory = path3.resolve(directory);
   if (path3.relative(directory, await canonicalDestination(directory)) !== "") {
     throw new Error("Portable metrics destination must use real directories");
@@ -6974,8 +6996,8 @@ function acceptance(run2) {
   if (review?.decision !== "accept" || review.proofHead !== run2.committedState?.head || !Array.isArray(checkIds) || checkIds.length !== requiredChecks.length || !requiredChecks.every((id5) => checkIds.includes(id5))) return;
   return typeof review.recordedAt === "string" ? { timestamp: review.recordedAt } : {};
 }
-async function readCaptainObservations(options) {
-  const { authorityRoot, intentId, repository } = options;
+async function readCaptainObservations(options2) {
+  const { authorityRoot, intentId, repository } = options2;
   if (!/^[A-Za-z0-9_-]{1,120}$/.test(intentId)) throw new Error("Invalid Captain metrics intent selector");
   const [revisions, watermarks] = await Promise.all([
     selectedRevisions(authorityRoot, revisionBucket, intentId),
@@ -7155,9 +7177,9 @@ function startFailure(error) {
   console.error(missing ? "The capture command executable was not found." : "The capture command could not start.");
   return { code: missing ? 127 : 126, outcome: "failed" };
 }
-async function run(options) {
+async function run(options2) {
   try {
-    const child = spawn3(options.executable, options.args, { cwd: options.cwd, stdio: "inherit", shell: false, windowsHide: true });
+    const child = spawn3(options2.executable, options2.args, { cwd: options2.cwd, stdio: "inherit", shell: false, windowsHide: true });
     return await new Promise((resolve) => {
       let failedStart;
       let interrupted = false;
@@ -7179,15 +7201,15 @@ async function run(options) {
     return startFailure(error);
   }
 }
-async function startCapture(options) {
-  const { activity, reason, reference, id: id5, evidenceId, tool, timingRole, retry, dependsOn } = options;
+async function startCapture(options2) {
+  const { activity, reason, reference, id: id5, evidenceId, tool, timingRole, retry, dependsOn } = options2;
   const [root, gitDir, commonGitDir] = (await withReadOnlyGit(() => git([
     "rev-parse",
     "--path-format=absolute",
     "--show-toplevel",
     "--git-dir",
     "--git-common-dir"
-  ], options.cwd))).split(/\r?\n/);
+  ], options2.cwd))).split(/\r?\n/);
   if (![root, gitDir, commonGitDir].every((directory2) => directory2 && path8.isAbsolute(directory2))) {
     throw new CaptureUnavailable("The worktree and Git directories could not be resolved.");
   }
@@ -7209,7 +7231,7 @@ async function startCapture(options) {
     outcome: "open"
   };
   const stem = createHash9("sha256").update(observationKey(span2)).digest("hex");
-  const directory = await destination(path8.resolve(options.cwd, options.outputDirectory));
+  const directory = await destination(path8.resolve(options2.cwd, options2.outputDirectory));
   if (inside(gitDir, directory) || inside(commonGitDir, directory)) {
     throw new CaptureUnavailable("Choose a metrics output directory outside Git metadata.");
   }
@@ -7234,18 +7256,18 @@ function captureWarning(error, stage) {
   const detail = error instanceof CaptureUnavailable ? error.message : "The repository checks or local record write failed.";
   console.error(`Could not ${stage} the metrics capture. ${detail}`);
 }
-async function captureMetrics(options) {
-  const started = await startCapture(options).catch((error) => {
+async function captureMetrics(options2) {
+  const started = await startCapture(options2).catch((error) => {
     captureWarning(error, "start");
   });
   const startedAt = (/* @__PURE__ */ new Date()).toISOString();
   const monotonicStart = performance.now();
-  const result = await run(options);
+  const result = await run(options2);
   const elapsedMs = performance.now() - monotonicStart;
   const end = (/* @__PURE__ */ new Date()).toISOString();
   if (started) {
     try {
-      await exactCleanRevision(started.root, options.reference.revision);
+      await exactCleanRevision(started.root, options2.reference.revision);
       const comparable = Date.parse(end) >= Date.parse(startedAt) && Date.parse(startedAt) >= Date.parse(started.span.timestamp);
       const alignedEnd = comparable ? end : void 0;
       if (!alignedEnd) console.error("The wall clock moved backward during capture. Only monotonic elapsed time is available.");

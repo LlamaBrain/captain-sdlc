@@ -1,4 +1,5 @@
 import { type GitReader } from "./git-safe-status.js";
+export { moveWindowsDirectoryNoReplace } from "./windows-filesystem.js";
 export type Fingerprint = {
     sha256: string;
     size: number;
@@ -75,8 +76,6 @@ export type LfsFastForwardPlan = {
     windows_directories?: WindowsDirectoryRoot[];
     posix_directories?: PosixDirectory[];
 };
-/** MoveFileW rejects every pre-existing destination, unlike Node's Windows rename. */
-export declare function moveWindowsDirectoryNoReplace(source: string, destination: string): Promise<void>;
 export declare function safeRelative(value: string): string;
 export declare function fingerprint(file: string): Promise<Fingerprint | undefined>;
 export declare function matches(actual: Fingerprint | undefined, expected: Fingerprint | undefined): boolean;
@@ -92,4 +91,3 @@ export declare function validateLfsFastForwardRecovery(plan: LfsFastForwardPlan,
 }>;
 export declare function applyLfsFastForward(plan: LfsFastForwardPlan, git: GitReader, authorize: () => Promise<void>, checkpoint: (phase: string) => Promise<void>, validateInputs?: () => Promise<void>): Promise<void>;
 export declare function applyLfsMergeTransition(plan: LfsFastForwardPlan, git: GitReader, authorize: () => Promise<void>, checkpoint: (phase: string) => Promise<void>): Promise<void>;
-export {};

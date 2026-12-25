@@ -288,7 +288,14 @@ and [storage policy](docs/decisions/0003-bounded-worktree-storage.md) for fixed
 output paths, compact proof retention, active task protection and retained-path
 reporting. Existing unregistered worktrees are excluded from cleanup.
 
-From the Captain SDLC repository root:
+On Windows, build the native hook launcher and filesystem helper from the
+revision you intend to install. From the Captain SDLC repository root, run
+`node plugins/captain-sdlc/scripts/build-windows-launcher.mjs`. The build uses
+the Windows .NET Framework C# compiler and writes both executables to the
+plugin's `bin` directory. Keep that directory in the marketplace source so
+Codex copies it into the installed plugin.
+
+Add the marketplace and install Captain from the repository root.
 
 ```powershell
 codex plugin marketplace add .
