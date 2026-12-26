@@ -4,13 +4,17 @@ export type MutationInput = {
   toolName: string; cwd: string; sessionId: string; permit: Permit | null;
   command?: string; intentId?: string; diagnosticsScript?: string; codexExecutable?: string;
 };
+// Codex reports these built-ins by their PreToolUse names. Keep the full name
+// so an MCP tool with the same suffix cannot inherit the exemption.
+const sessionInspection = new Set(["get_goal", "clockcurr_time", "list_agent_models", "collaborationlist_agents"]);
 const readTools = /^(?:view_image|update_plan|request_user_input(?:_async)?|list_mcp_resources|list_mcp_resource_templates|read_mcp_resource|mcp__codex_tui__(?:list_threads|read_thread))$/i;
 const captainReads = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(?:status|user_authorization_status|user_request_status|merge_status|doctor|repository_audit|intent_lookup|merge_target_diagnose|project_task_evidence|read_task_evidence|runtime_identity|runtime_task_compatibility|begin_diagnose|branch_lease_diagnose|failed_begin_lease_diagnose|session_interruption_status|merge_diagnose|bookkeeping_status)$/i;
 const entryTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(issue_intent|begin_implementation|resume_implementation|merge_prep|merge_back|merge_begin|merge_finish|recover_merge_lease|publish_draft)$/i;
 const governedTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(prepare_documentation|record_red|run_check|prepare_merge|abort_merge|commit|record_commit|prove|migrate_plan_state|record_plan_review|record_hitl_feedback|pause_implementation)$/i;
 export function mutationDecision(input: MutationInput): { allow: boolean; reason?: string } {
   const frozenReason = frozenPlanMutationReason(input); if (frozenReason) return deny(frozenReason);
-  if (readTools.test(input.toolName) || captainReads.test(input.toolName)) return { allow: true };
+  if (input.toolName === "send_message_to_user_async") return { allow: true };
+  if (sessionInspection.has(input.toolName) || readTools.test(input.toolName) || captainReads.test(input.toolName)) return { allow: true };
   if (entryTools.test(input.toolName)) return { allow: true };
   if (/^(Bash|exec_command|shell_command)$/i.test(input.toolName)) {
     const command = input.command ?? "";

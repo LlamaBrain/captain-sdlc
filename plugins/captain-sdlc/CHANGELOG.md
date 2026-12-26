@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
+- Let Codex inspect the current goal, time, available agent models and session agents, and notify the operator before Begin. Goal changes and agent actions retain their existing checks (DF-009-GOAL, v0.24.5).
 - Recover interrupted Begin from the owning session, isolate prompt startup from unrelated reservations, and page doctor handoffs within the MCP client buffer (DF-009-BEGIN, v0.24.4).
 
 - Restore prompt startup and read-only diagnostics when historical documentation records use an older schema. Bind corrective goals to their client turn and report permit recovery steps (DF-009, v0.24.3).
