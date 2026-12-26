@@ -205,4 +205,3 @@ export function connectedActivation({ receipt, connected, sourceIntegration, pro
       mcpPid: connected.mcp.pid, mcpLoadedAt: connected.mcp.loadedAt,
       hookRuns: hooks.map(({ event, runId }) => ({ event, runId })) } };
 }
-

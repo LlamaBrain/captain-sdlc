@@ -185,4 +185,3 @@ format or an explicitly governed migration. Continue through the ordinary
 signed resume and current ownership checks. Ticket-specific recovery and
 decisions about evidence reuse remain with the signed lifecycle operation. Keep
 the existing task, worktree, frozen commands, receipts and leases.
-

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve upstream text formatting in the combined release candidate (v0.24.1).
+
 ### Added
 
 - Qualify Captain packages, activate the designated Codex profile, and record fresh connected-runtime verification (v0.24.0).

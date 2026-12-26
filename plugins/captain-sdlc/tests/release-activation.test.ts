@@ -184,4 +184,3 @@ test("a legacy rollback capture is specific to the designated profile and cannot
   assert.equal(verification.stages.isolatedQualification, null);
   assert.equal(verification.accepted, false);
 });
-
