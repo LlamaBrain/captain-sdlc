@@ -1,4 +1,7 @@
 import path from "node:path";
+// Codex reports these built-ins by their PreToolUse names. Keep the full name
+// so an MCP tool with the same suffix cannot inherit the exemption.
+const sessionTools = new Set(["get_goal", "clockcurr_time", "send_message_to_user_async"]);
 const readTools = /^(?:view_image|update_plan|request_user_input(?:_async)?|list_mcp_resources|list_mcp_resource_templates|read_mcp_resource|mcp__codex_tui__(?:list_threads|read_thread))$/i;
 const captainReads = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(?:status|user_authorization_status|user_request_status|merge_status|doctor|repository_audit|intent_lookup|merge_target_diagnose|project_task_evidence|read_task_evidence|runtime_identity|runtime_task_compatibility|begin_diagnose|branch_lease_diagnose|failed_begin_lease_diagnose|session_interruption_status|merge_diagnose|bookkeeping_status)$/i;
 const entryTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(issue_intent|begin_implementation|resume_implementation|merge_prep|merge_back|merge_begin|merge_finish|recover_merge_lease|publish_draft)$/i;
@@ -7,7 +10,7 @@ export function mutationDecision(input) {
     const frozenReason = frozenPlanMutationReason(input);
     if (frozenReason)
         return deny(frozenReason);
-    if (readTools.test(input.toolName) || captainReads.test(input.toolName))
+    if (sessionTools.has(input.toolName) || readTools.test(input.toolName) || captainReads.test(input.toolName))
         return { allow: true };
     if (entryTools.test(input.toolName))
         return { allow: true };

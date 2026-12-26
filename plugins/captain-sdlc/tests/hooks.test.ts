@@ -63,6 +63,22 @@ test("DF-009 a foreign incompatible run cannot break conversation, intake or pub
   assert.deepEqual(await readAuthorized(data, "run-revisions", key), changed);
 });
 
+test("DF-009 allows native goal and clock inspection before Begin without trusting goal changes or MCP lookalikes", async () => {
+  const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));
+  const invoke = (tool_name: string) => hook("mutation-gate.mjs", {
+    cwd: root, session_id: "fresh", turn_id: "inspect", tool_name, tool_input: {},
+  }, data);
+  for (const name of ["get_goal", "clockcurr_time"]) {
+    assert.equal((await invoke(name)).stdout, "", name);
+  }
+  for (const name of ["create_goal", "update_goal", "get_goal_and_update", "mcp__other__get_goal",
+    "mcp__other__clockcurr_time", "get_unknown"]) {
+    const decision = JSON.parse((await invoke(name)).stdout).hookSpecificOutput;
+    assert.equal(decision.permissionDecision, "deny", name);
+    assert.match(decision.permissionDecisionReason, /permit_missing/, name);
+  }
+});
+
 test("DF-009 permit diagnostics distinguish absent, mismatched, expired, invalid and unreadable authority", async () => {
   const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));
   const projectRoot = await mkdtemp(path.join(tmpdir(), "captain-hook-root-"));

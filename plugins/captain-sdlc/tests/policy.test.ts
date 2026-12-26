@@ -21,6 +21,20 @@ test("read-only tools remain available before Captain begins", () => {
   assert.equal(mutationDecision({ toolName: "exec_command", cwd: "C:/repo", sessionId: "s", permit: null, command: "Get-Content -Raw 'C:\\repo\\SKILL.md'" }).allow, true);
 });
 
+test("DF-009 keeps native read and operator notification tools available with or without a permit", () => {
+  const cwd = path.resolve("policy-boundary-fixture");
+  for (const permit of [null, { sessionId: "s", phase: "tdd_red", worktreePath: cwd }]) {
+    const allowed = (toolName: string) => mutationDecision({ toolName, cwd, sessionId: "s", permit }).allow;
+    for (const name of ["get_goal", "clockcurr_time", "send_message_to_user_async"]) {
+      assert.equal(allowed(name), true, name);
+    }
+    for (const name of ["create_goal", "update_goal", "get_goal_extra", "get_goal\n",
+      "mcp__other__get_goal", "mcp__other__send_message_to_user_async", "mcp__codex_tui__send_message_to_thread"]) {
+      assert.equal(allowed(name), false, name);
+    }
+  }
+});
+
 test("DF-009 admits bounded pre-Begin inspection and rejects compound or write-capable commands", () => {
   const input = { cwd: "C:/repo", sessionId: "fresh", permit: null };
   for (const toolName of ["Bash", "exec_command", "shell_command"]) {
