@@ -9646,11 +9646,12 @@ async function readCaptainObservations(options2) {
     const appended = run2.evidence.slice(priorEvidence.length);
     const source2 = run2.committedState;
     const proofCompleted = source2 && appended.some((item) => item.kind === "proof_passed") && exactProof(run2);
-    const scopes = proofCompleted ? proofScopes(run2) : [];
+    const scopes = proofScopes(run2);
     for (const [offset, item] of appended.entries()) {
       if (!source2 || typeof item.scope !== "string" || typeof item.exitCode !== "number" || !Number.isSafeInteger(item.exitCode) || typeof item.commandSha256 !== "string" || !sha2563.test(item.commandSha256)) continue;
       const checkpoint = item.kind === "checkpoint_verification" && checkpointScopes.some((scope) => scope === item.scope) && item.head === source2.head && item.tree === source2.tree;
-      const fullProof = item.kind === void 0 && item.exitCode === 0 && scopes.includes(item.scope);
+      const configuredCommand = run2.policy.commands[item.scope];
+      const fullProof = item.kind === void 0 && scopes.includes(item.scope) && (item.proofReceiptVersion === void 0 ? proofCompleted && item.exitCode === 0 : item.proofReceiptVersion === 1 && source2.status === "" && item.head === source2.head && item.tree === source2.tree && typeof configuredCommand === "string" && configuredCommand.length > 0 && item.commandSha256 === createHash8("sha256").update(configuredCommand).digest("hex"));
       if (!checkpoint && !fullProof) continue;
       const reason = checkpoint ? "checkpoint-check" : "proof-check";
       const checkIdentity = JSON.stringify([source2.head, reason, item.scope]);

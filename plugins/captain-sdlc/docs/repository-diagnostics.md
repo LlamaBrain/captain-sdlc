@@ -90,12 +90,12 @@ covers only its recorded command. A newer failed result for the same inputs
 leaves that gate outstanding. The resulting full proof still follows any
 captured human review before completion.
 
-Older checkpoint receipts may carry an exact command, commit, tree and source
-manifest without the digest of a required output. Captain can reuse an
-applicable artifact-free ticket or typecheck from such a receipt. Ask Captain
-to run the relevant producer again when an older build or smoke result lacks
-a bound artifact. Use the same signed task with a qualified compatible runtime
-and the authorized authority store. Coordinate installation and activation
+Older checkpoint receipts may bind the command, commit, tree and source
+manifest while omitting predecessor artifact digests. A captured npm ticket
+that runs its own build before its tests can remain applicable to the same
+source. Rerun scopes whose required producer outputs or input artifact digests
+are missing or changed. Use the same signed task with a qualified compatible
+runtime and the authorized authority store. Coordinate installation and activation
 with the operator who owns the runtime.
 
 If a call is interrupted, inspect captain_status before retrying. Completed

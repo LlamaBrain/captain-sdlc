@@ -6296,7 +6296,7 @@ var init_lifecycle = __esm({
         await assertGit();
         const leaseId2 = digest7(`worktree-mutation\0${run.runId}`);
         const existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
-        if (existing?.state === "held") {
+        if (existing?.state === "held" && !await this.releaseSettledProofProducer(run, leaseId2)) {
           const prior = existing.payload;
           if (prior.operation !== "retained-compaction" || prior.intentId !== run.intentId || prior.runId !== run.runId || prior.ownerHost !== hostname() || typeof prior.ownerPid !== "number" || !Number.isSafeInteger(prior.ownerPid) || prior.ownerPid <= 0 || existing.legacy || existing.revision === null) throw new Error("The retained worktree is leased by an active or unverified mutation or producer.");
           let stopped3 = false;
@@ -6319,13 +6319,17 @@ var init_lifecycle = __esm({
         const payload = { intentId: run.intentId, leaseToken, runId: run.runId, operation: operation4, ownerPid: process.pid, ownerHost: hostname() };
         await acquireAuthorizedLease(this.dataRoot, leaseId2, payload);
         try {
+          const acquired = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
+          if (!acquired || acquired.state !== "held" || acquired.revision === null || acquired.payload.leaseToken !== leaseToken)
+            throw new Error("Retained output producer lease generation is unavailable.");
+          const generation4 = digest7(JSON.stringify({ leaseId: leaseId2, revision: acquired.revision, state: acquired.state, payload: acquired.payload }));
           const assertOwner = async () => {
             await assertRun();
-            const claimed = await readAuthorizedLease(this.dataRoot, leaseId2);
-            if (digest7(JSON.stringify(claimed)) !== digest7(JSON.stringify(payload))) throw new Error("Retained workspace storage lease changed.");
+            const claimed = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
+            if (!claimed || claimed.state !== "held" || claimed.revision !== acquired.revision || JSON.stringify(claimed.payload) !== JSON.stringify(payload)) throw new Error("Retained workspace storage lease changed.");
           };
           await assertOwner();
-          const result = await action3(registration, assertOwner);
+          const result = await action3(registration, assertOwner, generation4);
           if (operation4 === "retained-compaction") {
             await assertOwner();
             await assertGit();
@@ -6376,7 +6380,7 @@ var init_lifecycle = __esm({
           return this.withRetainedStorageLease(
             run,
             "retained-output-producer",
-            (registration, assertOwner) => action3({ registration, assertOwner }, assertOwner)
+            (registration, assertOwner, generation4) => action3({ registration, assertOwner }, assertOwner, generation4)
           );
         }
         if (run.mutationOperation || run.commitOperation || run.preparedCommit || run.terminalCommit)
@@ -6413,12 +6417,12 @@ var init_lifecycle = __esm({
       }
       async releaseSettledProofProducer(run, leaseId2) {
         const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
-        if (!lease || lease.state !== "held" || lease.legacy || lease.revision === null) return;
+        if (!lease || lease.state !== "held" || lease.legacy || lease.revision === null) return false;
         const owner = lease.payload;
-        if (owner.intentId !== run.intentId || owner.runId !== run.runId || owner.operation !== "output-producer" || owner.ownerHost !== hostname() || typeof owner.ownerPid !== "number" || !Number.isSafeInteger(owner.ownerPid) || owner.ownerPid <= 0) return;
+        if (owner.intentId !== run.intentId || owner.runId !== run.runId || owner.operation !== "output-producer" && owner.operation !== "retained-output-producer" || owner.ownerHost !== hostname() || typeof owner.ownerPid !== "number" || !Number.isSafeInteger(owner.ownerPid) || owner.ownerPid <= 0) return false;
         const generation4 = digest7(JSON.stringify({ leaseId: leaseId2, revision: lease.revision, state: lease.state, payload: owner }));
-        const completed = run.evidence.some((item) => item.producerGeneration === generation4 && (item.kind === "proof_passed" || item.kind === "proof_recovery_started" || item.kind === void 0 && item.proofReceiptVersion === 1 && item.exitCode === 0));
-        if (!completed) return;
+        const completed = run.evidence.some((item) => item.producerGeneration === generation4 && (item.kind === "proof_passed" || item.kind === "proof_recovery_started" || item.kind === "checkpoint_verification" || item.kind === void 0 && item.proofReceiptVersion === 1));
+        if (!completed) return false;
         let stopped3 = false;
         try {
           process.kill(owner.ownerPid, 0);
@@ -6426,6 +6430,7 @@ var init_lifecycle = __esm({
           stopped3 = error2.code === "ESRCH";
         }
         if (stopped3) await releaseAuthorizedLeaseAtGeneration(this.dataRoot, leaseId2, run.intentId, owner.leaseToken, lease.revision, generation4);
+        return stopped3;
       }
       async withSerializedBeginAttempt(intentId, action3) {
         const resolvedRoot = path23.resolve(this.dataRoot);
@@ -7752,15 +7757,16 @@ ${result.stderr}`) }] });
           return source2;
         };
         const checkpointKind = checkpoint.kind, checkpointTree = checkpoint.tree;
-        const attempt = await this.withOutputProducer(run, async (authority, assertOwner) => {
+        const attempt = await this.withOutputProducer(run, async (authority, assertOwner, producerGeneration) => {
           const fence = await this.proofSourceRepairFence(run);
           const before = await verifySource();
+          const inputArtifacts = await this.proofInputs(run, scope);
           const latestScope = run.evidence.filter((item) => item.kind === "checkpoint_verification" && item.checkpointKind === checkpoint.kind && item.head === expectedHead && item.tree === checkpoint.tree && item.scope === scope && item.commandSha256 === commandSha256).at(-1);
           const prior = latestScope && trustedCheckpointReceipt(run, latestScope) ? latestScope : void 0;
           const role = proofArtifactRole(scope);
           const relative2 = role && run.policy.artifactPaths?.[role];
           const priorSha256 = relative2 ? await optionalHash(run.worktreePath, relative2) : null;
-          if (prior?.exitCode === 0 && prior.sourceManifest === before.manifest && (prior.productManifest === void 0 || prior.productManifest === before.productManifest) && (!relative2 || priorSha256 && prior.artifact?.path === relative2 && prior.artifact.sha256 === priorSha256)) {
+          if (prior?.exitCode === 0 && prior.sourceManifest === before.manifest && (prior.productManifest === void 0 || prior.productManifest === before.productManifest) && await this.proofInputsMatch(run, scope, inputArtifacts, prior.inputArtifacts, true) && (!relative2 || priorSha256 && prior.artifact?.path === relative2 && prior.artifact.sha256 === priorSha256)) {
             await assertOwner();
             return { verified: run, source: before };
           }
@@ -7778,7 +7784,7 @@ ${result.stderr}`) }] });
           const endedAt = measuring ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
           const artifactSha256 = result.exitCode === 0 && relative2 ? await optionalHash(run.worktreePath, relative2) : null;
           const after = await verifySource();
-          if (after.manifest !== before.manifest || after.productManifest !== before.productManifest)
+          if (after.manifest !== before.manifest || after.productManifest !== before.productManifest || result.exitCode === 0 && JSON.stringify(inputArtifacts) !== JSON.stringify(await this.proofInputs(run, scope)))
             throw new Error("checkpoint verification inputs changed while the command ran");
           await this.assertFrozenScope(intentId);
           await assertOwner();
@@ -7791,6 +7797,8 @@ ${result.stderr}`) }] });
             tree: checkpointTree,
             scope,
             commandSha256,
+            inputArtifacts,
+            ...producerGeneration ? { producerGeneration } : {},
             ...after.manifest ? { sourceManifest: after.manifest } : {},
             ...after.productManifest ? { productManifest: after.productManifest } : {},
             ...relative2 && artifactSha256 ? { artifact: { path: relative2, sha256: artifactSha256, priorSha256, producedBy: scope } } : {},
@@ -7828,6 +7836,7 @@ ${result.stderr}`) }] });
         await this.assertFrozenScope(intentId);
         let run = await this.run(intentId);
         if (isPendingPlanReview(run)) {
+          await this.releaseSettledProofProducer(run, digest7("worktree-mutation\0" + run.runId));
           if (!this.probe || !run.committedState) throw new Error("HITL requires recorded source proof");
           await this.assertCommitted(run);
           return run;
@@ -7855,12 +7864,13 @@ ${result.stderr}`) }] });
         for (const scope of scopes) {
           const current2 = run;
           const result = await this.withProofStep(current2, async (source, assertOwner, producerAuthority, assertSource, producerGeneration) => {
-            const reuse = await this.reusableProofScope(current2, source, scope);
+            const inputArtifacts = await this.proofInputs(current2, scope);
+            const reuse = await this.reusableProofScope(current2, source, scope, inputArtifacts);
             if (reuse) {
               await assertOwner();
               return { run: current2, artifact: reuse.artifact, reuse: reuse.evidence };
             }
-            return this.runProofScope(current2, source, scope, assertOwner, assertSource, producerAuthority, invocationId, producerGeneration);
+            return this.runProofScope(current2, source, scope, inputArtifacts, assertOwner, assertSource, producerAuthority, invocationId, producerGeneration);
           });
           run = result.run;
           storageIssue ??= result.storageIssue;
@@ -7927,7 +7937,35 @@ ${result.stderr}`) }] });
           throw new Error("proof recovery requires a recorded failed proof gate on the exact final candidate");
         });
       }
-      async reusableProofScope(run, source, scope) {
+      async proofInputs(run, scope) {
+        const inputs = {};
+        const scopes = proofScopes(run), index = scopes.indexOf(scope);
+        if (index < 0) return inputs;
+        for (const predecessor of scopes.slice(0, index)) {
+          const role = proofArtifactRole(predecessor);
+          const relative2 = role && run.policy.artifactPaths?.[role];
+          if (role && relative2) inputs[role] = await optionalHash(run.worktreePath, relative2);
+        }
+        return inputs;
+      }
+      async proofInputsMatch(run, scope, inputs, recorded, legacyCheckpoint) {
+        if (recorded !== void 0) return JSON.stringify(recorded) === JSON.stringify(inputs);
+        return Object.keys(inputs).length === 0 || legacyCheckpoint && await this.legacyTicketBuildsItsInputs(run, scope, inputs);
+      }
+      async legacyTicketBuildsItsInputs(run, scope, inputs) {
+        if (scope !== "ticket" || Object.keys(inputs).length !== 1 || !inputs.build) return false;
+        const match = /^npm --prefix ([A-Za-z0-9][A-Za-z0-9._/-]*) test$/.exec(run.policy.commands.ticket);
+        if (!match || match[1].split("/").some((part) => part === "." || part === "..") || run.policy.commands.build !== "npm --prefix " + match[1] + " run build" || !run.policy.artifactPaths?.build?.startsWith(match[1] + "/")) return false;
+        try {
+          const file = await safeArtifact(run.worktreePath, match[1] + "/package.json");
+          const manifest = JSON.parse(await readFile12(file, "utf8"));
+          return typeof manifest.scripts?.build === "string" && typeof manifest.scripts.test === "string" && /^npm run build && node scripts\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.mjs$/.test(manifest.scripts.test);
+        } catch (error2) {
+          if (error2.code === "ENOENT" || error2 instanceof SyntaxError) return false;
+          throw error2;
+        }
+      }
+      async reusableProofScope(run, source, scope, inputArtifacts) {
         if (!source.manifest || scope === "release-intent") return;
         const commandSha256 = digest7(run.policy.commands[scope]);
         const role = proofArtifactRole(scope);
@@ -7943,6 +7981,7 @@ ${result.stderr}`) }] });
           const proof = item.kind === void 0 && item.proofReceiptVersion === 1;
           if (!checkpoint && !proof || item.head !== source.head || item.tree !== source.tree || item.sourceManifest !== source.manifest || (proof || item.productManifest !== void 0) && item.productManifest !== source.productManifest) continue;
           if (item.exitCode !== 0) return;
+          if (!await this.proofInputsMatch(run, scope, inputArtifacts, item.inputArtifacts, checkpoint)) return;
           const artifact = item.artifact;
           if (role && (!artifact || artifact.path !== run.policy.artifactPaths?.[role] || artifact.producedBy !== scope || !/^[a-f0-9]{64}$/.test(artifact.sha256) || artifact.sha256 !== await optionalHash(run.worktreePath, artifact.path))) return;
           return { artifact: role ? artifact : void 0, evidence: {
@@ -7956,7 +7995,7 @@ ${result.stderr}`) }] });
           } };
         }
       }
-      async runProofScope(run, source, scope, assertOwner, assertSource, producerAuthority, invocationId, producerGeneration) {
+      async runProofScope(run, source, scope, inputArtifacts, assertOwner, assertSource, producerAuthority, invocationId, producerGeneration) {
         const command = run.policy.commands[scope], checker = run.policy.releaseIntentChecker;
         const role = proofArtifactRole(scope);
         const relative2 = role && run.policy.artifactPaths[role];
@@ -7982,7 +8021,11 @@ ${result.stderr}`) }] });
           if (role === "visual") await assertImage(absolute4);
           artifact = { path: relative2, sha256: await hashPath(absolute4), priorSha256, producedBy: scope };
         }
-        if (result.exitCode === 0) await assertSource();
+        if (result.exitCode === 0) {
+          await assertSource();
+          if (JSON.stringify(inputArtifacts) !== JSON.stringify(await this.proofInputs(run, scope)))
+            throw new Error(scope + " changed an artifact produced by an earlier proof scope");
+        }
         await assertOwner();
         const receipt = {
           scope,
@@ -7991,6 +8034,7 @@ ${result.stderr}`) }] });
           proofReceiptVersion: 1,
           head: source.head,
           tree: source.tree,
+          inputArtifacts,
           ...source.manifest ? { sourceManifest: source.manifest } : {},
           ...source.productManifest ? { productManifest: source.productManifest } : {},
           ...run.policy.repositoryNative ? { recordedAt: (/* @__PURE__ */ new Date()).toISOString() } : {},
@@ -46491,7 +46535,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.23.2" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.23.3" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

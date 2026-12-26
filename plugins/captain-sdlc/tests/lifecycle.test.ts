@@ -64,7 +64,10 @@ test("signed phase checkpoint stores exact focused verification and reuses a pas
   const checkpoint = checkpointStatus(passed, f.source);
   assert.deepEqual([checkpoint.head, checkpoint.tree, checkpoint.verification, checkpoint.full_proof],
     [f.source.head, f.source.tree, "passed", false]);
-  assert.deepEqual(checkpoint.verification_receipt, { kind: "checkpoint_verification", checkpointKind: "phase", head: f.source.head,
+  const { inputArtifacts, producerGeneration, ...receipt } = checkpoint.verification_receipt!;
+  assert.deepEqual(inputArtifacts, { build: null });
+  assert.match(producerGeneration!, /^[a-f0-9]{64}$/);
+  assert.deepEqual(receipt, { kind: "checkpoint_verification", checkpointKind: "phase", head: f.source.head,
     tree: f.source.tree, scope: "ticket", commandSha256: createHash("sha256").update("ticket").digest("hex"), sourceManifest: "c".repeat(64), exitCode: 0 });
   assert.equal((await f.store.verifyCheckpoint(f.id, f.source.head, "ticket")).revision, passed.revision);
   f.source.manifest = "e".repeat(64);
@@ -193,12 +196,13 @@ test("proof recovery reruns a producer when its saved artifact bytes differ", as
   const f = await prepareFailedFinalProofFixture(t);
   f.gate(0);
   const verified = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  await f.store.verifyCheckpoint(f.id, f.source.head, "feature-smoke");
   await writeFile(path.join(f.worktree, "build.zip"), "different build");
   const before = f.commands.length;
 
   const recovered = await f.store.prove(f.id);
 
-  assert.deepEqual(f.commands.slice(before), ["build", "smoke", "affected"]);
+  assert.deepEqual(f.commands.slice(before), ["build", "ticket", "smoke", "affected"]);
   assert.deepEqual([recovered.phase, recovered.status], ["complete", "green"]);
   assert.equal(recovered.committedState?.head, verified.committedState?.head);
   assert.deepEqual(recovered.evidence.slice(0, verified.evidence.length), verified.evidence);
@@ -293,7 +297,7 @@ test("a new clean candidate needs fresh proof after the prior ticket was verifie
   assert.deepEqual(result.evidence.slice(0, verified.evidence.length), verified.evidence);
 });
 
-for (const stopped of ["after receipt", "before receipt"] as const) {
+for (const stopped of ["after receipt", "before receipt", "after failed receipt", "after checkpoint receipt"] as const) {
   test("proof handles an owner process stopped " + stopped, async t => {
     const f = await prepareFailedFinalProofFixture(t);
     f.gate(0);
@@ -305,13 +309,14 @@ for (const stopped of ["after receipt", "before receipt"] as const) {
       "const store = new LifecycleStore(data, async command => {",
       "  if (command !== 'smoke') throw new Error('Unexpected action before interruption: ' + command);",
       "  if (stop === 'before receipt') process.exit(76);",
-      "  return { exitCode: 0, stdout: command, stderr: '' };",
+      "  return { exitCode: stop === 'after failed receipt' ? 1 : 0, stdout: command, stderr: '' };",
       "}, async () => source, {",
       "  afterRunRevision: async run => {",
       "    if (run.evidence.at(-1)?.scope === 'feature-smoke') process.exit(75);",
       "  },",
       "});",
-      "await store.prove('checkpoint');",
+      "if (stop === 'after checkpoint receipt') await store.verifyCheckpoint('checkpoint', source.head, 'feature-smoke');",
+      "else await store.prove('checkpoint');",
     ].join("\n");
     const moduleUrl = new URL("../src/lifecycle.ts", import.meta.url).href;
     const exitCode = await new Promise<number | string | null>((resolve, reject) => {
@@ -321,7 +326,7 @@ for (const stopped of ["after receipt", "before receipt"] as const) {
         else resolve(error?.code ?? 0);
       });
     });
-    assert.equal(exitCode, stopped === "after receipt" ? 75 : 76);
+    assert.equal(exitCode, stopped === "before receipt" ? 76 : 75);
     const interrupted = await f.store.status(f.id);
     const before = f.commands.length;
     if (stopped === "before receipt") {
@@ -332,7 +337,7 @@ for (const stopped of ["after receipt", "before receipt"] as const) {
       assert.equal(interrupted.evidence.at(-1)?.scope, "feature-smoke");
       const result = await f.store.prove(f.id);
       assert.equal(result.status, "green");
-      assert.deepEqual(f.commands.slice(before), ["affected"]);
+      assert.deepEqual(f.commands.slice(before), stopped === "after failed receipt" ? ["smoke", "affected"] : ["affected"]);
     }
   });
 }

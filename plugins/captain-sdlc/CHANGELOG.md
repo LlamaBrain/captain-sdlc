@@ -34,6 +34,8 @@
 
 ### Fixed
 
+- Bind dependent proof inputs and project each signed execution from its original attempt (v0.23.3).
+
 - Recover signed final proof on the same candidate and reuse applicable passing verification after a failed gate (v0.23.2).
 
 - Respect conflicting provider workflow and pull-request evidence, pin reconciliation policy revisions, and retain combined safeguards through proposal resume (v0.23.1).

@@ -149,7 +149,8 @@ type CheckpointKind = "phase" | "final_candidate";
 type ObservedCheckpointSource = Pick<SourceState, "head" | "tree" | "status">;
 export type CheckpointVerification = { kind: "checkpoint_verification"; checkpointKind: CheckpointKind; head: string; tree: string;
   scope: CheckpointScope; commandSha256: string; exitCode: number; sourceManifest?: string; ticketFilter?: string; policyCommandSha256?: string;
-  recordedAt?: string; productManifest?: string; artifact?: ProofArtifact };
+  recordedAt?: string; productManifest?: string; artifact?: ProofArtifact;
+  inputArtifacts?: Record<string, string | null>; producerGeneration?: string };
 export type CheckpointStatus = { kind: CheckpointKind | "none"; head?: string; tree?: string;
   verification: "unverified" | "failed" | "passed"; full_proof: boolean;
   worktree: "unobserved" | "clean" | "dirty" | "different"; observed_head?: string; observed_tree?: string; operation_pending: boolean;
@@ -269,7 +270,7 @@ export class LifecycleStore {
   }
 
   private async withRetainedStorageLease<T>(run: Run, operation: "retained-compaction" | "retained-output-producer",
-    action: (registration: WorktreeRegistration, assertOwner: () => Promise<void>) => Promise<T>): Promise<T> {
+    action: (registration: WorktreeRegistration, assertOwner: () => Promise<void>, producerGeneration: string) => Promise<T>): Promise<T> {
     if (!this.probe || run.mutationOperation || run.commitOperation || run.preparedCommit) throw new Error("The worktree has an unfinished mutation or unavailable binding.");
     const registration = await readWorktreeRegistration(this.dataRoot, run.commonGitDir, run.worktreePath);
     if (!registration || registration.intent_id !== run.intentId || registration.branch !== run.branch || !samePath(registration.git_dir, run.gitDir)) {
@@ -295,7 +296,7 @@ export class LifecycleStore {
     await assertGit();
     const leaseId = digest(`worktree-mutation\0${run.runId}`);
     const existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
-    if (existing?.state === "held") {
+    if (existing?.state === "held" && !(await this.releaseSettledProofProducer(run, leaseId))) {
       const prior = existing.payload;
       if (prior.operation !== "retained-compaction" || prior.intentId !== run.intentId || prior.runId !== run.runId ||
           prior.ownerHost !== hostname() || typeof prior.ownerPid !== "number" || !Number.isSafeInteger(prior.ownerPid) || prior.ownerPid <= 0 ||
@@ -310,13 +311,18 @@ export class LifecycleStore {
     const payload = { intentId: run.intentId, leaseToken, runId: run.runId, operation, ownerPid: process.pid, ownerHost: hostname() };
     await acquireAuthorizedLease(this.dataRoot, leaseId, payload);
     try {
+      const acquired = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
+      if (!acquired || acquired.state !== "held" || acquired.revision === null || acquired.payload.leaseToken !== leaseToken)
+        throw new Error("Retained output producer lease generation is unavailable.");
+      const generation = digest(JSON.stringify({ leaseId, revision: acquired.revision, state: acquired.state, payload: acquired.payload }));
       const assertOwner = async () => {
         await assertRun();
-        const claimed = await readAuthorizedLease(this.dataRoot, leaseId);
-        if (digest(JSON.stringify(claimed)) !== digest(JSON.stringify(payload))) throw new Error("Retained workspace storage lease changed.");
+        const claimed = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
+        if (!claimed || claimed.state !== "held" || claimed.revision !== acquired.revision ||
+            JSON.stringify(claimed.payload) !== JSON.stringify(payload)) throw new Error("Retained workspace storage lease changed.");
       };
       await assertOwner();
-      const result = await action(registration, assertOwner);
+      const result = await action(registration, assertOwner, generation);
       if (operation === "retained-compaction") { await assertOwner(); await assertGit(); }
       return result;
     } finally { await releaseAuthorizedLease(this.dataRoot, leaseId, run.intentId, leaseToken); }
@@ -356,7 +362,7 @@ export class LifecycleStore {
     assertOwner: () => Promise<void>, producerGeneration?: string) => Promise<T>): Promise<T> {
     if (run.policy.retainedStorage && this.hooks?.retainedStorage) {
       return this.withRetainedStorageLease(run, "retained-output-producer",
-        (registration, assertOwner) => action({ registration, assertOwner }, assertOwner));
+        (registration, assertOwner, generation) => action({ registration, assertOwner }, assertOwner, generation));
     }
     if (run.mutationOperation || run.commitOperation || run.preparedCommit || run.terminalCommit)
       throw new Error("The worktree has an unfinished mutation.");
@@ -387,22 +393,24 @@ export class LifecycleStore {
     }
   }
 
-  private async releaseSettledProofProducer(run: Run, leaseId: string): Promise<void> {
+  private async releaseSettledProofProducer(run: Run, leaseId: string): Promise<boolean> {
     const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
-    if (!lease || lease.state !== "held" || lease.legacy || lease.revision === null) return;
+    if (!lease || lease.state !== "held" || lease.legacy || lease.revision === null) return false;
     const owner = lease.payload;
-    if (owner.intentId !== run.intentId || owner.runId !== run.runId || owner.operation !== "output-producer" ||
-        owner.ownerHost !== hostname() || typeof owner.ownerPid !== "number" || !Number.isSafeInteger(owner.ownerPid) || owner.ownerPid <= 0) return;
+    if (owner.intentId !== run.intentId || owner.runId !== run.runId ||
+        (owner.operation !== "output-producer" && owner.operation !== "retained-output-producer") ||
+        owner.ownerHost !== hostname() || typeof owner.ownerPid !== "number" || !Number.isSafeInteger(owner.ownerPid) || owner.ownerPid <= 0) return false;
     const generation = digest(JSON.stringify({ leaseId, revision: lease.revision, state: lease.state, payload: owner }));
     // A stopped server alone does not prove that its child command has stopped.
     const completed = run.evidence.some(item => item.producerGeneration === generation &&
       (item.kind === "proof_passed" || item.kind === "proof_recovery_started" ||
-        item.kind === undefined && item.proofReceiptVersion === 1 && item.exitCode === 0));
-    if (!completed) return;
+        item.kind === "checkpoint_verification" || item.kind === undefined && item.proofReceiptVersion === 1));
+    if (!completed) return false;
     let stopped = false;
     try { process.kill(owner.ownerPid, 0); }
     catch (error) { stopped = (error as NodeJS.ErrnoException).code === "ESRCH"; }
     if (stopped) await releaseAuthorizedLeaseAtGeneration(this.dataRoot, leaseId, run.intentId, owner.leaseToken, lease.revision, generation);
+    return stopped;
   }
   async withSerializedBeginAttempt<T>(intentId: string, action: () => Promise<T>): Promise<T> {
     const resolvedRoot = path.resolve(this.dataRoot);
@@ -1376,9 +1384,10 @@ export class LifecycleStore {
       return source;
     };
     const checkpointKind = checkpoint.kind, checkpointTree = checkpoint.tree;
-    const attempt = await this.withOutputProducer(run, async (authority, assertOwner) => {
+    const attempt = await this.withOutputProducer(run, async (authority, assertOwner, producerGeneration) => {
       const fence = await this.proofSourceRepairFence(run);
       const before = await verifySource();
+      const inputArtifacts = await this.proofInputs(run, scope);
       const latestScope = run.evidence.filter(item => item.kind === "checkpoint_verification" &&
         item.checkpointKind === checkpoint.kind && item.head === expectedHead && item.tree === checkpoint.tree &&
         item.scope === scope && item.commandSha256 === commandSha256).at(-1);
@@ -1388,6 +1397,7 @@ export class LifecycleStore {
       const priorSha256 = relative ? await optionalHash(run.worktreePath, relative) : null;
       if (prior?.exitCode === 0 && prior.sourceManifest === before.manifest &&
           (prior.productManifest === undefined || prior.productManifest === before.productManifest) &&
+          await this.proofInputsMatch(run, scope, inputArtifacts, prior.inputArtifacts, true) &&
           (!relative || priorSha256 && prior.artifact?.path === relative && prior.artifact.sha256 === priorSha256)) {
         await assertOwner();
         return { verified: run, source: before };
@@ -1401,14 +1411,16 @@ export class LifecycleStore {
       const endedAt = measuring ? new Date().toISOString() : undefined;
       const artifactSha256 = result.exitCode === 0 && relative ? await optionalHash(run.worktreePath, relative) : null;
       const after = await verifySource();
-      if (after.manifest !== before.manifest || after.productManifest !== before.productManifest)
+      if (after.manifest !== before.manifest || after.productManifest !== before.productManifest ||
+          result.exitCode === 0 && JSON.stringify(inputArtifacts) !== JSON.stringify(await this.proofInputs(run, scope)))
         throw new Error("checkpoint verification inputs changed while the command ran");
       await this.assertFrozenScope(intentId);
       await assertOwner();
       if (JSON.stringify(await this.proofSourceRepairFence(run)) !== JSON.stringify(fence))
         throw new Error("checkpoint verification session ownership changed");
       const receipt: CheckpointVerification = { kind: "checkpoint_verification", checkpointKind, head: expectedHead,
-        tree: checkpointTree, scope, commandSha256, ...(after.manifest ? { sourceManifest: after.manifest } : {}),
+        tree: checkpointTree, scope, commandSha256, inputArtifacts, ...(producerGeneration ? { producerGeneration } : {}),
+        ...(after.manifest ? { sourceManifest: after.manifest } : {}),
         ...(after.productManifest ? { productManifest: after.productManifest } : {}),
         ...(relative && artifactSha256 ? { artifact: { path: relative, sha256: artifactSha256, priorSha256, producedBy: scope } } : {}),
         ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),
@@ -1432,6 +1444,7 @@ export class LifecycleStore {
     await this.assertFrozenScope(intentId);
     let run = await this.run(intentId);
     if (isPendingPlanReview(run)) {
+      await this.releaseSettledProofProducer(run, digest("worktree-mutation\0" + run.runId));
       if (!this.probe || !run.committedState) throw new Error("HITL requires recorded source proof");
       await this.assertCommitted(run);
       return run;
@@ -1460,12 +1473,13 @@ export class LifecycleStore {
     for (const scope of scopes) {
       const current = run;
       const result: ProofStepResult = await this.withProofStep(current, async (source, assertOwner, producerAuthority, assertSource, producerGeneration) => {
-        const reuse = await this.reusableProofScope(current, source, scope);
+        const inputArtifacts = await this.proofInputs(current, scope);
+        const reuse = await this.reusableProofScope(current, source, scope, inputArtifacts);
         if (reuse) {
           await assertOwner();
           return { run: current, artifact: reuse.artifact, reuse: reuse.evidence };
         }
-        return this.runProofScope(current, source, scope, assertOwner, assertSource, producerAuthority, invocationId, producerGeneration);
+        return this.runProofScope(current, source, scope, inputArtifacts, assertOwner, assertSource, producerAuthority, invocationId, producerGeneration);
       });
       run = result.run;
       storageIssue ??= result.storageIssue;
@@ -1524,7 +1538,44 @@ export class LifecycleStore {
     });
   }
 
-  private async reusableProofScope(run: Run, source: SourceState, scope: string) {
+  private async proofInputs(run: Run, scope: string): Promise<Record<string, string | null>> {
+    const inputs: Record<string, string | null> = {};
+    const scopes = proofScopes(run), index = scopes.indexOf(scope);
+    if (index < 0) return inputs;
+    for (const predecessor of scopes.slice(0, index)) {
+      const role = proofArtifactRole(predecessor);
+      const relative = role && run.policy.artifactPaths?.[role];
+      if (role && relative) inputs[role] = await optionalHash(run.worktreePath, relative);
+    }
+    return inputs;
+  }
+
+  private async proofInputsMatch(run: Run, scope: string, inputs: Record<string, string | null>,
+    recorded: unknown, legacyCheckpoint: boolean): Promise<boolean> {
+    if (recorded !== undefined) return JSON.stringify(recorded) === JSON.stringify(inputs);
+    return Object.keys(inputs).length === 0 || legacyCheckpoint && await this.legacyTicketBuildsItsInputs(run, scope, inputs);
+  }
+
+  private async legacyTicketBuildsItsInputs(run: Run, scope: string, inputs: Record<string, string | null>): Promise<boolean> {
+    if (scope !== "ticket" || Object.keys(inputs).length !== 1 || !inputs.build) return false;
+    // Recognize the captured npm build-then-test contract. The old signed checkpoint
+    // exercised its own freshly built test inputs, independent of the separate build gate.
+    const match = /^npm --prefix ([A-Za-z0-9][A-Za-z0-9._/-]*) test$/.exec(run.policy.commands.ticket);
+    if (!match || match[1].split("/").some(part => part === "." || part === "..") ||
+        run.policy.commands.build !== "npm --prefix " + match[1] + " run build" ||
+        !run.policy.artifactPaths?.build?.startsWith(match[1] + "/")) return false;
+    try {
+      const file = await safeArtifact(run.worktreePath, match[1] + "/package.json");
+      const manifest = JSON.parse(await readFile(file, "utf8"));
+      return typeof manifest.scripts?.build === "string" && typeof manifest.scripts.test === "string" &&
+        /^npm run build && node scripts\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.mjs$/.test(manifest.scripts.test);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) return false;
+      throw error;
+    }
+  }
+
+  private async reusableProofScope(run: Run, source: SourceState, scope: string, inputArtifacts: Record<string, string | null>) {
     // Older checkpoint receipts include the source manifest but do not attest to
     // produced artifacts. They can satisfy an exact artifact-free scope only.
     if (!source.manifest || scope === "release-intent") return;
@@ -1548,6 +1599,7 @@ export class LifecycleStore {
           item.sourceManifest !== source.manifest ||
           ((proof || item.productManifest !== undefined) && item.productManifest !== source.productManifest)) continue;
       if (item.exitCode !== 0) return;
+      if (!await this.proofInputsMatch(run, scope, inputArtifacts, item.inputArtifacts, checkpoint)) return;
       const artifact = item.artifact as ProofArtifact | undefined;
       if (role && (!artifact || artifact.path !== run.policy.artifactPaths?.[role] ||
           artifact.producedBy !== scope || !/^[a-f0-9]{64}$/.test(artifact.sha256) ||
@@ -1557,7 +1609,7 @@ export class LifecycleStore {
     }
   }
 
-  private async runProofScope(run: Run, source: SourceState, scope: string, assertOwner: () => Promise<void>,
+  private async runProofScope(run: Run, source: SourceState, scope: string, inputArtifacts: Record<string, string | null>, assertOwner: () => Promise<void>,
     assertSource: () => Promise<SourceState>, producerAuthority: StorageProducerAuthority | undefined, invocationId?: string, producerGeneration?: string): Promise<ProofStepResult> {
     const command = run.policy.commands[scope], checker = run.policy.releaseIntentChecker;
     const role = proofArtifactRole(scope);
@@ -1580,10 +1632,14 @@ export class LifecycleStore {
       if (role === "visual") await assertImage(absolute);
       artifact = { path: relative, sha256: await hashPath(absolute), priorSha256, producedBy: scope };
     }
-    if (result.exitCode === 0) await assertSource();
+    if (result.exitCode === 0) {
+      await assertSource();
+      if (JSON.stringify(inputArtifacts) !== JSON.stringify(await this.proofInputs(run, scope)))
+        throw new Error(scope + " changed an artifact produced by an earlier proof scope");
+    }
     await assertOwner();
     const receipt = { scope, commandSha256: digest(command), exitCode: result.exitCode,
-      proofReceiptVersion: 1, head: source.head, tree: source.tree,
+      proofReceiptVersion: 1, head: source.head, tree: source.tree, inputArtifacts,
       ...(source.manifest ? { sourceManifest: source.manifest } : {}),
       ...(source.productManifest ? { productManifest: source.productManifest } : {}),
       ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),

@@ -455,6 +455,8 @@ export type CheckpointVerification = {
     recordedAt?: string;
     productManifest?: string;
     artifact?: ProofArtifact;
+    inputArtifacts?: Record<string, string | null>;
+    producerGeneration?: string;
 };
 export type CheckpointStatus = {
     kind: CheckpointKind | "none";
@@ -771,6 +773,9 @@ export declare class LifecycleStore {
     verifyCheckpoint(intentId: string, expectedHead: string, scope: string, ticketFilter?: string): Promise<Run>;
     prove(intentId: string): Promise<Run>;
     private resumeFailedProof;
+    private proofInputs;
+    private proofInputsMatch;
+    private legacyTicketBuildsItsInputs;
     private reusableProofScope;
     private runProofScope;
     private withProofStep;
