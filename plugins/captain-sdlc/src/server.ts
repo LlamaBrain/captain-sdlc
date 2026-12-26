@@ -188,15 +188,21 @@ export async function captainBegin(store: LifecycleStore, { intent_id, objective
   });
 }
 export { captainCancelFailedBegin };
-export async function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>) {
+export async function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>, offset = 0) {
   const discovery = await store.doctor(undefined, "diagnostic");
   const display = async (item: Parameters<typeof formatIntentDisplay>[0]) =>
     formatIntentDisplay({ ...item, ...await store.intentRecord?.(item.intentId), ...(item.taskId ? { taskId: item.taskId } : {}) });
   const activeRuns = store.intentRecord ? await Promise.all(discovery.activeRuns.map(async run => ({ ...run, intent: await display(run) }))) : discovery.activeRuns;
+  // MCP transmits both a text and a structured copy. Leave the full request
+  // ledger in the signed handoff and fetch it separately for a selected task.
+  const page = discovery.pausedHandoffs.slice(offset, offset + 25);
+  const next = offset + page.length;
   return { ...discovery, activeRuns,
-    pausedHandoffs: await Promise.all(discovery.pausedHandoffs.map(async handoff => {
-    const { worktreeState, evidence, ...summary } = handoff;
+    ...(next < discovery.pausedHandoffs.length ? { next_handoff_offset: next } : {}),
+    pausedHandoffs: await Promise.all(page.map(async handoff => {
+    const { worktreeState, evidence, user_request, storage_compaction, ...summary } = handoff;
     return { ...summary, intent: await display(handoff), handoffId: `${handoff.intentId}-${handoff.revision}`,
+      ...(user_request ? { user_request_status: user_request.status } : {}),
       evidenceCount: evidence.length,
       ...(worktreeState ? { worktreeState: { head: worktreeState.head, tree: worktreeState.tree } } : {}) };
   })) };
@@ -521,7 +527,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.24.3" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.24.4" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -675,7 +681,10 @@ server.registerTool("captain_verify_checkpoint", {
       ...(draft ? { draft_publication: draft } : {}) };
   }));
 server.registerTool("captain_link_blocker", { description: "Append a signed dependency from a paused run to the active blocker run that must be completed before it can resume.", inputSchema: { blocked_intent_id: z.string(), blocker_intent_id: z.string() } }, async ({ blocked_intent_id, blocker_intent_id }) => guarded(() => store.linkBlocker(blocked_intent_id, blocker_intent_id)));
-server.registerTool("captain_doctor", { description: "List durable paused handoffs and unfinished Captain runs so a new agent can choose the correct resume or blocker task without rediscovery.", inputSchema: {} }, async () => guarded(() => captainDoctor(store)));
+server.registerTool("captain_doctor", {
+  description: "List unfinished Captain runs and a page of paused handoffs. Pass next_handoff_offset as handoff_offset for more. Use captain_user_request_status for a selected task's original request.",
+  inputSchema: { handoff_offset: z.number().int().nonnegative().optional() },
+}, async ({ handoff_offset }) => guarded(() => captainDoctor(store, handoff_offset)));
 server.registerTool("captain_migrate_plan_state", { description: "Migrate explicitly selected Markdown plans to Captain's bounded work-state block. This is the same backend used by the Captain dashboard and Codex skill.", inputSchema: { intent_id: z.string(), plan_paths: z.array(z.string().min(1).max(2000)).min(1).max(100) } }, async ({ intent_id, plan_paths }) => guarded(() => store.migratePlanState(intent_id, plan_paths)));
 server.registerTool("captain_begin_diagnose", {
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

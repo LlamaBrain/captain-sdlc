@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
-import { readdir, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCaptainPlanTask, extractCaptainResumeIntent, shortImplementationScope } from "../dist/intent.js";
 import { formatIntentDisplay, newIntentDisplay, safeTaskTitle } from "../dist/intent-display.js";
@@ -9,7 +9,7 @@ import { recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-
 import { recordUserRequest, requestsTaskContinuation, userRequestStatus } from "../dist/user-request.js";
 import { recordUserRequestSource } from "../dist/user-request-source.js";
 import { git } from "../dist/workspace.js";
-import { activeRunForSession, latestRun } from "./authoritative-state.mjs";
+import { sessionStartup, latestRun } from "./authoritative-state.mjs";
 import { hooksEnabled } from "./hook-control.mjs";
 import { repositoryIsGoverned, repositoryUsesLowStrictness } from "./governed-repository.mjs";
 
@@ -112,11 +112,20 @@ function emitContext(context) {
   } }));
 }
 
-let activeRun;
+const continuation = requestsTaskContinuation(prompt) || /^retry begin[.!]*$/i.test(prompt.trim());
+const implementationRequest = correctiveGoal || classifyImplementationIntent(prompt);
+let activeRun, pending;
 try {
-  activeRun = await activeRunForSession(data, input.session_id);
+  ({ activeRun, pending } = await sessionStartup(data, input.session_id, {
+    inspectPending: implementationRequest || continuation,
+    recoverLegacy: /^(?:please\s+)?(?:continue|resume|do it|keep going|retry begin)[.!]*$/i.test(prompt.trim()),
+  }));
 } catch {
-  emitContext("Captain could not verify this session's existing ownership. Use captain_doctor and captain_runtime_identity before resuming. Stop retrying this request until ownership is verified.");
+  emitContext("Captain could not verify this session's ownership or pending Begin. Use captain_runtime_identity, captain_doctor and captain_begin_diagnose before retrying.");
+  process.exit(0);
+}
+if (pending.length && explicitResumeOf) {
+  emitContext("A pending Begin conflicts with the resume request. Check captain_begin_diagnose before choosing an owner.");
   process.exit(0);
 }
 if (activeRun && explicitResumeOf) throw new Error("Captain resume directive conflicts with the active run in this session");
@@ -131,21 +140,6 @@ if (explicitResumeOf) {
 
 }
 
-const pending = [];
-try {
-  for (const entry of await readdir(path.join(data, "begin-operations"))) {
-    if (!entry.endsWith(".json")) continue;
-    const operation = await readAuthorized(data, "begin-operations", entry.slice(0, -5));
-    if (operation.sessionId !== input.session_id) continue;
-    try { await readAuthorized(data, "begin-activated", operation.operationToken); }
-    catch (error) { if (error?.code !== "ENOENT") throw error; pending.push(operation); }
-  }
-} catch (error) {
-  if (error?.code !== "ENOENT") {
-    emitContext("Captain could not verify pending Begin operations. Use captain_runtime_identity and captain_doctor to check the authority before resuming.");
-    process.exit(0);
-  }
-}
 if (pending.length > 1) {
   emitContext("Multiple incomplete Begin operations exist for this session. Use captain_doctor and captain_begin_diagnose to identify their owners.");
   process.exit(0);
@@ -188,8 +182,7 @@ if (lowStrictness) {
   process.exit(0);
 }
 
-const implementationRequired = governed && (correctiveGoal || classifyImplementationIntent(prompt)
-  || Boolean((activeRun || pendingBegin) && requestsTaskContinuation(prompt)));
+const implementationRequired = governed && (implementationRequest || Boolean((activeRun || pendingBegin) && continuation));
 await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired });
 if (!implementationRequired) { emitContext(await captureUserContext(existingBinding, governed)); process.exit(0); }
 if (pendingBegin) {

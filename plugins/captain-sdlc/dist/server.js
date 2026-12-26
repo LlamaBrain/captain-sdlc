@@ -6732,6 +6732,12 @@ var init_lifecycle = __esm({
         if (!samePath9(intent.projectRoot, input.projectRoot)) throw new Error("intent project root mismatch");
         if (intent.taskId && input.taskId !== void 0 && input.taskId !== intent.taskId) throw new Error("Begin task_id conflicts with the signed intent");
         input = { ...input, taskId: intent.taskId ?? input.taskId };
+        await putAuthorizedOnceExact(
+          this.dataRoot,
+          path23.join("begin-by-session", digest7(`session-active\0${intent.sessionId}`)),
+          safeId2(intent.intentId),
+          { schemaVersion: 1, sessionId: intent.sessionId, intentId: intent.intentId }
+        );
         const candidate = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID3(), leaseToken: input.leaseToken ?? randomUUID3(), runId: `codex-${randomUUID3()}`, startedAt: (/* @__PURE__ */ new Date()).toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path23.resolve(intent.projectRoot), objective: input.objective, ...input.taskId ? { taskId: input.taskId } : {}, ...intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}, ...intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : {} };
         let operation4;
         try {
@@ -46141,19 +46147,23 @@ async function captainBegin(store, { intent_id, objective, project_root, task_id
     };
   });
 }
-async function captainDoctor(store) {
+async function captainDoctor(store, offset = 0) {
   const discovery = await store.doctor(void 0, "diagnostic");
   const display = async (item) => formatIntentDisplay({ ...item, ...await store.intentRecord?.(item.intentId), ...item.taskId ? { taskId: item.taskId } : {} });
   const activeRuns = store.intentRecord ? await Promise.all(discovery.activeRuns.map(async (run) => ({ ...run, intent: await display(run) }))) : discovery.activeRuns;
+  const page = discovery.pausedHandoffs.slice(offset, offset + 25);
+  const next = offset + page.length;
   return {
     ...discovery,
     activeRuns,
-    pausedHandoffs: await Promise.all(discovery.pausedHandoffs.map(async (handoff) => {
-      const { worktreeState, evidence: evidence2, ...summary } = handoff;
+    ...next < discovery.pausedHandoffs.length ? { next_handoff_offset: next } : {},
+    pausedHandoffs: await Promise.all(page.map(async (handoff) => {
+      const { worktreeState, evidence: evidence2, user_request, storage_compaction, ...summary } = handoff;
       return {
         ...summary,
         intent: await display(handoff),
         handoffId: `${handoff.intentId}-${handoff.revision}`,
+        ...user_request ? { user_request_status: user_request.status } : {},
         evidenceCount: evidence2.length,
         ...worktreeState ? { worktreeState: { head: worktreeState.head, tree: worktreeState.tree } } : {}
       };
@@ -46558,7 +46568,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.24.3" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.24.4" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -46773,7 +46783,10 @@ async function startCaptainMcp() {
     };
   }));
   server.registerTool("captain_link_blocker", { description: "Append a signed dependency from a paused run to the active blocker run that must be completed before it can resume.", inputSchema: { blocked_intent_id: external_exports.string(), blocker_intent_id: external_exports.string() } }, async ({ blocked_intent_id, blocker_intent_id }) => guarded(() => store.linkBlocker(blocked_intent_id, blocker_intent_id)));
-  server.registerTool("captain_doctor", { description: "List durable paused handoffs and unfinished Captain runs so a new agent can choose the correct resume or blocker task without rediscovery.", inputSchema: {} }, async () => guarded(() => captainDoctor(store)));
+  server.registerTool("captain_doctor", {
+    description: "List unfinished Captain runs and a page of paused handoffs. Pass next_handoff_offset as handoff_offset for more. Use captain_user_request_status for a selected task's original request.",
+    inputSchema: { handoff_offset: external_exports.number().int().nonnegative().optional() }
+  }, async ({ handoff_offset }) => guarded(() => captainDoctor(store, handoff_offset)));
   server.registerTool("captain_migrate_plan_state", { description: "Migrate explicitly selected Markdown plans to Captain's bounded work-state block. This is the same backend used by the Captain dashboard and Codex skill.", inputSchema: { intent_id: external_exports.string(), plan_paths: external_exports.array(external_exports.string().min(1).max(2e3)).min(1).max(100) } }, async ({ intent_id, plan_paths }) => guarded(() => store.migratePlanState(intent_id, plan_paths)));
   server.registerTool("captain_begin_diagnose", {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
