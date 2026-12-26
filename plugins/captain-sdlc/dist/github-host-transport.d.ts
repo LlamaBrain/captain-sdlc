@@ -64,10 +64,24 @@ export type VerifiedGitHubCheck = GitHubRequiredCheck & {
     id: number;
     head: string;
 };
-export type GitHubInvocation = (args: string[], input?: string) => Promise<{
+export type GitHubInvocation = (args: string[], input?: string, signal?: AbortSignal) => Promise<{
     stdout: string;
     exitCode: number | null;
 }>;
+type GitHubActionsReadControl = {
+    signal: AbortSignal;
+    beforeRequest(): void;
+    exhaustedRateLimit(): void;
+};
+export type GitHubActionsReader = {
+    listRuns(start: string, end: string, page: number, perPage: number): Promise<unknown>;
+    readRun(runId: number): Promise<unknown>;
+    readAttempt(runId: number, attempt: number): Promise<unknown>;
+    listJobs(runId: number, attempt: number, page: number, perPage: number): Promise<unknown>;
+    listArtifacts(runId: number, page: number, perPage: number): Promise<unknown>;
+    readWorkflowDefinition(path: string, revision: string): Promise<unknown>;
+};
+export declare const githubWorkflowPath: RegExp;
 type GitHubEvidenceInvocation = (args: string[]) => Promise<{
     stdout: Buffer;
     exitCode: number | null;
@@ -83,6 +97,7 @@ export declare class GitHubHostError extends Error {
  * persist the approved squash attempt before requesting a mutation.
  */
 export declare function createGitHubHostTransport(invoke?: GitHubInvocation, invokeEvidence?: GitHubEvidenceInvocation): GitHubHostTransport & {
+    openActionsRepository(repository: HostedRepository, control: GitHubActionsReadControl): Promise<GitHubActionsReader>;
     observeRepository(fullName: string): Promise<GitHubRepositoryObservation>;
     draft: Omit<DraftPublicationHost, "pushRef">;
     tasks: {

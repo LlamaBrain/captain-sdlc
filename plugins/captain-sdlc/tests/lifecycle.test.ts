@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -30,10 +31,10 @@ async function checkpointFixture(t: import("node:test").TestContext, hooks?: Lif
   const id = "checkpoint";
   const source: SourceState = boundState(root, worktree, "a".repeat(40), "c".repeat(40));
   const commands: string[] = [];
-  let exitCode = 1, onRun: (() => void) | undefined;
+  let exitCode = 1, onRun: (() => void | Promise<void>) | undefined;
   const store = new LifecycleStore(data, async command => {
     commands.push(command);
-    onRun?.();
+    await onRun?.();
     return { exitCode, stdout: command, stderr: "" };
   }, async () => ({ ...source }), hooks);
   await store.markIntent({ intentId: id, sessionId: "checkpoint-first", turnId: "start", projectRoot: root, prompt: "implement checkpoint" });
@@ -46,9 +47,37 @@ async function checkpointFixture(t: import("node:test").TestContext, hooks?: Lif
       subject: "fix(checkpoint): keep the verified scope (v1.0.1)", versionChanged: true, changelogChanged: true,
       preparedMergesValid: true, phaseCommitsValid: true }, final);
   }
-  return { id, root, worktree, source, store, started, commands, commit,
-    gate(code: number, sideEffect?: () => void) { exitCode = code; onRun = sideEffect; } };
+  return { id, root, data, worktree, source, store, started, commands, commit,
+    gate(code: number, sideEffect?: () => void | Promise<void>) { exitCode = code; onRun = sideEffect; } };
 }
+
+test("runtime compatibility authenticates retained work and refuses unsupported revisions without writing", async t => {
+  const f = await checkpointFixture(t);
+  const snapshot = async () => Promise.all(["run-revisions", "lease-revisions"].map(async bucket => {
+    const names = (await readdir(path.join(f.data, bucket))).sort();
+    return Promise.all(names.map(name => readFile(path.join(f.data, bucket, name), "utf8")));
+  }));
+  const before = await snapshot();
+  const otherRuntime = new LifecycleStore(f.data, async () => { throw new Error("Unexpected gate execution"); });
+  const retained = await otherRuntime.readRuntimeCompatibleRun(f.id);
+  assert.equal(retained.runId, f.started.runId);
+  assert.equal(retained.schemaVersion, 1);
+  assert.deepEqual(retained.policy, f.started.policy);
+  assert.ok(retained.sessionLeaseId);
+  assert.deepEqual(await snapshot(), before);
+
+  const previousRevisionSha256 = createHash("sha256").update(JSON.stringify(retained)).digest("hex");
+  const changed = { ...retained, revision: retained.revision + 1, schemaVersion: 3, previousRevisionSha256 };
+  const key = f.id + "-" + changed.revision;
+  await writeAuthorized(f.data, "run-revisions", key, changed);
+  await writeAuthorized(f.data, "run-watermarks", key, {
+    intentId: f.id, runId: retained.runId, revision: changed.revision, previousRevisionSha256,
+    runSha256: createHash("sha256").update(JSON.stringify(changed)).digest("hex")
+  });
+  const unsupported = await snapshot();
+  await assert.rejects(otherRuntime.readRuntimeCompatibleRun(f.id), /schema transition is invalid/);
+  assert.deepEqual(await snapshot(), unsupported);
+});
 
 test("signed phase checkpoint stores exact focused verification and reuses a passing receipt", async t => {
   const f = await checkpointFixture(t);
@@ -63,13 +92,283 @@ test("signed phase checkpoint stores exact focused verification and reuses a pas
   const checkpoint = checkpointStatus(passed, f.source);
   assert.deepEqual([checkpoint.head, checkpoint.tree, checkpoint.verification, checkpoint.full_proof],
     [f.source.head, f.source.tree, "passed", false]);
-  assert.deepEqual(checkpoint.verification_receipt, { kind: "checkpoint_verification", checkpointKind: "phase", head: f.source.head,
+  const { inputArtifacts, producerGeneration, ...receipt } = checkpoint.verification_receipt!;
+  assert.deepEqual(inputArtifacts, { build: null });
+  assert.match(producerGeneration!, /^[a-f0-9]{64}$/);
+  assert.deepEqual(receipt, { kind: "checkpoint_verification", checkpointKind: "phase", head: f.source.head,
     tree: f.source.tree, scope: "ticket", commandSha256: createHash("sha256").update("ticket").digest("hex"), sourceManifest: "c".repeat(64), exitCode: 0 });
   assert.equal((await f.store.verifyCheckpoint(f.id, f.source.head, "ticket")).revision, passed.revision);
   f.source.manifest = "e".repeat(64);
   await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "ticket"), /clean signed source and input manifest/i);
   assert.deepEqual(f.commands, ["ticket", "ticket"]);
 });
+
+test("failed final proof reuses exact signed retry without a replacement commit", async t => {
+  const f = await checkpointFixture(t);
+  f.source.manifest = "c".repeat(64);
+  f.source.productManifest = "e".repeat(64);
+  await f.commit(true);
+  await writeFile(path.join(f.worktree, "build.zip"), "same build");
+  await writeFile(path.join(f.worktree, "smoke.json"), "same smoke");
+  f.gate(0, () => {
+    if (f.commands.at(-1) === "ticket") f.gate(1);
+  });
+  await assert.rejects(f.store.prove(f.id), /ticket proof failed/);
+  const failed = await f.store.status(f.id);
+  assert.deepEqual([failed.phase, failed.status], ["implement", "red"]);
+  f.gate(0);
+  await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  const accepted = await f.store.verifyCheckpoint(f.id, f.source.head, "affected-regression");
+  const before = f.commands.length;
+  const recovered = await f.store.prove(f.id);
+  assert.deepEqual([recovered.phase, recovered.status], ["complete", "green"]);
+  assert.equal(recovered.committedState?.head, accepted.committedState?.head);
+  assert.equal(recovered.committedState?.tree, accepted.committedState?.tree);
+  assert.deepEqual(recovered.evidence.slice(0, accepted.evidence.length), accepted.evidence);
+  assert.deepEqual(f.commands.slice(before), ["smoke"]);
+  assert.equal((await f.store.prove(f.id)).revision, recovered.revision);
+  assert.deepEqual(f.commands.slice(before), ["smoke"]);
+});
+
+async function prepareFailedFinalProofFixture(t: import("node:test").TestContext, hooks?: LifecycleHooks) {
+  const f = await checkpointFixture(t, hooks);
+  f.source.manifest = "c".repeat(64);
+  f.source.productManifest = "e".repeat(64);
+  await f.commit(true);
+  await writeFile(path.join(f.worktree, "build.zip"), "original build");
+  await writeFile(path.join(f.worktree, "smoke.json"), "original smoke");
+  f.gate(0, () => {
+    if (f.commands.at(-1) === "ticket") f.gate(1);
+  });
+  await assert.rejects(f.store.prove(f.id), /ticket proof failed/);
+  const failed = await f.store.status(f.id);
+  assert.deepEqual([failed.phase, failed.status], ["implement", "red"]);
+  return f;
+}
+
+for (const changed of ["dirty", "head", "tree", "manifest"] as const) {
+  test(`final proof recovery refuses ${changed} source before executing outstanding gates`, async t => {
+    const f = await prepareFailedFinalProofFixture(t);
+    f.gate(0);
+    const verified = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+    const before = f.commands.length;
+    const changedSource: Record<typeof changed, Partial<SourceState>> = {
+      dirty: { status: " M authored.txt" },
+      head: { head: "f".repeat(40), branchHead: "f".repeat(40) },
+      tree: { tree: "f".repeat(40) },
+      manifest: { manifest: "f".repeat(64) },
+    };
+    Object.assign(f.source, changedSource[changed]);
+
+    await assert.rejects(f.store.prove(f.id), /source|worktree|tree|head|manifest/i);
+
+    const blocked = await f.store.status(f.id);
+    assert.deepEqual(f.commands.slice(before), []);
+    assert.deepEqual([blocked.phase, blocked.status], ["implement", "red"]);
+    assert.deepEqual(blocked.committedState, verified.committedState);
+    assert.deepEqual(blocked.evidence.slice(0, verified.evidence.length), verified.evidence);
+    assert.equal(blocked.evidence.some(item => item.kind === "proof_passed"), false);
+  });
+}
+
+test("recovery leaves the checkpoint red when a required scope still fails", async t => {
+  const f = await prepareFailedFinalProofFixture(t);
+  const firstFailure = await f.store.status(f.id);
+  const before = f.commands.length;
+  f.gate(1);
+
+  await assert.rejects(f.store.prove(f.id), /ticket proof failed/);
+
+  const secondFailure = await f.store.status(f.id);
+  assert.deepEqual(f.commands.slice(before), ["ticket"]);
+  assert.deepEqual([secondFailure.phase, secondFailure.status], ["implement", "red"]);
+  assert.deepEqual(secondFailure.committedState, firstFailure.committedState);
+  assert.deepEqual(secondFailure.evidence.slice(0, firstFailure.evidence.length), firstFailure.evidence);
+  assert.equal(secondFailure.evidence.some(item => item.kind === "proof_passed"), false);
+
+  f.gate(0);
+  await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  const retryBefore = f.commands.length;
+  const recovered = await f.store.prove(f.id);
+  assert.deepEqual(f.commands.slice(retryBefore), ["smoke", "affected"]);
+  assert.deepEqual([recovered.phase, recovered.status], ["complete", "green"]);
+  assert.deepEqual(recovered.committedState, firstFailure.committedState);
+});
+
+test("exact signed checkpoint survives pause and resume for proof recovery", async t => {
+  const f = await prepareFailedFinalProofFixture(t);
+  f.gate(0);
+  const ticket = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  const before = f.commands.length;
+  await f.store.pause(f.id, {
+    summary: "Pause after verifying the signed ticket retry",
+    nextSteps: ["Run the outstanding proof scopes from the retained checkpoint"],
+  });
+  await assert.rejects(f.store.prove(f.id), /pause|resume|ownership|active/i);
+  assert.deepEqual(f.commands.slice(before), []);
+  await f.store.markIntent({ intentId: "checkpoint-proof-resume", sessionId: "checkpoint-second",
+    turnId: "resume", projectRoot: f.root, prompt: "resume the same task", resumeOf: f.id });
+  const resumed = await f.store.resume("checkpoint-proof-resume");
+  assert.equal(resumed.runId, ticket.runId);
+  assert.equal(resumed.worktreePath, ticket.worktreePath);
+  assert.deepEqual(resumed.committedState, ticket.committedState);
+
+  const recovered = await f.store.prove(f.id);
+  assert.deepEqual([recovered.phase, recovered.status], ["complete", "green"]);
+  assert.deepEqual(recovered.committedState, ticket.committedState);
+  assert.deepEqual(recovered.evidence.slice(0, ticket.evidence.length), ticket.evidence);
+  assert.deepEqual(f.commands.slice(before), ["smoke", "affected"]);
+});
+
+test("proof recovery reruns a producer when its saved artifact bytes differ", async t => {
+  const f = await prepareFailedFinalProofFixture(t);
+  f.gate(0);
+  const verified = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  await f.store.verifyCheckpoint(f.id, f.source.head, "feature-smoke");
+  await writeFile(path.join(f.worktree, "build.zip"), "different build");
+  const before = f.commands.length;
+
+  const recovered = await f.store.prove(f.id);
+
+  assert.deepEqual(f.commands.slice(before), ["build", "ticket", "smoke", "affected"]);
+  assert.deepEqual([recovered.phase, recovered.status], ["complete", "green"]);
+  assert.equal(recovered.committedState?.head, verified.committedState?.head);
+  assert.deepEqual(recovered.evidence.slice(0, verified.evidence.length), verified.evidence);
+});
+
+test("recovery treats a smoke checkpoint as satisfied only with its bound artifact", async t => {
+  const f = await prepareFailedFinalProofFixture(t);
+  f.gate(0);
+  await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  await unlink(path.join(f.worktree, "smoke.json"));
+  await f.store.verifyCheckpoint(f.id, f.source.head, "feature-smoke");
+  const before = f.commands.length;
+  await assert.rejects(f.store.prove(f.id), /smoke\.json|ENOENT/);
+  assert.deepEqual(f.commands.slice(before), ["smoke"]);
+  await writeFile(path.join(f.worktree, "smoke.json"), "new smoke");
+  const smoke = await f.store.verifyCheckpoint(f.id, f.source.head, "feature-smoke");
+  assert.equal(smoke.checkpoint?.verification_receipt?.artifact?.producedBy, "feature-smoke");
+  const retry = f.commands.length;
+  const result = await f.store.prove(f.id);
+  assert.equal(result.status, "green");
+  assert.deepEqual(f.commands.slice(retry), ["affected"]);
+});
+
+test("recovery resumes after a gate receipt was committed before the request was interrupted", async t => {
+  let interrupt = false;
+  const f = await prepareFailedFinalProofFixture(t, {
+    afterRunRevision: async run => {
+      if (interrupt && run.evidence.at(-1)?.scope === "feature-smoke") {
+        interrupt = false;
+        throw new Error("interrupted after signed smoke result");
+      }
+    },
+  });
+  f.gate(0);
+  await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  const before = f.commands.length;
+  interrupt = true;
+  await assert.rejects(f.store.prove(f.id), /interrupted after signed smoke result/);
+  assert.deepEqual(f.commands.slice(before), ["smoke"]);
+  const afterInterrupt = await f.store.status(f.id);
+  assert.equal(afterInterrupt.phase, "prove");
+  assert.equal(afterInterrupt.evidence.at(-1)?.scope, "feature-smoke");
+  const completed = await f.store.prove(f.id);
+  assert.equal(completed.status, "green");
+  assert.deepEqual(f.commands.slice(before), ["smoke", "affected"]);
+  assert.deepEqual(completed.evidence.slice(0, afterInterrupt.evidence.length), afterInterrupt.evidence);
+});
+
+test("concurrent recovery cannot execute the same outstanding gate", async t => {
+  const f = await prepareFailedFinalProofFixture(t);
+  f.gate(0);
+  await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  let started!: () => void, release!: () => void;
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  const finish = new Promise<void>(resolve => { release = resolve; });
+  f.gate(0, async () => {
+    if (f.commands.at(-1) === "smoke") {
+      started();
+      await finish;
+    }
+  });
+  const before = f.commands.length;
+  const first = f.store.prove(f.id);
+  await entered;
+  try {
+    await assert.rejects(f.store.prove(f.id), /leased|owner|concurrent/i);
+    assert.deepEqual(f.commands.slice(before), ["smoke"]);
+  } finally {
+    release();
+  }
+  assert.equal((await first).status, "green");
+  assert.deepEqual(f.commands.slice(before), ["smoke", "affected"]);
+});
+
+test("a new clean candidate needs fresh proof after the prior ticket was verified", async t => {
+  const f = await prepareFailedFinalProofFixture(t);
+  f.gate(0);
+  const verified = await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+  const previousPhaseHead = f.source.head;
+  Object.assign(f.source, { head: "d".repeat(40), branchHead: "d".repeat(40), tree: "f".repeat(40), manifest: "f".repeat(64) });
+  await f.store.recordCommit(f.id, {
+    head: f.source.head, tree: f.source.tree, commitCount: 2, clean: true,
+    previousPhaseHead, previousPhaseRetained: true,
+    subject: "fix(checkpoint): repair the changed source (v1.0.2)", versionChanged: true,
+    changelogChanged: true, preparedMergesValid: true, phaseCommitsValid: true,
+  });
+  const before = f.commands.length;
+  const result = await f.store.prove(f.id);
+  assert.equal(result.status, "green");
+  assert.deepEqual(f.commands.slice(before), ["build", "ticket", "smoke", "affected"]);
+  assert.equal(result.committedState?.head, f.source.head);
+  assert.deepEqual(result.evidence.slice(0, verified.evidence.length), verified.evidence);
+});
+
+for (const stopped of ["after receipt", "before receipt", "after failed receipt", "after checkpoint receipt"] as const) {
+  test("proof handles an owner process stopped " + stopped, async t => {
+    const f = await prepareFailedFinalProofFixture(t);
+    f.gate(0);
+    await f.store.verifyCheckpoint(f.id, f.source.head, "ticket");
+    const child = [
+      "const [moduleUrl, data, sourceJson, stop] = process.argv.slice(1);",
+      "const { LifecycleStore } = await import(moduleUrl);",
+      "const source = JSON.parse(sourceJson);",
+      "const store = new LifecycleStore(data, async command => {",
+      "  if (command !== 'smoke') throw new Error('Unexpected action before interruption: ' + command);",
+      "  if (stop === 'before receipt') process.exit(76);",
+      "  return { exitCode: stop === 'after failed receipt' ? 1 : 0, stdout: command, stderr: '' };",
+      "}, async () => source, {",
+      "  afterRunRevision: async run => {",
+      "    if (run.evidence.at(-1)?.scope === 'feature-smoke') process.exit(75);",
+      "  },",
+      "});",
+      "if (stop === 'after checkpoint receipt') await store.verifyCheckpoint('checkpoint', source.head, 'feature-smoke');",
+      "else await store.prove('checkpoint');",
+    ].join("\n");
+    const moduleUrl = new URL("../src/lifecycle.ts", import.meta.url).href;
+    const exitCode = await new Promise<number | string | null>((resolve, reject) => {
+      execFile(process.execPath, ["--import", "tsx", "--input-type=module", "-e", child,
+        moduleUrl, f.data, JSON.stringify(f.source), stopped], { windowsHide: true }, (error, _stdout, stderr) => {
+        if (stderr) reject(new Error(stderr));
+        else resolve(error?.code ?? 0);
+      });
+    });
+    assert.equal(exitCode, stopped === "before receipt" ? 76 : 75);
+    const interrupted = await f.store.status(f.id);
+    const before = f.commands.length;
+    if (stopped === "before receipt") {
+      await assert.rejects(f.store.prove(f.id), /leased|producer/i);
+      assert.deepEqual(f.commands.slice(before), []);
+      assert.equal((await f.store.status(f.id)).revision, interrupted.revision);
+    } else {
+      assert.equal(interrupted.evidence.at(-1)?.scope, "feature-smoke");
+      const result = await f.store.prove(f.id);
+      assert.equal(result.status, "green");
+      assert.deepEqual(f.commands.slice(before), stopped === "after failed receipt" ? ["smoke", "affected"] : ["affected"]);
+    }
+  });
+}
 
 test("checkpoint verification refuses dirty or superseded source and preserves it across signed pause and resume", async t => {
   const f = await checkpointFixture(t);

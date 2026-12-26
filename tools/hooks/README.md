@@ -1,10 +1,11 @@
 # Captain SDLC — Claude Code harness hooks
 
-The fleet-wide Claude Code hook layer (ADR-0016). These scripts are wired once
-from `~/.claude/settings.json` and apply to every project an agent works in —
-the deterministic enforcement layer for rules that used to live as prose in the
-global CLAUDE.md. Zero dependencies, Node only, each reads the hook JSON on
-stdin.
+These Claude Code scripts implement the harness described in
+[ADR-0016](../../ADR/0016-claude-code-harness-layer-in-nerve-center.md). They apply
+when the active client loads their configured settings and matching hook events.
+Verify that coverage in the client. The enrolled Captain plugin has its own
+[installed enforcement and discovery workflow](../../plugins/captain-sdlc/README.md).
+These scripts use Node and read hook JSON from stdin.
 
 | Script | Event (matcher) | What it does |
 |---|---|---|

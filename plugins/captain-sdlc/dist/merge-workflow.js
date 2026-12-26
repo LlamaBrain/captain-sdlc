@@ -20,6 +20,7 @@ import { captureReferenceArtifacts, publishReferenceArchive } from "./reference-
 import { applyLfsFastForward, assertVisibleFastForwardIndex, prepareLfsFastForward, validateLfsFastForwardRecovery } from "./git-lfs-fastforward.js";
 import { applyLfsMerge, assertJournalTrackedStatus, prepareLfsMerge } from "./git-lfs-merge.js";
 import { listIndexedLfs } from "./git-safe-status.js";
+import { readGitPaths } from "./git-paths.js";
 import { verifyLfsObject } from "./lfs.js";
 import { validateSupersessionArgs, verifySupersedingIntegration } from "./merge-prep-supersession.js";
 import { userAuthorizationStatus } from "./user-authorization.js";
@@ -2167,7 +2168,7 @@ async function readOnlyBinding(worktree, expectedBranch, expectedCommonGitDir) {
     const branch = await readGit(["symbolic-ref", "--quiet", "--short", "HEAD"]);
     if (!branch || (expectedBranch !== undefined && branch !== expectedBranch))
         throw new Error("worktree symbolic target branch binding diverged");
-    const commonGitDir = path.resolve(await readGit(["rev-parse", "--path-format=absolute", "--git-common-dir"])), gitDir = path.resolve(await readGit(["rev-parse", "--path-format=absolute", "--git-dir"]));
+    const [commonGitDir, gitDir] = await readGitPaths(owned, readGit, [["--git-common-dir"], ["--git-dir"]]);
     if (expectedCommonGitDir && !samePath(commonGitDir, expectedCommonGitDir))
         throw new Error("worktree common Git repository binding diverged");
     const head = await readGit(["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -2191,10 +2192,12 @@ catch (error) {
     throw error;
 } }
 async function assertNoOperation(cwd, allowMerge = false) {
-    for (const name of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer"]) {
-        if (name === "MERGE_HEAD" && allowMerge)
-            continue;
-        const file = await git(["rev-parse", "--path-format=absolute", "--git-path", name], cwd);
+    const names = ["CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer"];
+    if (!allowMerge)
+        names.unshift("MERGE_HEAD");
+    const files = await readGitPaths(cwd, git, names.map(name => ["--git-path", name]));
+    for (const [index, name] of names.entries()) {
+        const file = files[index];
         try {
             await lstat(file);
             throw new Error(`preexisting Git operation ${name} must be resolved by its owner`);

@@ -5,6 +5,7 @@ import { createGitHubNativeProjectReader } from "./github-native-project.js";
 import { createGitHubProjectMembershipHost } from "./project-membership-github.js";
 import { createGitHubIssueProgressHost } from "./issue-progress-github.js";
 import { validArtifactPath } from "./task-evidence.js";
+export const githubWorkflowPath = /^\.github\/workflows\/[A-Za-z0-9_.-]{1,120}\.ya?ml$/;
 const apiVersion = "2022-11-28";
 const requestTimeout = 30_000;
 const maxResponseBytes = 8 * 1024 * 1024;
@@ -33,12 +34,13 @@ export class GitHubHostError extends Error {
         this.status = status;
     }
 }
-function runGh(args, input, limit) {
+function runGh(args, input, limit, signal) {
     return new Promise((resolve, reject) => {
         const child = spawn("gh", args, {
             env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_PAGER: "cat" },
             stdio: ["pipe", "pipe", "ignore"],
             windowsHide: true,
+            signal,
         });
         const timer = setTimeout(() => {
             child.kill();
@@ -69,8 +71,8 @@ function runGh(args, input, limit) {
         });
     });
 }
-const runGhApi = async (args, input) => {
-    const { stdout, exitCode } = await runGh(args, input, maxResponseBytes);
+const runGhApi = async (args, input, signal) => {
+    const { stdout, exitCode } = await runGh(args, input, maxResponseBytes, signal);
     return { stdout: stdout.toString("utf8"), exitCode };
 };
 const runGhEvidence = args => runGh(args, undefined, maxEvidenceBytes + maxEvidenceHeaderBytes);
@@ -153,11 +155,14 @@ function readHttp(response) {
         return { status: undefined, body: undefined };
     const status = Number(head[1]);
     const body = response.slice(separator.index + separator[0].length);
+    const headers = response.slice(head[0].length, separator.index);
+    const rateLimited = /^x-ratelimit-remaining:[ \t]*0[ \t]*\r?$/im.test(headers) || status === 429 ||
+        (status === 403 && (/^retry-after:/im.test(headers) || /rate limit/i.test(body)));
     try {
-        return { status, body: JSON.parse(body) };
+        return { status, body: JSON.parse(body), rateLimited };
     }
     catch {
-        return { status, body: undefined };
+        return { status, body: undefined, rateLimited };
     }
 }
 /**
@@ -168,16 +173,18 @@ export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = ru
     function indeterminate(status) {
         return new GitHubHostError("indeterminate", "GitHub squash outcome is unproven. Reconcile the durable attempt with a fresh read before any further action.", status);
     }
-    async function api(method, endpoint, body) {
+    async function api(method, endpoint, body, control) {
         const args = ["api", "--hostname", "github.com", "--method", method, "--include",
             "--header", "Accept: application/vnd.github+json", "--header", "X-GitHub-Api-Version: " + apiVersion, endpoint];
         if (body !== undefined)
             args.push("--input", "-");
         for (let attempt = 0;; attempt++) {
-            const mayRetry = method === "GET" && attempt < 2;
+            const mayRetry = !control && method === "GET" && attempt < 2;
             let response;
+            control?.beforeRequest();
             try {
-                response = await invoke(args, body === undefined ? undefined : JSON.stringify(body));
+                const input = body === undefined ? undefined : JSON.stringify(body);
+                response = control ? await invoke(args, input, control.signal) : await invoke(args, input);
             }
             catch (error) {
                 if (mayRetry && transientReadErrors.has(error?.code ?? "")) {
@@ -188,7 +195,9 @@ export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = ru
                     throw new GitHubHostError("indeterminate", "GitHub publication outcome is uncertain.");
                 throw method === "PUT" ? indeterminate() : new GitHubHostError("read", "GitHub authenticated read failed");
             }
-            const { status, body: result } = readHttp(response.stdout);
+            const { status, body: result, rateLimited } = readHttp(response.stdout);
+            if (rateLimited)
+                control?.exhaustedRateLimit();
             if (status === (method === "POST" ? 201 : 200) && response.exitCode === 0 && result !== undefined)
                 return result;
             if (method === "POST") {
@@ -207,13 +216,47 @@ export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = ru
             await delay(50 * 2 ** attempt);
         }
     }
-    async function repositoryMetadata(repository) {
+    async function repositoryMetadata(repository, control) {
         assertRepository(repository);
         const endpoint = "/repos/" + repository.fullName;
-        const metadata = object(await api("GET", endpoint), "GitHub returned invalid repository metadata");
+        const metadata = object(await api("GET", endpoint, undefined, control), "GitHub returned invalid repository metadata");
         const hostRepository = repositoryFromHost(metadata);
         assert(sameRepository(hostRepository, repository), "GitHub repository differs from its trusted repository identity");
         return { endpoint, metadata };
+    }
+    async function openActionsRepository(repository, control) {
+        const { endpoint } = await repositoryMetadata(repository, control);
+        const runs = endpoint + "/actions/runs";
+        const get = (resource) => api("GET", resource, undefined, control);
+        const run = (id) => {
+            assertNumber(id);
+            return runs + "/" + id;
+        };
+        const attempt = (id, number) => {
+            assertNumber(number);
+            return run(id) + "/attempts/" + number;
+        };
+        const pages = (page, perPage) => {
+            assertNumber(page);
+            assertNumber(perPage);
+            assert(page <= 100 && perPage <= 100, "Actions pagination exceeds the read bound");
+            return { per_page: String(perPage), page: String(page) };
+        };
+        return {
+            listRuns(start, end, page, perPage) {
+                const utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+                assert(utc.test(start) && utc.test(end) && start < end, "Invalid Actions creation window");
+                return get(runs + "?" + new URLSearchParams({ created: start + ".." + end, ...pages(page, perPage) }));
+            },
+            readRun: id => get(run(id)),
+            readAttempt: (id, number) => get(attempt(id, number)),
+            listJobs: (id, number, page, perPage) => get(attempt(id, number) + "/jobs?" + new URLSearchParams(pages(page, perPage))),
+            listArtifacts: (id, page, perPage) => get(run(id) + "/artifacts?" + new URLSearchParams(pages(page, perPage))),
+            readWorkflowDefinition(path, revision) {
+                assert(githubWorkflowPath.test(path) && oidPattern.test(revision), "Actions workflow definition needs an exact path and revision");
+                return get(endpoint + "/contents/" + path + "?ref=" + revision);
+            },
+        };
     }
     async function verifyRepository(repository) {
         assertRepository(repository);
@@ -407,6 +450,7 @@ export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = ru
     }
     const readProject = createGitHubNativeProjectReader(invoke);
     return {
+        openActionsRepository,
         readPullRequest,
         readTopicHead,
         tasks: { readIssue, readProject, readPolicyBlob },

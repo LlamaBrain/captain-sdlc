@@ -2,7 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Verify the required promotion jobs from the same GitHub check suite (v0.24.2).
+- Preserve upstream text formatting in the combined release candidate (v0.24.1).
+
 ### Added
+
+- Qualify Captain packages, activate the designated Codex profile, and record fresh connected-runtime verification (v0.24.0).
+
+- Discover bounded hosted Actions inefficiencies, preserve exact proof context, and prepare scoped reconciliation proposals (v0.23.0).
 
 - Stage and verify bounded task evidence in Git, recover interrupted custody, publish approved issue checkpoint updates, link authorized GitHub Project items, and resolve historical Taskout and Flay keys from approved Git lineage (v0.22.0).
 
@@ -18,6 +27,16 @@
 
 ### Changed
 
+- Link the canonical enforcement skill and consumer example to quota-aware verification guidance (v0.23.5).
+
+- Reconcile Captain's installed agent guidance, captured proof instructions, and consumer adoption under CAP-DOC-FWD (v0.22.5).
+
+- Retain stopped process handles through Windows merge diagnosis and worktree cleanup tests (v0.22.4).
+
+- Prioritize measured Windows test durations and run package tests, the native launcher, and both smoke commands concurrently after one successful build (v0.22.3).
+
+- Use compiled Windows ACL and no-replace directory operations, batch same-stage Git metadata reads, and overlap independent qualification work with configurable local test workers (v0.22.2).
+
 - Isolate paired-startup recovery to one hydrated asset and allow more time for the full hosted Windows release suite (v0.18.2).
 
 - Use full local Windows qualification, focused hosted Windows checks during development, and both full hosted Windows shards for main promotion (v0.17.3).
@@ -25,6 +44,14 @@
 - Retain the signed merge changelog for temporary stray-file preservation (v0.12.1).
 
 ### Fixed
+
+- Preserve prepared-commit diagnostics by admitting only signed failed final proof for recovery (v0.23.4).
+
+- Bind dependent proof inputs and project each signed execution from its original attempt (v0.23.3).
+
+- Recover signed final proof on the same candidate and reuse applicable passing verification after a failed gate (v0.23.2).
+
+- Respect conflicting provider workflow and pull-request evidence, pin reconciliation policy revisions, and retain combined safeguards through proposal resume (v0.23.1).
 
 - Allow authorized pre-intent discovery through the installed diagnostics CLI and operator MCP, report unavailable inventories explicitly, and inspect historical signed evidence without repair writes (v0.22.1).
 - Integrate the verified task lookup and native Windows retirement fixture fixes with task continuity (v0.19.2).

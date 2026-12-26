@@ -156,3 +156,31 @@ test("metrics applies a bound to the selected revision chain", async t => {
   await writeFile(path.join(revisions, topic + "-512.json"), "oversized revision selector");
   await assert.rejects(readCaptainObservations(f.options), /revision limit/i);
 });
+
+test("metrics counts exact executed proof receipts on their signed revisions", async t => {
+  const f = await fixture(t);
+  await f.append({ phase: "prove", committedState: { head, tree, status: "" } });
+  const receipt = { proofReceiptVersion: 1, head, tree, scope: "ticket",
+    commandSha256: checkpoint(0).commandSha256, exitCode: 0 };
+  const failed = await f.append({ phase: "implement", status: "red",
+    evidence: [{ ...receipt, exitCode: 1 }] });
+  await f.append({ phase: "prove", status: "running",
+    evidence: [...failed.evidence, { kind: "proof_recovery_started", head, tree }] });
+  const passed = await f.append({ evidence: [...failed.evidence,
+    { kind: "proof_recovery_started", head, tree }, receipt] });
+  await f.append({ phase: "complete", status: "green", evidence: [...passed.evidence,
+    { ...receipt, head: base },
+    { ...receipt, tree: base },
+    { ...receipt, commandSha256: "0".repeat(64) },
+    { ...receipt, proofReceiptVersion: 2 },
+    { ...receipt, kind: "proof_reused" },
+    proof,
+  ] });
+
+  const observations = await readCaptainObservations(f.options);
+  const executions = observations.filter(item => item.kind === "span").filter(item => item.reason === "proof-check");
+  assert.deepEqual(executions.map(item => [item.outcome, item.retry, item.reference.artifactId, item.evidence.sha256]), [
+    ["failed", undefined, "run-revisions/" + topic + "-" + failed.revision, hash(failed)],
+    ["passed", true, "run-revisions/" + topic + "-" + passed.revision, hash(passed)],
+  ]);
+});

@@ -1,54 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { hashLfsFile, hydrateLfsObject, parseLfsPointer, verifyLfsObject } from "./lfs.js";
 import { listShadowIndexedLfs, withShadowGit } from "./git-safe-status.js";
+import { readGitPaths } from "./git-paths.js";
+import { moveWindowsDirectoryNoReplace, readWindowsAcl as windowsAcl } from "./windows-filesystem.js";
+export { moveWindowsDirectoryNoReplace } from "./windows-filesystem.js";
 const maxIndexBytes = 32 * 1024 * 1024;
 const samePath = (a, b) => process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 const hashText = (text) => createHash("sha256").update(text).digest("hex");
-const exec = promisify(execFile);
-async function windowsAcl(file) {
-    if (process.platform !== "win32")
-        throw new Error("Windows ACL inspection is unavailable on this platform");
-    const systemRoot = process.env.SystemRoot;
-    if (!systemRoot || !path.isAbsolute(systemRoot))
-        throw new Error("Windows ACL inspection requires SystemRoot");
-    const executable = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const script = "$ErrorActionPreference = 'Stop'; [Console]::Out.Write((Get-Acl -LiteralPath $env:CAPTAIN_LFS_ACL_PATH).Sddl)";
-    const environment = { ...process.env, CAPTAIN_LFS_ACL_PATH: file, PSModulePath: path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules") };
-    let output;
-    try {
-        output = (await exec(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { env: environment, windowsHide: true, maxBuffer: 1024 * 1024, timeout: 30000 })).stdout.trim();
-    }
-    catch (error) {
-        throw new Error(`Windows ACL metadata could not be verified: ${file}`, { cause: error });
-    }
-    if (!output.startsWith("O:") || !output.includes("G:") || !output.includes("D:"))
-        throw new Error(`Windows ACL metadata is incomplete: ${file}`);
-    return output;
-}
-/** MoveFileW rejects every pre-existing destination, unlike Node's Windows rename. */
-export async function moveWindowsDirectoryNoReplace(source, destination) {
-    if (process.platform !== "win32")
-        throw new Error("no-replace directory move requires Windows");
-    const systemRoot = process.env.SystemRoot;
-    if (!systemRoot || !path.isAbsolute(systemRoot))
-        throw new Error("Windows directory move requires SystemRoot");
-    const extended = (value) => { const absolute = path.resolve(value); return absolute.startsWith("\\\\") ? `\\\\?\\UNC\\${absolute.slice(2)}` : `\\\\?\\${absolute}`; };
-    const executable = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const script = `$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class CaptainMoveDirectory { [DllImport("kernel32.dll", EntryPoint="MoveFileW", CharSet=CharSet.Unicode, SetLastError=true)] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool Move(string source, string destination); }'
-if (-not [CaptainMoveDirectory]::Move($env:CAPTAIN_LFS_MOVE_SOURCE, $env:CAPTAIN_LFS_MOVE_DESTINATION)) { $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error(); [Console]::Error.Write("Windows directory move refused: $code"); exit 1 }`;
-    const env = { ...process.env, CAPTAIN_LFS_MOVE_SOURCE: extended(source), CAPTAIN_LFS_MOVE_DESTINATION: extended(destination), PSModulePath: path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules") };
-    try {
-        await exec(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { env, windowsHide: true, maxBuffer: 1024 * 1024, timeout: 30000 });
-    }
-    catch (error) {
-        throw new Error("Windows directory destination exists or the no-replace move was refused", { cause: error });
-    }
-}
 async function directoryIdentity(value) {
     const info = await lstat(value, { bigint: true });
     if (info.isSymbolicLink() || !info.isDirectory() || !info.ino)
@@ -394,8 +354,7 @@ async function captureMetadata(root, git) {
             throw error;
     }
     const worktree = worktreeEnabled ? await git(["config", "--worktree", "--includes", "--null", "--list"], root) : "";
-    const attrs = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-path", "info/attributes"], root));
-    const exclude = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], root));
+    const [attrs, exclude] = await readGitPaths(root, git, [["--git-path", "info/attributes"], ["--git-path", "info/exclude"]]);
     const attributes = await fingerprint(attrs), excluded = await fingerprint(exclude);
     return { config_sha256: hashText(`${local}\0${worktree}`), ...(attributes ? { attributes } : {}), ...(excluded ? { exclude: excluded } : {}) };
 }
@@ -421,8 +380,7 @@ export async function prepareLfsFastForward(root, branch, oldHead, newHead, git)
     await rejectAlternateStorage(root, git);
     await assertVisibleFastForwardIndex(root, git);
     const metadata = await captureMetadata(root, git);
-    const gitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-dir"], root));
-    const common = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root));
+    const [gitDir, common] = await readGitPaths(root, git, [["--git-dir"], ["--git-common-dir"]]);
     await safeDir(gitDir);
     await safeDir(common);
     if (await git(["rev-parse", "--verify", "HEAD^{commit}"], root) !== oldHead || await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root) !== branch)
@@ -603,7 +561,8 @@ async function verifyPlan(plan, git, allowAdvanced = false) {
     const info = await lstat(plan.transaction_dir, { bigint: true });
     if (info.dev.toString() !== plan.transaction_id.dev || info.ino.toString() !== plan.transaction_id.ino || !samePath(await realpath(plan.transaction_dir), plan.transaction_dir))
         throw new Error("signed Git LFS transaction directory changed");
-    if (!samePath(await git(["rev-parse", "--path-format=absolute", "--git-dir"], plan.root), plan.git_dir) || !samePath(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], plan.root), plan.common_git_dir) || await git(["symbolic-ref", "--quiet", "--short", "HEAD"], plan.root) !== plan.branch)
+    const [gitDir, common] = await readGitPaths(plan.root, git, [["--git-dir"], ["--git-common-dir"]]);
+    if (!samePath(gitDir, plan.git_dir) || !samePath(common, plan.common_git_dir) || await git(["symbolic-ref", "--quiet", "--short", "HEAD"], plan.root) !== plan.branch)
         throw new Error("signed Git LFS fast-forward worktree binding diverged");
     const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], plan.root);
     if (head !== plan.old_head && head !== plan.new_head) {

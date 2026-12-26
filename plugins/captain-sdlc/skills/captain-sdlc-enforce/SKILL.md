@@ -1,6 +1,6 @@
 ---
 name: captain-sdlc-enforce
-description: Mandatory implementation workflow. Use whenever the user asks to implement, build, add, change, fix, refactor, migrate, remove, or ship repository code or assets.
+description: Mandatory workflow for changing an enrolled repository, including code, assets and documentation. Use for implementation, migration, repair, proof and task handoff.
 ---
 
 # Captain SDLC Enforced Implementation
@@ -14,7 +14,26 @@ authorization. Do not demand exact wording, repeated confirmation, or treat ordi
 commits as history rewrites. Commit/merge approval does not by itself authorize push or disabling
 controls. A completed Git commit is distinct from Captain proof completion.
 
-The hook-provided `intent_id` is authoritative. Do not mutate the repository before entering Captain.
+The hook-provided `intent_id` is authoritative. Obtain the owned worktree before
+editing. Check that the installed client exposes the applicable Captain skill,
+tools and hooks. If a required entry point is unavailable, report the blocker
+and use the supported compatible client route.
+
+## Task intake and forward scope
+
+At intake, plan entry, Begin, Resume or a material scope change, check the
+intended outcome, integrated target, relevant ownership and the existing code,
+configuration, tests and evidence at exact revisions. Use [pending work](../pending-work/SKILL.md)
+for bounded ownership or evidence questions. Incomplete coverage stays unknown.
+Reuse applicable results and identify outstanding implementation, integration,
+qualification or documentation. Let independently owned work proceed in parallel.
+
+Accepted criteria stay with their baseline. Put new behavior and new criteria
+in the next authorized owning scope with the actual dependencies. Repair a
+regression narrowly against the accepted criterion and retain the regression
+proof. If an original criterion was never satisfied, record the unresolved
+obligation under that criterion. Track integration, installed behavior, proof
+and human acceptance separately at their actual revisions.
 
 ## Frozen scope and human follow-ups
 
@@ -172,12 +191,19 @@ smallest task-relevant class or method as `ticket_filter` to `captain_record_red
 Captain binds only the trusted runner's literal filter argument; subsequent
 `captain_run_check` ticket calls reuse that immutable selection. Do not override
 the command, edit captured policy or import broader suites for this selection.
-4. Implement until the ticket test is green. Build a new deterministic feature smoke that runs in the provided build. Keep affected regression scope narrow; do not run the release-wide suite for ordinary feature work.
-5. Produce the configured testable build, smoke result, and required screenshot/video evidence.
+4. Implement until the task's focused ticket proof is green. Reuse relevant
+existing coverage and add or improve regression proof for the authorized change.
+5. Run the broader checks and produce the artifacts that the captured profile
+requires. Preserve failed and stale results with their actual inputs. Reuse
+proof only when the recorded revision, inputs and invalidation rules permit it.
+Use the [quota-aware verification runbook](../../docs/quota-aware-verification.md)
+when selecting checks or scheduling hosted verification.
 6. During implementation, `captain_prepare_merge`/`captain_abort_merge` remain the low-level audited tools for a pinned incoming commit when the existing run permits it. Resolve in the owned source; they do not certify integration readiness or update the target. Perform the separate branch-integration workflow below after the source is committed.
-7. After explicit user approval, call `captain_commit` with exact paths, the atomic Conventional Commit subject and task outcome. Use the run's captured commit mode. Legacy per_commit phase commits retain their deterministic SemVer bump, synchronized surfaces, changelog entry and task trailer. Adopted branch_driven implementation commits retain version values and shared changelogs, carry validated Conventional Commit/task intent, and require the captured release-intent proof gate; claude-release manufactures release metadata at configured boundaries. Never change a signed run's captured policy. A repair after failed proof is another explicit atomic phase commit, not an amend or history rewrite.
-8. Call `captain_record_commit` only when validating an already-created governed commit, then call `captain_prove`. Captain takes artifact paths and proof commands only from the trusted base policy. A new `low` run executes the development-build gate, with basic source/dependency validation handled by that trusted command; task-specific red/green proof is performed during implementation; it does not import broad smoke, regression, IL2CPP, or full-suite checks. Existing `feature` runs keep build, ticket, feature-smoke, and affected-regression gates; `pre-release` additionally runs super-smoke. Existing signed runs retain their captured gates.
-9. Call `captain_status`. Report completion only when it returns `complete/green`, and include its evidence locations and testable build.
+7. After explicit user approval, call `captain_commit` with exact paths, the atomic Conventional Commit subject and task outcome. Use the run's captured commit mode. Legacy per_commit phase commits retain their deterministic SemVer bump, synchronized surfaces, changelog entry and task trailer. Adopted branch_driven implementation commits retain version values and shared changelogs, carry validated Conventional Commit/task intent, and require the captured release-intent proof gate; claude-release manufactures release metadata at configured boundaries. Never change a signed run's captured policy. A source repair after failed proof requires another explicit atomic phase commit. Keep the existing history.
+8. Call `captain_record_commit` only when validating an already-created governed commit, then call `captain_prove`. For a failed gate on an unchanged final candidate, follow the [signed proof recovery procedure](../../docs/repository-diagnostics.md#recover-failed-proof-on-the-same-candidate). Captain takes artifact paths and proof commands only from the trusted base policy. A new `low` run executes the development-build gate, with basic source/dependency validation handled by that trusted command; task-specific red/green proof is performed during implementation; it does not import broad smoke, regression, IL2CPP, or full-suite checks. Existing `feature` runs keep build, ticket, feature-smoke, and affected-regression gates; `pre-release` additionally runs super-smoke. Existing signed runs retain their captured gates.
+9. Call `captain_status`. Report signed proof completion when it returns
+`complete/green`. Give the actual proof, required artifacts and any remaining
+human, integration or release gate.
 
 Branch integration has two steps, separate from implementation completion.
 Merge Begin and Merge Finish requests route to the same Prep and Back operations:
