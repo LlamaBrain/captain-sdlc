@@ -20,6 +20,10 @@
 
 ### Changed
 
+- Link the canonical enforcement skill and consumer example to quota-aware verification guidance (v0.23.5).
+
+- Reconcile Captain's installed agent guidance, captured proof instructions, and consumer adoption under CAP-DOC-FWD (v0.22.5).
+
 - Retain stopped process handles through Windows merge diagnosis and worktree cleanup tests (v0.22.4).
 
 - Prioritize measured Windows test durations and run package tests, the native launcher, and both smoke commands concurrently after one successful build (v0.22.3).
