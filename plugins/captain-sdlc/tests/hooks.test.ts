@@ -68,11 +68,11 @@ test("DF-009 allows native goal and clock inspection before Begin without trusti
   const invoke = (tool_name: string) => hook("mutation-gate.mjs", {
     cwd: root, session_id: "fresh", turn_id: "inspect", tool_name, tool_input: {},
   }, data);
-  for (const name of ["get_goal", "clockcurr_time"]) {
+  for (const name of ["get_goal", "clockcurr_time", "list_agent_models", "collaborationlist_agents", "send_message_to_user_async"]) {
     assert.equal((await invoke(name)).stdout, "", name);
   }
   for (const name of ["create_goal", "update_goal", "get_goal_and_update", "mcp__other__get_goal",
-    "mcp__other__clockcurr_time", "get_unknown"]) {
+    "mcp__other__clockcurr_time", "collaborationspawn_agent", "mcp__other__list_agent_models", "get_unknown"]) {
     const decision = JSON.parse((await invoke(name)).stdout).hookSpecificOutput;
     assert.equal(decision.permissionDecision, "deny", name);
     assert.match(decision.permissionDecisionReason, /permit_missing/, name);
