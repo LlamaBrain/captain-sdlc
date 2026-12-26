@@ -86,24 +86,111 @@ async function exists(file) {
   catch (error) { if (error.code === "ENOENT") return false; throw error; }
 }
 
-function ownsRun(lease, run) {
+function ownsRun(lease, run, expectedLeaseToken = run.sessionLeaseToken) {
   return lease.operation === "session-active" && lease.intentId === run.intentId &&
     lease.runId === run.runId && lease.sessionId === run.sessionId &&
-    lease.leaseToken === run.sessionLeaseToken && lease.operationToken === (run.activationToken || run.operationToken);
+    lease.leaseToken === expectedLeaseToken && lease.operationToken === (run.activationToken || run.operationToken);
 }
 
-export async function activeRunForSession(data, sessionId) {
+async function optionalRecord(data, bucket, id) {
+  try { return await readAuthorizedReadOnly(data, bucket, id); }
+  catch (error) {
+    if (error.code === "ENOENT" && error.path === path.join(data, bucket, id + ".json")) return;
+    throw error;
+  }
+}
+
+async function pendingOperation(data, sessionId, intentId, legacy = false) {
+  let operation;
+  try { operation = await optionalRecord(data, "begin-operations", intentId); }
+  catch (error) {
+    if (!legacy) throw error;
+    // An unindexed, damaged historical file cannot identify its owner.
+    const intent = await optionalRecord(data, "intents", intentId);
+    if (intent?.sessionId === sessionId) throw error;
+    return;
+  }
+  if (!operation) {
+    // The index can precede publication. Never use it as a reservation.
+    const intent = await optionalRecord(data, "intents", intentId);
+    if (intent?.sessionId === sessionId && !intent.consumed) return;
+    throw new Error("Missing signed Begin reservation");
+  }
+  if (legacy && operation.sessionId !== sessionId) return;
+  if (operation.schemaVersion !== 1 || operation.intentId !== intentId || operation.sessionId !== sessionId ||
+      !operation.operationToken || !operation.runId) throw new Error("Invalid Begin session binding");
+  const activation = await optionalRecord(data, "begin-activated", operation.operationToken);
+  if (activation) {
+    if (activation.intentId !== intentId || activation.operationToken !== operation.operationToken ||
+        activation.runId !== operation.runId || activation.sessionId !== sessionId) throw new Error("Invalid Begin activation");
+    return;
+  }
+  const cancellation = await optionalRecord(data, "begin-cancellations", intentId);
+  if (!cancellation) return operation;
+  if (cancellation.kind !== "failed_begin_cancelled" || cancellation.intentId !== intentId ||
+      cancellation.sessionId !== sessionId || cancellation.operationToken !== operation.operationToken)
+    throw new Error("Invalid Begin cancellation");
+}
+
+async function reservations(data, sessionId, leaseId, recoverLegacy) {
+  const bucket = path.join("begin-by-session", leaseId);
+  const entries = async name => readdir(path.join(data, name)).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return [];
+  });
+  let names = await entries(bucket);
+  // Only an explicit continuation in an unindexed session needs pre-0.24.4 discovery.
+  const legacy = names.length === 0 && recoverLegacy;
+  if (legacy) names = await entries("begin-operations");
+  const pending = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    const id = name.slice(0, -5);
+    if (!legacy) {
+      const ref = await readAuthorizedReadOnly(data, bucket, id);
+      if (ref.schemaVersion !== 1 || ref.sessionId !== sessionId || ref.intentId !== id)
+        throw new Error("Invalid session index");
+    }
+    const operation = await pendingOperation(data, sessionId, id, legacy);
+    if (operation) pending.push(operation);
+    if (pending.length > 1) break;
+  }
+  return pending;
+}
+
+export async function sessionStartup(data, sessionId, { inspectPending = false, recoverLegacy = false } = {}) {
   // Begin and Resume acquire this same exclusive resource. Historical runs in
   // unrelated sessions must never become prerequisites for a fresh prompt.
   const leaseId = createHash("sha256").update(`session-active\0${sessionId}`).digest("hex");
   if (!await exists(path.join(data, "authority.key"))) {
     if (await exists(path.join(data, "run-revisions"))) throw new Error("Captain authority is unavailable");
-    return null;
+    return { pending: [] };
   }
   const lease = await readAuthorizedLeaseStateReadOnly(data, leaseId);
-  if (lease?.state !== "held") return null;
+  if (lease?.state !== "held")
+    return { pending: inspectPending ? await reservations(data, sessionId, leaseId, recoverLegacy) : [] };
   const run = await latestRun(data, lease.payload.intentId);
+  // Begin writes revision zero, then acquires the lease, then signs the lease
+  // binding in revision one. Only Begin may complete this interrupted sequence.
+  if (run.sessionId === sessionId && run.phase === "tdd_red" && run.status === "running" &&
+      run.activationToken === run.operationToken && run.revision <= 1 &&
+      (run.revision === 0 ? run.sessionLeaseId === undefined && run.sessionLeaseToken === undefined
+        : run.sessionLeaseId === leaseId && run.sessionLeaseToken === run.operationToken) &&
+      ownsRun(lease.payload, run, run.operationToken)) {
+    const operation = await pendingOperation(data, sessionId, run.intentId);
+    if (operation) {
+      if (operation.runId !== run.runId || operation.operationToken !== run.operationToken ||
+          operation.turnId !== run.turnId || operation.projectRoot !== run.projectRoot ||
+          operation.objective !== run.objective || operation.taskId !== run.taskId)
+        throw new Error("Interrupted Begin does not match its signed run");
+      return { pending: [operation] };
+    }
+  }
   if (run.sessionId !== sessionId || run.sessionLeaseId !== leaseId || !ownsRun(lease.payload, run))
     throw new Error("Captain session lease does not match its run");
-  return run.status === "green" || run.status === "paused" ? null : run;
+  return { activeRun: run.status === "green" || run.status === "paused" ? null : run, pending: [] };
+}
+
+export async function activeRunForSession(data, sessionId) {
+  return (await sessionStartup(data, sessionId)).activeRun ?? null;
 }

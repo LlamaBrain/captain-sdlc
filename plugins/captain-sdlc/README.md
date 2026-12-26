@@ -211,6 +211,9 @@ Git refs and working files remain unchanged. Continue the existing Merge Prep;
 this operation grants no Merge Back or push authorization.
 
 ## Routing and emergency control
+See [repository diagnostics and recovery](docs/repository-diagnostics.md) if
+the Codex plugin browser disconnects or a Begin operation was interrupted.
+
 
 Conversation and inspection need no implementation intent. In a governed Codex
 checkout, use `/goal fix it` for a corrective request or `[Captain plan: TASK-ID]`

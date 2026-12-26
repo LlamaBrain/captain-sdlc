@@ -1,5 +1,37 @@
 # Repository diagnostics and recovery
 
+## Troubleshooting the Codex plugin browser
+
+On Codex 0.180.0, `/plugins` can flicker and close, disconnect the client, or
+leave a conversation read-only even when text prompts worked. A large remote
+catalog can exceed the shared server's message limit. See
+[Codex issue #69145](https://github.com/openai/codex/issues/69145).
+
+Keep the current window open. In a new terminal at the repository root, run
+
+```powershell
+codex --no-daemon --disable remote_plugin
+```
+
+Open `/plugins` in that session. The flags avoid the shared server and omit the
+remote catalog for this launch. Some installed integrations may disappear from
+the list. This does not uninstall them or change the shared configuration. A
+normal launch restores the usual catalog. Do not clear caches or disable Captain
+to diagnose this Codex transport issue.
+
+## Recovering a pending Begin
+
+Use `continue` in the original session. Captain checks the signed reservation
+and lease before suggesting a retry. For sessions from before 0.24.4 that have
+no session index or active lease, an explicit continuation can also discover
+an older reservation. If ownership is ambiguous, use `captain_begin_diagnose`
+before retrying. A retry instruction grants no edit permission.
+
+`captain_doctor` lists unfinished runs and up to 25 handoffs at a time. Pass
+`next_handoff_offset` back as `handoff_offset` to continue. For one original
+request, use `captain_user_request_status` with the selected project's root
+and intent ID. Full request histories remain in the signed handoffs.
+
 ## Reconcile a repository from a fresh session
 
 Run `reconcile` from the installed plugin before deciding whether to start an implementation. It needs an exact, authorized Git worktree root and the local identity that can read the Captain authority store. `audit` is an alias. Use the full comparison ref when it is known. The audit uses the registered Git common directory to include linked worktrees.

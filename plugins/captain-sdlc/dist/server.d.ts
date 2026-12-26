@@ -274,23 +274,14 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
     evidence: Array<Record<string, unknown>>;
 }>;
 export { captainCancelFailedBegin };
-export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
-    activeRuns: {
-        taskId?: string | undefined;
-        intentId: string;
-        sessionId: string;
-        turnId: string;
-        status: "paused" | "running" | "green" | "red";
-        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
-        worktreePath: string;
-        branch: string;
-        projectRoot: string;
-    }[];
+export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>, offset?: number): Promise<{
     pausedHandoffs: {
         worktreeState?: {
             head: string;
             tree: string;
         } | undefined;
+        evidenceCount: number;
+        user_request_status?: ("expressed" | "unclear" | "revoked") | "stale" | "missing" | undefined;
         intent: {
             intent_id: string;
             short_id: string;
@@ -300,9 +291,6 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
             label: string;
         };
         handoffId: string;
-        evidenceCount: number;
-        storage_compaction?: import("./lifecycle-storage.js").RetainedStorageReport;
-        user_request?: import("./user-request.js").UserRequestStatus;
         checkpoint?: import("./lifecycle.js").CheckpointStatus;
         schemaVersion: 1;
         intentId: string;
@@ -326,6 +314,18 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
         context?: string;
         resumeDirective: string;
         redirectPrompt?: string;
+    }[];
+    next_handoff_offset?: number | undefined;
+    activeRuns: {
+        taskId?: string | undefined;
+        intentId: string;
+        sessionId: string;
+        turnId: string;
+        status: "paused" | "running" | "green" | "red";
+        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+        worktreePath: string;
+        branch: string;
+        projectRoot: string;
     }[];
     coverage_gaps?: {
         intent_id: string;
