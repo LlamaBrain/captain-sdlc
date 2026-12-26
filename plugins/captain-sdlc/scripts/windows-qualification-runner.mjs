@@ -1,4 +1,8 @@
 import { execFile, spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { packageIdentity } from "./release-package.mjs";
+
 import { once } from "node:events";
 import { availableParallelism } from "node:os";
 import { performance } from "node:perf_hooks";
@@ -32,7 +36,22 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const env = process.platform === "win32"
     ? windowsQualificationEnvironment(process.env, availableParallelism()) : process.env;
   const retainedOutput = new Map();
-  process.exitCode = await qualifyWindows(async scope => {
+  const receiptPath = process.env.CAPTAIN_QUALIFICATION_RECEIPT;
+  async function git(...args) {
+    return (await exec("git", args, { windowsHide: true })).stdout.trim();
+  }
+  async function cleanHead() {
+    const status = await git("status", "--porcelain", "--", ".");
+    if (status) throw new Error("A release qualification receipt requires a clean committed plugin directory");
+    return git("rev-parse", "HEAD");
+  }
+  if (receiptPath && (!path.isAbsolute(receiptPath) || process.platform !== "win32")) {
+    throw new Error("Use an absolute CAPTAIN_QUALIFICATION_RECEIPT path on Windows");
+  }
+  const sourceHead = receiptPath ? await cleanHead() : undefined;
+  const checks = {};
+  async function qualificationCheck(scope) {
+
     const started = performance.now();
     const args = [npm, "run", scope];
     let status = 1;
@@ -59,7 +78,20 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }
     console.log(JSON.stringify({ qualification_stage: scope, duration_ms: performance.now() - started, exit_code: status }));
     return status;
+  }
+  process.exitCode = await qualifyWindows(async scope => {
+    checks[scope] = await qualificationCheck(scope);
+    return checks[scope];
   });
+  if (receiptPath && process.exitCode === 0) {
+    if (await cleanHead() !== sourceHead) throw new Error("Qualification source changed during the run");
+    const { packageSha256, version } = await packageIdentity(process.cwd(), true);
+    await writeFile(receiptPath, JSON.stringify({
+      schemaVersion: 1, kind: "captain-windows-qualification", sourceHead,
+      version, packageSha256, checks, completedAt: new Date().toISOString()
+    }) + "\n", { flag: "wx" });
+  }
+
   for (const scope of smokeChecks) {
     const output = retainedOutput.get(scope);
     if (!output) continue;

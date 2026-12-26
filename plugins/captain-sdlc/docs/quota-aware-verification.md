@@ -10,4 +10,4 @@ Use the [hosted Actions discovery runbook](hosted-actions-discovery.md) to inspe
 
 Consumer instructions can link to this page and direct agents to the installed Captain workflow. Keep project-specific verification, platform coverage, review and release requirements in the consumer's own guidance and policy. When the installed Captain workflow is unavailable, identify that gap and follow the repository's authorized fallback. [Consumer instruction example](../../../CLAUDE.example.md)
 
-CAP-DOC-FWD owns integration with the shipped skill and consumer entry-point guidance. When that scope permits, add a link to this page from those entry points. This runbook is the authoritative source for the quota-aware verification principle.
+The shipped enforcement skill and consumer instruction example link here for quota-aware verification guidance.

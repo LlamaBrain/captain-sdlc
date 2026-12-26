@@ -1,6 +1,11 @@
 # Captain SDLC Codex plugin
 
-This plugin supports clean Git hygiene and preservation of authorized work.
+This plugin supplies the common SDLC workflow for enrolled repositories.
+Use the [enforcement skill](skills/captain-sdlc-enforce/SKILL.md) for task
+execution and the committed repository policy for actual commands, proof
+profiles, artifacts and commit rules. Keep product architecture and additional
+approved project gates in consumer guidance. Verify the installed version and
+active client entry points before relying on enforcement.
 
 ## Explicit user authorization
 
@@ -21,10 +26,12 @@ then preserve the work in a commit. A commit does not imply a push or a green re
 The parent SemVer baseline comes from the configured `version_file`; a stale companion such as
 Doxygen can be repaired in that new commit. Every candidate version surface must still agree.
 
-- `UserPromptSubmit` classifies implementation requests and issues a one-time intent.
-- `PreToolUse` denies mutation until `captain_begin_implementation` owns a canonical worktree for the same session and turn.
-- MCP tools enforce the TDD red gate, atomic Conventional Commit + SemVer + changelog gate, task-bound trailers, signed merge preparation/abort, trusted scoped proof commands, and required artifacts.
-- `Stop` continues incomplete governed turns and permits completion only after `complete/green` evidence.
+In a compatible client with the hooks active, `UserPromptSubmit` records the
+request and routes intake. `PreToolUse` checks the applicable permit. `Stop`
+checks the signed lifecycle and can yield for recorded pause or pending human
+review. The MCP tools own Begin, scoped proofs, signed commit and merge
+operations, and captured bookkeeping. Provisioning the package alone leaves
+live hook and skill discovery to the configured client.
 
 Each governed repository must commit `.captain-sdlc/codex-policy.json`. When `commitPolicyPath` is configured, its schema-versioned repository policy is also loaded from the captured base. Proof commands and commit rules come only from that trusted state; MCP callers cannot replace them with `exit 0` or mutable working-tree policy.
 
@@ -64,8 +71,9 @@ propagate one exact version property. Captured changelogs and new task-owned
 developer fragments remain supported. This narrow profile is not a classifier for
 arbitrary build systems that execute documentation.
 
-Use the normal TDD workflow for work that changes code or controls. Documentation
-still requires every captured build, ticket, smoke, regression and human gate.
+Use the normal governed TDD workflow for code and control changes. The
+documentation transition skips RED for eligible files and retains every gate
+required by the captured proof profile and declared human review.
 Complete its commit and proof before standalone Merge Prep imports upstream code.
 Do not create another task, edit signed policy, or manufacture a red test to recover
 an existing documentation task.
@@ -280,6 +288,9 @@ the full package and merge smokes. The development check appears as
 `plugin (windows native)` in GitHub.
 
 ## Installation
+
+For a qualified release, use the [release activation runbook](docs/release-activation.md)
+to verify the designated Codex profile and capture operational acceptance.
 
 New worktrees use bounded generated output slots and automatic cleanup after a
 completed merge. This applies to ordinary projects as well as runtime-enrolled

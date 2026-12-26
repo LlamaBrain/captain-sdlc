@@ -7,7 +7,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { BookkeepingFinalizationError, BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { recordExternalRetirement, resumeExternalRetirements } from "./external-retirement.js";
@@ -508,6 +509,8 @@ export async function captainAbortMerge(store: LifecycleStore, { intent_id }: { 
   const discarded = await store.discardPreparedMerge(intent_id, prepared); await store.releaseWorktreeMutation(intent_id, mutation); return discarded;
 }
 export async function startCaptainMcp() {
+const loadedAt = new Date().toISOString();
+const entrySha256 = "sha256:" + createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
 const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
 const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
 const checkpointMetrics = createCheckpointObserver(process.env.CAPTAIN_METRICS_CONFIG, dataRoot);
@@ -518,13 +521,39 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.23.1" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.24.0" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
 };
 const reply = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }], structuredContent: value as Record<string, unknown> });
 const guarded = <T>(operation: () => Promise<T>) => operation().then(reply).catch((error: Error) => ({ isError: true, content: [{ type: "text" as const, text: error.message }] }));
+server.registerTool("captain_runtime_identity", {
+  description: "Identify this live Captain MCP process, its package and authority directory.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { include_local_paths: z.boolean().default(false) },
+}, async ({ include_local_paths }) => guarded(async () => {
+  const { packageIdentity } = await import(new URL("../scripts/release-package.mjs", import.meta.url).href);
+  const identity = await packageIdentity(fileURLToPath(new URL("..", import.meta.url)));
+  if (identity.serverSha256 !== entrySha256) throw new Error("Captain package changed after this MCP process started. Reconnect to the qualified installation.");
+  const { root, ...fingerprints } = identity;
+  return { ...fingerprints, pid: process.pid, loadedAt,
+    ...(include_local_paths ? { root, authorityRoot: path.resolve(dataRoot) } : {}) };
+}));
+server.registerTool("captain_runtime_task_compatibility", {
+  description: "Check whether this runtime understands an existing signed task. Verify the retained revision chain without changing task ownership, policy or evidence.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/), project_root: z.string().min(1) },
+}, async ({ intent_id, project_root }) => guarded(async () => {
+  const actual = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
+  const run = await store.readRuntimeCompatibleRun(intent_id);
+  const expected = path.resolve(run.commonGitDir);
+  const matches = process.platform === "win32" ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
+  if (!matches) throw new Error("Signed task belongs to a different repository");
+  return { compatible: true, intentId: run.intentId, taskId: run.taskId, runId: run.runId, revision: run.revision,
+    schemaVersion: run.schemaVersion, phase: run.phase, status: run.status, worktree: run.worktreePath,
+    policySha256: createHash("sha256").update(JSON.stringify(run.policy)).digest("hex") };
+}));
 server.registerTool("captain_record_external_retirement", {
   description: "Record a captured, signed user approval to retire one registered source integrated outside Captain. Verify exact source, destination and selected local evidence. Startup carries out the signed obligation.",
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -992,7 +1021,7 @@ server.registerTool("captain_adjudicate_compatibility", {
   const run = await store.adjudicateCompatibility(intent_id, { choice, actor, humanFeedback: human_feedback, allFindings: all_findings, reportDigest: report_digest, findingDigest: finding_digest, reviewedRevision: reviewed_revision, compatibilityBase: compatibility_base });
   return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run) };
 }));
-server.registerTool("captain_prove", { description: "Run trusted scoped proof commands and bind trusted-policy build, smoke, and optional visual artifacts.", inputSchema: { intent_id: z.string() } }, async (args) => guarded(async () => {
+server.registerTool("captain_prove", { description: "Run captured proof on the exact signed candidate. After a failed proof gate, recover the unchanged candidate using applicable signed receipts and run outstanding checks.", inputSchema: { intent_id: z.string() } }, async (args) => guarded(async () => {
   const run = await store.prove(args.intent_id);
   invalidateRepositoryContinuity(dataRoot, run.commonGitDir);
   const draft = await refreshTaskDraft(dataRoot, store, run, { progress: run.status === "green" ? "verified" : "verification-failed",
