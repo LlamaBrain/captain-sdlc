@@ -7905,37 +7905,40 @@ ${result.stderr}`) }] });
         return storageIssue ? { ...final, storage_compaction: { ...final.storage_compaction, ...storageIssue } } : final;
       }
       async resumeFailedProof(run) {
-        if (!this.probe || !run.committedState || run.accountedCommit || run.continuityState || run.preparedMerges?.some((merge2) => merge2.preMergeHead === run.committedState.head)) {
-          throw new Error("proof recovery requires the exact clean final candidate without an unfinished source change");
-        }
+        const failed = await this.failedProofGate(run);
+        if (!failed) return run;
         return this.withProofStep(run, async (source, assertOwner, _authority, _assertSource, producerGeneration) => {
-          let next = run;
-          while (next.revision > 0) {
-            const prev = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", run.intentId + "-" + (next.revision - 1));
-            if (next.previousRevisionSha256 !== digest7(JSON.stringify(prev)) || prev.runId !== run.runId || JSON.stringify(prev.committedState) !== JSON.stringify(run.committedState)) break;
-            if (prev.phase === "prove" && next.phase === "implement" && next.status === "red") {
-              if (JSON.stringify(next.evidence.slice(0, prev.evidence.length)) !== JSON.stringify(prev.evidence)) break;
-              const failure2 = next.evidence.slice(prev.evidence.length).at(-1);
-              if (!failure2 || failure2.kind !== void 0 || typeof failure2.exitCode !== "number" || failure2.exitCode === 0 || !proofScopes(run).some((scope) => scope === failure2.scope && failure2.commandSha256 === digest7(run.policy.commands[scope] ?? ""))) break;
-              await assertOwner();
-              await this.assertCommitted(run);
-              return this.update({ ...run, phase: "prove", status: "running", evidence: [
-                ...run.evidence,
-                {
-                  kind: "proof_recovery_started",
-                  head: source.head,
-                  tree: source.tree,
-                  failedRevision: next.revision,
-                  failedScope: failure2.scope,
-                  ...producerGeneration ? { producerGeneration } : {}
-                }
-              ] });
+          await assertOwner();
+          await this.assertCommitted(run);
+          return this.update({ ...run, phase: "prove", status: "running", evidence: [
+            ...run.evidence,
+            {
+              kind: "proof_recovery_started",
+              head: source.head,
+              tree: source.tree,
+              failedRevision: failed.revision,
+              failedScope: failed.scope,
+              ...producerGeneration ? { producerGeneration } : {}
             }
-            if (prev.phase !== "implement") break;
-            next = prev;
-          }
-          throw new Error("proof recovery requires a recorded failed proof gate on the exact final candidate");
+          ] });
         });
+      }
+      async failedProofGate(run) {
+        const checkpoint = checkpointCommit(run), source = run.committedState;
+        if (!this.probe || !source || source.status || !checkpoint || checkpoint.kind !== "final_candidate" || checkpoint.head !== source.head || checkpoint.tree !== source.tree || run.accountedCommit || run.continuityState || run.preparedMerges?.some((merge2) => merge2.preMergeHead === source.head)) return;
+        let next = run;
+        while (next.revision > 0) {
+          const prev = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", run.intentId + "-" + (next.revision - 1));
+          if (next.previousRevisionSha256 !== digest7(JSON.stringify(prev)) || prev.runId !== run.runId || JSON.stringify(prev.committedState) !== JSON.stringify(source)) return;
+          if (prev.phase === "prove" && next.phase === "implement" && next.status === "red") {
+            if (JSON.stringify(next.evidence.slice(0, prev.evidence.length)) !== JSON.stringify(prev.evidence)) return;
+            const failure2 = next.evidence.slice(prev.evidence.length).at(-1);
+            if (!failure2 || failure2.kind !== void 0 || typeof failure2.scope !== "string" || typeof failure2.exitCode !== "number" || failure2.exitCode === 0 || !proofScopes(run).includes(failure2.scope) || failure2.commandSha256 !== digest7(run.policy.commands[failure2.scope] ?? "")) return;
+            return { revision: next.revision, scope: failure2.scope };
+          }
+          if (prev.phase !== "implement") return;
+          next = prev;
+        }
       }
       async proofInputs(run, scope) {
         const inputs = {};
@@ -46535,7 +46538,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.23.3" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.23.4" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

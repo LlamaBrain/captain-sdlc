@@ -2013,38 +2013,45 @@ export class LifecycleStore {
         return storageIssue ? { ...final, storage_compaction: { ...final.storage_compaction, ...storageIssue } } : final;
     }
     async resumeFailedProof(run) {
-        if (!this.probe || !run.committedState || run.accountedCommit || run.continuityState ||
-            run.preparedMerges?.some(merge => merge.preMergeHead === run.committedState.head)) {
-            throw new Error("proof recovery requires the exact clean final candidate without an unfinished source change");
-        }
+        const failed = await this.failedProofGate(run);
+        if (!failed)
+            return run;
         return this.withProofStep(run, async (source, assertOwner, _authority, _assertSource, producerGeneration) => {
-            // Inspect the authenticated transition so a rejected review or source-repair state cannot qualify.
-            let next = run;
-            while (next.revision > 0) {
-                const prev = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", run.intentId + "-" + (next.revision - 1));
-                if (next.previousRevisionSha256 !== digest(JSON.stringify(prev)) || prev.runId !== run.runId ||
-                    JSON.stringify(prev.committedState) !== JSON.stringify(run.committedState))
-                    break;
-                if (prev.phase === "prove" && next.phase === "implement" && next.status === "red") {
-                    if (JSON.stringify(next.evidence.slice(0, prev.evidence.length)) !== JSON.stringify(prev.evidence))
-                        break;
-                    const failure = next.evidence.slice(prev.evidence.length).at(-1);
-                    if (!failure || failure.kind !== undefined || typeof failure.exitCode !== "number" || failure.exitCode === 0 ||
-                        !proofScopes(run).some(scope => scope === failure.scope &&
-                            failure.commandSha256 === digest(run.policy.commands[scope] ?? "")))
-                        break;
-                    await assertOwner();
-                    await this.assertCommitted(run);
-                    return this.update({ ...run, phase: "prove", status: "running", evidence: [...run.evidence,
-                            { kind: "proof_recovery_started", head: source.head, tree: source.tree,
-                                failedRevision: next.revision, failedScope: failure.scope, ...(producerGeneration ? { producerGeneration } : {}) }] });
-                }
-                if (prev.phase !== "implement")
-                    break;
-                next = prev;
-            }
-            throw new Error("proof recovery requires a recorded failed proof gate on the exact final candidate");
+            await assertOwner();
+            await this.assertCommitted(run);
+            return this.update({ ...run, phase: "prove", status: "running", evidence: [...run.evidence,
+                    { kind: "proof_recovery_started", head: source.head, tree: source.tree,
+                        failedRevision: failed.revision, failedScope: failed.scope, ...(producerGeneration ? { producerGeneration } : {}) }] });
         });
+    }
+    async failedProofGate(run) {
+        const checkpoint = checkpointCommit(run), source = run.committedState;
+        if (!this.probe || !source || source.status || !checkpoint || checkpoint.kind !== "final_candidate" ||
+            checkpoint.head !== source.head || checkpoint.tree !== source.tree || run.accountedCommit || run.continuityState ||
+            run.preparedMerges?.some(merge => merge.preMergeHead === source.head))
+            return;
+        // A recovery transition follows a failed gate on this final candidate.
+        // Source repair, a rejected review, and an intermediate commit keep their own routes.
+        let next = run;
+        while (next.revision > 0) {
+            const prev = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", run.intentId + "-" + (next.revision - 1));
+            if (next.previousRevisionSha256 !== digest(JSON.stringify(prev)) || prev.runId !== run.runId ||
+                JSON.stringify(prev.committedState) !== JSON.stringify(source))
+                return;
+            if (prev.phase === "prove" && next.phase === "implement" && next.status === "red") {
+                if (JSON.stringify(next.evidence.slice(0, prev.evidence.length)) !== JSON.stringify(prev.evidence))
+                    return;
+                const failure = next.evidence.slice(prev.evidence.length).at(-1);
+                if (!failure || failure.kind !== undefined || typeof failure.scope !== "string" ||
+                    typeof failure.exitCode !== "number" || failure.exitCode === 0 || !proofScopes(run).includes(failure.scope) ||
+                    failure.commandSha256 !== digest(run.policy.commands[failure.scope] ?? ""))
+                    return;
+                return { revision: next.revision, scope: failure.scope };
+            }
+            if (prev.phase !== "implement")
+                return;
+            next = prev;
+        }
     }
     async proofInputs(run, scope) {
         const inputs = {};

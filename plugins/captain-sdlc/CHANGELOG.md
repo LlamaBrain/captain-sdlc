@@ -34,6 +34,8 @@
 
 ### Fixed
 
+- Preserve prepared-commit diagnostics by admitting only signed failed final proof for recovery (v0.23.4).
+
 - Bind dependent proof inputs and project each signed execution from its original attempt (v0.23.3).
 
 - Recover signed final proof on the same candidate and reuse applicable passing verification after a failed gate (v0.23.2).

@@ -97,6 +97,8 @@ source. Rerun scopes whose required producer outputs or input artifact digests
 are missing or changed. Use the same signed task with a qualified compatible
 runtime and the authorized authority store. Coordinate installation and activation
 with the operator who owns the runtime.
+Let earlier calls for this task finish before using the qualified runtime as
+the sole writer for its recovery.
 
 If a call is interrupted, inspect captain_status before retrying. Completed
 gate receipts survive interruption. A live or unverified worktree producer

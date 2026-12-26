@@ -773,6 +773,7 @@ export declare class LifecycleStore {
     verifyCheckpoint(intentId: string, expectedHead: string, scope: string, ticketFilter?: string): Promise<Run>;
     prove(intentId: string): Promise<Run>;
     private resumeFailedProof;
+    private failedProofGate;
     private proofInputs;
     private proofInputsMatch;
     private legacyTicketBuildsItsInputs;
