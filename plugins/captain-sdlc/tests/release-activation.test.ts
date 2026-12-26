@@ -184,3 +184,20 @@ test("a legacy rollback capture is specific to the designated profile and cannot
   assert.equal(verification.stages.isolatedQualification, null);
   assert.equal(verification.accepted, false);
 });
+
+test("promotion checks come from one successful main PR workflow suite", async t => {
+  const { api } = await fixture(t);
+  const linux = "plugin (ubuntu-latest)";
+  const first = "plugin (windows-latest)";
+  const second = "plugin (windows-latest, shard 2/2)";
+  const check = (name: string, suite: number, run: number, id: number, conclusion = "success") => ({
+    name, id, conclusion, status: "completed", app: { slug: "github-actions" }, check_suite: { id: suite },
+    details_url: "https://github.com/LlamaBrain/captain-sdlc/actions/runs/" + run + "/job/" + id
+  });
+  const unrelatedLinux = check(linux, 1, 11, 1);
+  const promotion = [check(first, 2, 22, 2), check(second, 2, 22, 3)];
+  assert.deepEqual(api.promotionCheckSuites([unrelatedLinux, ...promotion]), []);
+  assert.deepEqual(api.promotionCheckSuites([unrelatedLinux, ...promotion, check(linux, 2, 22, 4)]),
+    [{ suiteId: 2, runId: "22" }]);
+  assert.deepEqual(api.promotionCheckSuites([...promotion, check(linux, 2, 22, 4), check(linux, 2, 22, 5, "failure")]), []);
+});

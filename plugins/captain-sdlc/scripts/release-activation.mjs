@@ -209,6 +209,26 @@ async function captureConnected({ executable, profile, env, workspace, installed
   });
 }
 
+const promotionJobs = ["plugin (ubuntu-latest)", "plugin (windows-latest)", "plugin (windows-latest, shard 2/2)"];
+
+export function promotionCheckSuites(checks) {
+  const suites = new Map();
+  for (const check of checks) {
+    const suiteId = check.check_suite?.id;
+    const runId = /^https:\/\/github\.com\/LlamaBrain\/captain-sdlc\/actions\/runs\/(\d+)\/job\/\d+$/i.exec(check.details_url)?.[1];
+    if (!suiteId || !runId || check.app?.slug !== "github-actions" || !promotionJobs.includes(check.name)) continue;
+    const key = suiteId + ":" + runId;
+    const suite = suites.get(key) ?? { suiteId, runId, jobs: new Map() };
+    const previous = suite.jobs.get(check.name);
+    if (!previous || check.id > previous.id) suite.jobs.set(check.name, check);
+    suites.set(key, suite);
+  }
+  return [...suites.values()].filter(suite => promotionJobs.every(name => {
+    const job = suite.jobs.get(name);
+    return job?.status === "completed" && job.conclusion === "success";
+  })).map(({ suiteId, runId }) => ({ suiteId, runId }));
+}
+
 async function publishedStages(repository, qualified, sourceIntegration, pullNumber) {
   const candidate = qualified.sourceHead;
   if (!repository || !revisionPattern.test(sourceIntegration)) return {};
@@ -253,7 +273,6 @@ async function publishedStages(repository, qualified, sourceIntegration, pullNum
   if (!(branch.protected && enforcedPromotion && branch.commit?.sha === production && pull.merged === true &&
         pull.base?.ref === "main" && pull.merge_commit_sha === production &&
         workflow.workflow_runs.some(run => run.head_sha === production && run.conclusion === "success"))) return stages;
-  const builtInChecks = ["plugin (ubuntu-latest)", "plugin (windows-latest)", "plugin (windows-latest, shard 2/2)"];
   const rulesetChecks = rules.filter(rule => rule.type === "required_status_checks")
     .flatMap(rule => rule.parameters.required_status_checks);
   const approvalRules = rules.filter(rule => rule.type === "pull_request").map(rule => rule.parameters);
@@ -267,9 +286,16 @@ async function publishedStages(repository, qualified, sourceIntegration, pullNum
   if (checksResult.status !== "fulfilled" || reviewResult.status !== "fulfilled") {
     return { ...stages, promotionPendingReason: "Could not verify the promotion PR's existing checks and approvals" };
   }
-  const successful = checksResult.value.check_runs.filter(check =>
-    check.head_sha === pull.head.sha && check.status === "completed" && check.conclusion === "success");
-  const jobsPassed = builtInChecks.every(name => successful.some(check => check.name === name && check.app?.slug === "github-actions"));
+  const headChecks = checksResult.value.check_runs.filter(check => check.head_sha === pull.head.sha);
+  const successful = headChecks.filter(check => check.status === "completed" && check.conclusion === "success");
+  const suites = promotionCheckSuites(headChecks);
+  const promotions = await Promise.allSettled(suites.map(async suite => {
+    const run = await api(base + "/actions/runs/" + suite.runId);
+    return run.check_suite_id === suite.suiteId && run.head_sha === pull.head.sha &&
+      run.path === ".github/workflows/captain-plugin.yml" && run.event === "pull_request" && run.conclusion === "success" &&
+      (!run.pull_requests.length || run.pull_requests.some(associated => associated.number === Number(pullNumber)));
+  }));
+  const jobsPassed = promotions.some(result => result.status === "fulfilled" && result.value);
   const requirementsPassed = rulesetChecks.every(rule => successful.some(check => check.name === rule.context &&
     (rule.integration_id == null || rule.integration_id < 0 || check.app?.id === rule.integration_id)));
   const reviewers = new Map();

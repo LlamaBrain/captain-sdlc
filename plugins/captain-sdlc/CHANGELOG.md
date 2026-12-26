@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Verify the required promotion jobs from the same GitHub check suite (v0.24.2).
 - Preserve upstream text formatting in the combined release candidate (v0.24.1).
 
 ### Added
