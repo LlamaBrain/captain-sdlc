@@ -7152,7 +7152,8 @@ var init_lifecycle = __esm({
         if (handoff?.planPath) await this.projectPlanState(blocked4, handoff.planPath, { status: "blocked", phase: handoff.phaseLabel ?? blocked4.phase, handoff: `${handoff.intentId}-${handoff.revision}`, blocker: blockerIntentId, next: handoff.nextSteps });
         return link9;
       }
-      async doctor(commonGitDir) {
+      async doctor(commonGitDir, mode = "strict") {
+        const gaps = [];
         const handoffs = await this.handoffs();
         let names2 = [];
         try {
@@ -7166,11 +7167,24 @@ var init_lifecycle = __esm({
             const initial = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", `${safeId2(id6)}-0`);
             if (typeof initial.commonGitDir === "string" && initial.commonGitDir && !samePath9(initial.commonGitDir, commonGitDir)) return;
           }
-          return this.run(id6);
+          if (mode === "strict") return this.run(id6);
+          try {
+            const run = await this.interruptionRunReadOnly(id6, false, assertHistoricalOwnershipRunRevisionTransition);
+            if (!isSupportedRunSchema(run) && (run.status !== "green" || isPendingPlanReview(run)))
+              throw new Error("Unsupported active run schema");
+            return run;
+          } catch (error2) {
+            gaps.push({
+              intent_id: id6,
+              code: /schema/i.test(error2.message) ? "unsupported_schema" : "unverified_run",
+              next_action: "Check captain_runtime_task_compatibility with the original authority before resuming this task."
+            });
+          }
         }))).filter((run) => Boolean(run));
         const scoped = new Set(runs.map((run) => run.intentId));
         return {
-          pausedHandoffs: commonGitDir ? handoffs.filter((handoff) => scoped.has(handoff.intentId)) : handoffs,
+          ...gaps.length ? { coverage_gaps: gaps.sort((a, b) => a.intent_id.localeCompare(b.intent_id)) } : {},
+          pausedHandoffs: commonGitDir || gaps.length ? handoffs.filter((handoff) => scoped.has(handoff.intentId)) : handoffs,
           activeRuns: runs.filter((run) => run.status !== "green" || isPendingPlanReview(run)).map((run) => ({
             intentId: run.intentId,
             sessionId: run.sessionId,
@@ -8530,7 +8544,7 @@ ${result.stderr}`) }] });
       async readHistoricalRun(intentId) {
         return this.interruptionRunReadOnly(intentId, true);
       }
-      async interruptionRunReadOnly(intentId, allowLegacy = false) {
+      async interruptionRunReadOnly(intentId, allowLegacy = false, validate2 = assertRunRevisionTransition) {
         const id6 = safeId2(intentId), prefix = `${id6}-`;
         const list2 = (bucket6) => readdir12(path23.join(this.dataRoot, bucket6)).catch((error2) => {
           if (allowLegacy && error2.code === "ENOENT") return [];
@@ -8554,7 +8568,7 @@ ${result.stderr}`) }] });
           const current = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", `${id6}-${index}`);
           const watermark = await readAuthorizedReadOnly(this.dataRoot, "run-watermarks", `${id6}-${index}`);
           if (current.intentId !== intentId || current.revision !== index || current.previousRevisionSha256 !== (previous ? digest7(JSON.stringify(previous)) : void 0) || watermark.intentId !== intentId || watermark.runId !== current.runId || watermark.revision !== index || watermark.runSha256 !== digest7(JSON.stringify(current))) throw new Error("signed run interruption revision binding is invalid");
-          assertRunRevisionTransition(previous, current);
+          validate2(previous, current);
           previous = current;
         }
         const watermarks = await readdir12(path23.join(this.dataRoot, "run-watermarks"));
@@ -46128,7 +46142,7 @@ async function captainBegin(store, { intent_id, objective, project_root, task_id
   });
 }
 async function captainDoctor(store) {
-  const discovery = await store.doctor();
+  const discovery = await store.doctor(void 0, "diagnostic");
   const display = async (item) => formatIntentDisplay({ ...item, ...await store.intentRecord?.(item.intentId), ...item.taskId ? { taskId: item.taskId } : {} });
   const activeRuns = store.intentRecord ? await Promise.all(discovery.activeRuns.map(async (run) => ({ ...run, intent: await display(run) }))) : discovery.activeRuns;
   return {
@@ -46544,7 +46558,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.24.2" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.24.3" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

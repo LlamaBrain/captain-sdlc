@@ -61,6 +61,7 @@ export type UserRequestStatus = {
     reason?: string;
     guidance: string;
 };
+export declare function requestsTaskContinuation(prompt: string): boolean;
 /** Persist original user evidence. The caller authenticates task ownership and resume links. */
 export declare function recordUserRequest(data: string, input: UserRequestInput): Promise<UserRequestReceipt>;
 /** Recollect authenticated existing receipts without creating keys or modifying evidence. */
