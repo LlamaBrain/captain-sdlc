@@ -35034,6 +35034,7 @@ function createGitHubIssueProgressHost(dependencies) {
 
 // src/github-host-transport.ts
 init_task_evidence();
+var githubWorkflowPath = /^\.github\/workflows\/[A-Za-z0-9_.-]{1,120}\.ya?ml$/;
 var apiVersion = "2022-11-28";
 var requestTimeout = 3e4;
 var maxResponseBytes2 = 8 * 1024 * 1024;
@@ -35062,12 +35063,13 @@ var GitHubHostError = class extends Error {
     this.status = status;
   }
 };
-function runGh(args, input, limit) {
+function runGh(args, input, limit, signal) {
   return new Promise((resolve, reject) => {
     const child = spawn3("gh", args, {
       env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_PAGER: "cat" },
       stdio: ["pipe", "pipe", "ignore"],
-      windowsHide: true
+      windowsHide: true,
+      signal
     });
     const timer = setTimeout(() => {
       child.kill();
@@ -35098,8 +35100,8 @@ function runGh(args, input, limit) {
     });
   });
 }
-var runGhApi = async (args, input) => {
-  const { stdout, exitCode } = await runGh(args, input, maxResponseBytes2);
+var runGhApi = async (args, input, signal) => {
+  const { stdout, exitCode } = await runGh(args, input, maxResponseBytes2, signal);
   return { stdout: stdout.toString("utf8"), exitCode };
 };
 var runGhEvidence = (args) => runGh(args, void 0, maxEvidenceBytes + maxEvidenceHeaderBytes);
@@ -35215,10 +35217,12 @@ function readHttp(response) {
   if (!head || !separator) return { status: void 0, body: void 0 };
   const status = Number(head[1]);
   const body = response.slice(separator.index + separator[0].length);
+  const headers = response.slice(head[0].length, separator.index);
+  const rateLimited = /^x-ratelimit-remaining:[ \t]*0[ \t]*\r?$/im.test(headers) || status === 429 || status === 403 && (/^retry-after:/im.test(headers) || /rate limit/i.test(body));
   try {
-    return { status, body: JSON.parse(body) };
+    return { status, body: JSON.parse(body), rateLimited };
   } catch {
-    return { status, body: void 0 };
+    return { status, body: void 0, rateLimited };
   }
 }
 function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvidence) {
@@ -35229,7 +35233,7 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
       status
     );
   }
-  async function api(method, endpoint, body) {
+  async function api(method, endpoint, body, control) {
     const args = [
       "api",
       "--hostname",
@@ -35245,10 +35249,12 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
     ];
     if (body !== void 0) args.push("--input", "-");
     for (let attempt = 0; ; attempt++) {
-      const mayRetry = method === "GET" && attempt < 2;
+      const mayRetry = !control && method === "GET" && attempt < 2;
       let response;
+      control?.beforeRequest();
       try {
-        response = await invoke2(args, body === void 0 ? void 0 : JSON.stringify(body));
+        const input = body === void 0 ? void 0 : JSON.stringify(body);
+        response = control ? await invoke2(args, input, control.signal) : await invoke2(args, input);
       } catch (error2) {
         if (mayRetry && transientReadErrors.has(error2?.code ?? "")) {
           await delay(50 * 2 ** attempt);
@@ -35257,7 +35263,8 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
         if (method === "POST") throw new GitHubHostError("indeterminate", "GitHub publication outcome is uncertain.");
         throw method === "PUT" ? indeterminate() : new GitHubHostError("read", "GitHub authenticated read failed");
       }
-      const { status, body: result } = readHttp(response.stdout);
+      const { status, body: result, rateLimited } = readHttp(response.stdout);
+      if (rateLimited) control?.exhaustedRateLimit();
       if (status === (method === "POST" ? 201 : 200) && response.exitCode === 0 && result !== void 0) return result;
       if (method === "POST") {
         const refused = status !== void 0 && [400, 401, 403, 404, 409, 422].includes(status);
@@ -35278,13 +35285,47 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
       await delay(50 * 2 ** attempt);
     }
   }
-  async function repositoryMetadata(repository) {
+  async function repositoryMetadata(repository, control) {
     assertRepository(repository);
     const endpoint = "/repos/" + repository.fullName;
-    const metadata2 = object5(await api("GET", endpoint), "GitHub returned invalid repository metadata");
+    const metadata2 = object5(await api("GET", endpoint, void 0, control), "GitHub returned invalid repository metadata");
     const hostRepository = repositoryFromHost(metadata2);
     assert2(sameRepository4(hostRepository, repository), "GitHub repository differs from its trusted repository identity");
     return { endpoint, metadata: metadata2 };
+  }
+  async function openActionsRepository(repository, control) {
+    const { endpoint } = await repositoryMetadata(repository, control);
+    const runs = endpoint + "/actions/runs";
+    const get = (resource) => api("GET", resource, void 0, control);
+    const run = (id6) => {
+      assertNumber(id6);
+      return runs + "/" + id6;
+    };
+    const attempt = (id6, number3) => {
+      assertNumber(number3);
+      return run(id6) + "/attempts/" + number3;
+    };
+    const pages = (page, perPage) => {
+      assertNumber(page);
+      assertNumber(perPage);
+      assert2(page <= 100 && perPage <= 100, "Actions pagination exceeds the read bound");
+      return { per_page: String(perPage), page: String(page) };
+    };
+    return {
+      listRuns(start, end, page, perPage) {
+        const utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+        assert2(utc.test(start) && utc.test(end) && start < end, "Invalid Actions creation window");
+        return get(runs + "?" + new URLSearchParams({ created: start + ".." + end, ...pages(page, perPage) }));
+      },
+      readRun: (id6) => get(run(id6)),
+      readAttempt: (id6, number3) => get(attempt(id6, number3)),
+      listJobs: (id6, number3, page, perPage) => get(attempt(id6, number3) + "/jobs?" + new URLSearchParams(pages(page, perPage))),
+      listArtifacts: (id6, page, perPage) => get(run(id6) + "/artifacts?" + new URLSearchParams(pages(page, perPage))),
+      readWorkflowDefinition(path60, revision2) {
+        assert2(githubWorkflowPath.test(path60) && oidPattern.test(revision2), "Actions workflow definition needs an exact path and revision");
+        return get(endpoint + "/contents/" + path60 + "?ref=" + revision2);
+      }
+    };
   }
   async function verifyRepository(repository) {
     assertRepository(repository);
@@ -35524,6 +35565,7 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
   }
   const readProject2 = createGitHubNativeProjectReader(invoke2);
   return {
+    openActionsRepository,
     readPullRequest,
     readTopicHead,
     tasks: { readIssue, readProject: readProject2, readPolicyBlob },
@@ -46260,7 +46302,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.22.4" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.23.1" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
