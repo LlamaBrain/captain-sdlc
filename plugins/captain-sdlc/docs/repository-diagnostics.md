@@ -72,6 +72,37 @@ Draft body creation uses only the reviewed public fields. Checkpoints append Cap
 
 The diagnostics read signed Captain evidence and local Git state. They produce no lease, commit, stash, fetch, retirement, or merge. Keep the full intent ID for operations and use the task label to identify the work.
 
+## Recover failed proof on the same candidate
+
+Use the qualified runtime's public MCP tool list to confirm that
+captain_prove supports recovery. Resolve the exact intent and current owner.
+If the task is paused, resume that intent through its signed handoff. Give
+captain_prove the retained intent ID. Captain checks the active lease, the
+clean final commit and tree, the captured proof policy, and the recorded
+transition from a failed proof gate. A source change follows the ordinary
+commit and proof workflow.
+
+A signed checkpoint can satisfy a matching full-proof scope when the command,
+source inputs and required artifact still match. Captain keeps the original
+failure and successful retries in the run, records the receipts it reuses,
+and executes the outstanding gates in the captured order. A filtered retry
+covers only its recorded command. A newer failed result for the same inputs
+leaves that gate outstanding. The resulting full proof still follows any
+captured human review before completion.
+
+Older checkpoint receipts may carry an exact command, commit, tree and source
+manifest without the digest of a required output. Captain can reuse an
+applicable artifact-free ticket or typecheck from such a receipt. Ask Captain
+to run the relevant producer again when an older build or smoke result lacks
+a bound artifact. Use the same signed task with a qualified compatible runtime
+and the authorized authority store. Coordinate installation and activation
+with the operator who owns the runtime.
+
+If a call is interrupted, inspect captain_status before retrying. Completed
+gate receipts survive interruption. A live or unverified worktree producer
+lease blocks concurrent proof until its owner and output operation are
+reconciled.
+
 ## CV1 destination preflight
 
 Call `captain_merge_target_diagnose` once before attempting Prep for a queue that shares a destination. Supply `target_worktree`, the full `target_ref` (`refs/heads/mt/feat/material-design` for CV1), the current `session_id` when available, and the waiting local refs as `source_refs`. Each source must resolve in the same Git repository as the destination. The report pins the target HEAD and lists the branch lease, target dirt and any unfinished Git operation as independent blockers. Recheck the report when it says evidence changed during inspection.

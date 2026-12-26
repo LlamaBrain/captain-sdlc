@@ -19,6 +19,12 @@ export type GateResult = {
     stderr: string;
 };
 export type GateRunner = (command: string, cwd: string) => Promise<GateResult>;
+type ProofArtifact = {
+    path: string;
+    sha256: string;
+    priorSha256: string | null;
+    producedBy: string;
+};
 export type SourceState = {
     head: string;
     tree: string;
@@ -447,6 +453,8 @@ export type CheckpointVerification = {
     ticketFilter?: string;
     policyCommandSha256?: string;
     recordedAt?: string;
+    productManifest?: string;
+    artifact?: ProofArtifact;
 };
 export type CheckpointStatus = {
     kind: CheckpointKind | "none";
@@ -478,6 +486,7 @@ export declare class LifecycleStore {
     private withRetainedStorageLease;
     private runOutputScope;
     private withOutputProducer;
+    private releaseSettledProofProducer;
     withSerializedBeginAttempt<T>(intentId: string, action: () => Promise<T>): Promise<T>;
     withBeginAttemptGate<T>(intentId: string, action: () => Promise<T>): Promise<T>;
     diagnoseBegin(args: BeginDiagnosticArgs): Promise<{
@@ -761,7 +770,10 @@ export declare class LifecycleStore {
     runCheck(intentId: string, scope: string, ticketFilter?: string): Promise<Run>;
     verifyCheckpoint(intentId: string, expectedHead: string, scope: string, ticketFilter?: string): Promise<Run>;
     prove(intentId: string): Promise<Run>;
-    private proveAttempt;
+    private resumeFailedProof;
+    private reusableProofScope;
+    private runProofScope;
+    private withProofStep;
     private observeCheckpointMetrics;
     private nativeReleaseIntent;
     adjudicateCompatibility(intentId: string, input: CompatibilityFeedbackInput): Promise<Run>;
