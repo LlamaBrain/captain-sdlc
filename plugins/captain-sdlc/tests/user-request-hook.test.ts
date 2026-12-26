@@ -100,13 +100,86 @@ test("DF-009 a missing turn or a broken pending Begin retains diagnostics withou
   const input = { cwd: f.projectRoot, session_id: "s", prompt: "/goal fix it" };
   const missing = await hook(f.data, input);
   assert.match(missing.context, /captain_runtime_identity/);
-  await mkdir(path.join(f.data, "begin-operations"), { recursive: true });
-  await writeFile(path.join(f.data, "begin-operations", "damaged.json"), "{");
+  await hook(f.data, { ...input, turn_id: "reserve" });
+  const [intent] = await records(f.data, "intents");
+  await f.store.reserveBegin({ intentId: intent.intentId, objective: "repair", projectRoot: f.projectRoot });
+  await writeFile(path.join(f.data, "begin-operations", intent.intentId + ".json"), "{");
   const broken = await hook(f.data, { ...input, turn_id: "broken" });
   assert.equal(broken.code, 0, broken.stderr);
   assert.match(broken.context, /captain_doctor/);
   assert.doesNotMatch(broken.context, /captain_begin_implementation/);
-  assert.equal((await records(f.data, "intents")).length, 0);
+  assert.equal((await records(f.data, "intents")).length, 1);
+});
+
+test("DF-009 Begin interruption after acquiring the session lease retries only the exact reservation", async t => {
+  const f = await fixture(t);
+  const input = { cwd: f.projectRoot, session_id: "lease-owner", turn_id: "original", prompt: "fix it" };
+  await hook(f.data, input);
+  const [intent] = await records(f.data, "intents");
+  const interrupted = t.mock.method(f.store as any, "update", () => { throw new Error("interrupted after lease"); });
+  await assert.rejects(begin(f, intent.intentId), /interrupted after lease/);
+  interrupted.mock.restore();
+  const operation = await f.store.beginOperationFor(intent.intentId);
+  const run = await readAuthorized<any>(f.data, "run-revisions", intent.intentId + "-0");
+  assert.equal(run.sessionLeaseId, undefined);
+  assert.equal((await records(f.data, "permits")).length, 0);
+  const question = await hook(f.data, { ...input, turn_id: "chat", prompt: "hello" });
+  assert.doesNotMatch(question.context, /captain_begin_implementation|captain_resume_implementation|could not verify/);
+  assert.equal((await records(f.data, "begin-turn-resumes")).length, 0);
+  const retry = await hook(f.data, { ...input, turn_id: "retry", prompt: "continue" });
+  assert.equal(retry.code, 0, retry.stderr);
+  assert.match(retry.context, /Retry the incomplete signed begin/);
+  assert.ok(retry.context.includes(intent.intentId));
+  assert.equal((await records(f.data, "intents")).length, 1);
+  assert.equal((await records(f.data, "permits")).length, 0);
+  const resumed = await begin(f, intent.intentId);
+  assert.equal(resumed.runId, operation.runId);
+  assert.equal(resumed.turnId, "retry");
+  assert.equal(resumed.worktreePath, f.worktreePath);
+  assert.equal((await records(f.data, "permits")).length, 1);
+});
+
+test("DF-009 never infers a retry from a different signed reservation or two pending operations", async t => {
+  const f = await fixture(t);
+  const input = { cwd: f.projectRoot, session_id: "owner", turn_id: "first", prompt: "fix it" };
+  await hook(f.data, input);
+  await hook(f.data, { ...input, turn_id: "second" });
+  const [one, two] = await records(f.data, "intents");
+  for (const { intentId } of [one, two]) {
+    await f.store.reserveBegin({ intentId, projectRoot: f.projectRoot, objective: "The agent's implementation description" });
+  }
+  const ambiguous = await hook(f.data, { ...input, turn_id: "choice", prompt: "continue" });
+  assert.match(ambiguous.context, /Multiple incomplete Begin/);
+  const interrupted = t.mock.method(f.store as any, "update", () => { throw new Error("interrupted after lease"); });
+  await assert.rejects(begin(f, one.intentId), /interrupted after lease/);
+  interrupted.mock.restore();
+  const file = (id: string) => path.join(f.data, "begin-operations", id + ".json");
+  await writeFile(file(one.intentId), await readFile(file(two.intentId)));
+  const mismatch = await hook(f.data, { ...input, turn_id: "conflict", prompt: "continue" });
+  assert.match(mismatch.context, /captain_begin_diagnose/);
+  assert.doesNotMatch(mismatch.context, /captain_begin_implementation|captain_resume_implementation/);
+  assert.equal((await records(f.data, "permits")).length, 0);
+  assert.equal((await records(f.data, "begin-turn-resumes")).length, 0);
+});
+
+test("DF-009 unrelated damaged Begin records cannot block conversation, new requests or continuation", async t => {
+  const f = await fixture(t);
+  const input = { cwd: f.projectRoot, session_id: "other", turn_id: "first", prompt: "fix it" };
+  await hook(f.data, input);
+  const [other] = await records(f.data, "intents");
+  await f.store.reserveBegin({ intentId: other.intentId, objective: "unrelated", projectRoot: f.projectRoot });
+  await writeFile(path.join(f.data, "begin-operations", other.intentId + ".json"), "{");
+  const fresh = { ...input, session_id: "fresh" };
+  const hello = await hook(f.data, { ...fresh, turn_id: "chat", prompt: "hello" });
+  assert.equal(hello.code, 0, hello.stderr);
+  assert.doesNotMatch(hello.context, /could not verify|captain_doctor/);
+  const start = await hook(f.data, fresh);
+  assert.match(start.context, /captain_begin_implementation/);
+  const intent = (await records(f.data, "intents")).find(i => i.sessionId === "fresh");
+  await begin(f, intent.intentId);
+  const resume = await hook(f.data, { ...fresh, turn_id: "next", prompt: "continue" });
+  assert.match(resume.context, /captain_resume_implementation/);
+  assert.doesNotMatch(resume.context, /Retry the incomplete signed begin/);
 });
 
 test("new prompt intent captures exact human objective and task context alongside operation approval", async t => {

@@ -672,6 +672,10 @@ export class LifecycleStore {
     if (!samePath(intent.projectRoot, input.projectRoot)) throw new Error("intent project root mismatch");
     if (intent.taskId && input.taskId !== undefined && input.taskId !== intent.taskId) throw new Error("Begin task_id conflicts with the signed intent");
     input = { ...input, taskId: intent.taskId ?? input.taskId };
+    // Index before publication so a crash cannot leave a new reservation unlisted.
+    // A reference is only a lookup hint. The signed operation still owns recovery.
+    await putAuthorizedOnceExact(this.dataRoot, path.join("begin-by-session", digest(`session-active\0${intent.sessionId}`)),
+      safeId(intent.intentId), { schemaVersion: 1, sessionId: intent.sessionId, intentId: intent.intentId });
     const candidate: BeginOperation = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: new Date().toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path.resolve(intent.projectRoot), objective: input.objective, ...(input.taskId ? { taskId: input.taskId } : {}), ...(intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}), ...(intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : {}) };
     let operation: BeginOperation;
     try { operation = await putAuthorizedOnceExact(this.dataRoot, "begin-operations", safeId(input.intentId), candidate); }
