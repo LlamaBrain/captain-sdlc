@@ -8,6 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { readAuthorized, writeAuthorized } from "../src/authority.js";
 import { LifecycleStore } from "../src/lifecycle.js";
+import { captainDoctor } from "../src/server.js";
 import { repositoryUsesLowStrictness } from "../scripts/governed-repository.mjs";
 const exec = promisify(execFile);
 const root = path.resolve(import.meta.dirname, "..");
@@ -31,6 +32,98 @@ async function hookControl(action: "on" | "off" | "status", data: string) {
   const result = await exec(process.execPath, [path.join(root, "scripts", "hook-control.mjs"), action], { env: { ...process.env, PLUGIN_DATA: data } });
   return JSON.parse(result.stdout);
 }
+
+test("DF-009 a foreign incompatible run cannot break conversation, intake or public doctor", async () => {
+  const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));
+  const projectRoot = await mkdtemp(path.join(tmpdir(), "captain-hook-root-"));
+  const task = (name: string) => path.join(projectRoot, ".captain-sdlc", "worktrees", name);
+  const store = await seedActive(data, projectRoot, task("old"), "old", "earlier");
+  const current = await store.status("old");
+  const original = await readAuthorized<any>(data, "run-revisions", "old-" + current.revision);
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const changed = { ...original, revision: original.revision + 1, previousRevisionSha256: hash(original),
+    schemaVersion: 2, documentationScope: { schemaVersion: 2 } };
+  const key = "old-" + changed.revision;
+  await writeAuthorized(data, "run-revisions", key, changed);
+  await writeAuthorized(data, "run-watermarks", key, { intentId: "old", runId: changed.runId,
+    revision: changed.revision, runSha256: hash(changed), previousRevisionSha256: hash(original) });
+  const input = { cwd: projectRoot, session_id: "fresh", turn_id: "hello", prompt: "hello" };
+  await hook("user-prompt.mjs", input, data);
+  assert.equal((await hook("completion-gate.mjs", input, data)).stdout, "");
+  const corrective = await hook("user-prompt.mjs", { ...input, turn_id: "fix", prompt: "[Captain plan: DF-009]" }, data);
+  assert.match(corrective.stdout, /captain_begin_implementation/);
+  const blocked = await hook("user-prompt.mjs", { ...input, session_id: "earlier" }, data);
+  assert.match(blocked.stdout, /captain_doctor/);
+  assert.doesNotMatch(blocked.stdout, /captain_begin_implementation/);
+  await seedActive(data, projectRoot, task("good"), "good", "other");
+  const report = await captainDoctor(store);
+  assert.deepEqual(report.activeRuns.map(run => run.intentId), ["good"]);
+  assert.match(JSON.stringify(report.coverage_gaps), /old.*schema.*captain_runtime_task_compatibility/);
+  await assert.rejects(store.doctor(current.commonGitDir), /schema transition/);
+  assert.deepEqual(await readAuthorized(data, "run-revisions", key), changed);
+});
+
+test("DF-009 permit diagnostics distinguish absent, mismatched, expired, invalid and unreadable authority", async () => {
+  const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));
+  const projectRoot = await mkdtemp(path.join(tmpdir(), "captain-hook-root-"));
+  const cwd = path.join(projectRoot, ".captain-sdlc", "worktrees", "owned");
+  const input = { cwd, session_id: "s", turn_id: "t", tool_name: "apply_patch",
+    tool_input: { patch: "*** Update File: example.ts" } };
+  const denial = async () => {
+    const { stdout } = await hook("mutation-gate.mjs", input, data);
+    const result = JSON.parse(stdout).hookSpecificOutput;
+    assert.equal(result.permissionDecision, "deny");
+    return result.permissionDecisionReason;
+  };
+  assert.match(await denial(), /permit_missing.*captain_begin_implementation/);
+  const store = await seedActive(data, projectRoot, cwd);
+  const permit = await readAuthorized<any>(data, "permits", "s-t");
+  await writeAuthorized(data, "permits", "s-t", { ...permit, sessionId: "other" });
+  assert.match(await denial(), /permit_mismatch/);
+  await writeAuthorized(data, "permits", "s-t", permit);
+  await store.runCheck("i", "ticket");
+  await writeAuthorized(data, "permits", "s-t", permit);
+  assert.match(await denial(), /permit_expired/);
+  await writeFile(path.join(data, "permits", "s-t.json"), "{broken");
+  assert.match(await denial(), /permit_invalid/);
+  const read = await hook("mutation-gate.mjs", { ...input, tool_name: "shell_command",
+    tool_input: { command: "git status --short --branch" } }, data);
+  assert.equal(read.stdout, "");
+  await writeAuthorized(data, "permits", "s-t", permit);
+  await mkdir(path.join(data, "permits", "s-locked.json"));
+  input.turn_id = "locked";
+  assert.match(await denial(), /permit_unreadable/);
+});
+
+test("DF-009 Stop ends a repeated failed prerequisite with recovery guidance", async () => {
+  const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));
+  await writeAuthorized(data, "turns", "s-t", { implementationRequired: true });
+  const input = { cwd: "C:/repo", session_id: "s", turn_id: "t" };
+  const first = await hook("completion-gate.mjs", input, data);
+  assert.equal(JSON.parse(first.stdout).decision, "block");
+  const repeat = await hook("completion-gate.mjs", { ...input, stop_hook_active: true }, data);
+  const outcome = JSON.parse(repeat.stdout);
+  assert.notEqual(outcome.decision, "block");
+  assert.match(outcome.systemMessage, /captain_doctor/);
+});
+
+test("DF-009 the installed emergency control is an exact invocation, never a command suffix", async () => {
+  const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));
+  const script = path.join(root, "scripts", "hook-control.mjs").replaceAll("\\", "/");
+  const profile = await mkdtemp(path.join(tmpdir(), "captain-profile-"));
+  await hookControl("off", path.join(profile, "plugins/data/captain-sdlc-personal"));
+  const result = await exec(process.execPath, [script, "status"], { windowsHide: true,
+    env: { ...process.env, CODEX_HOME: profile, PLUGIN_DATA: "", CAPTAIN_PLUGIN_DATA: "", CODEX_PLUGIN_DATA: "" } });
+  assert.equal(JSON.parse(result.stdout).enabled, false);
+  const request = (cmd: string) => hook("mutation-gate.mjs", { session_id: "s", turn_id: "t",
+    cwd: root, tool_name: "exec_command", tool_input: { cmd } }, data);
+  const status = `node "${script}" status`;
+  assert.equal((await request(status)).stdout, "");
+  for (const command of ["git add .; " + status, "node ./other/hook-control.mjs status",
+    "git add .\nnode " + script + " off", status + " > file"]) {
+    assert.equal(JSON.parse((await request(command)).stdout).hookSpecificOutput.permissionDecision, "deny");
+  }
+});
 
 test("runtime hook control bypasses every Captain hook until restored", async () => {
   const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));

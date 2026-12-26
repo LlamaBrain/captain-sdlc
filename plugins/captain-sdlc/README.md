@@ -212,7 +212,23 @@ this operation grants no Merge Back or push authorization.
 
 ## Routing and emergency control
 
-Ordinary requests are never governed. To start a governed worktree run, put a standalone task directive in the request: `[Captain plan: TASK-ID]`; add `[Captain target: branch]` when the plan must integrate a specific local branch.
+Conversation and inspection need no implementation intent. In a governed Codex
+checkout, use `/goal fix it` for a corrective request or `[Captain plan: TASK-ID]`
+for a named task. Add `[Captain target: branch]` to select a local branch.
+UserPromptSubmit binds the client session and turn and supplies the Begin or
+Resume call. Only the returned permit authorizes edits in the owned worktree.
+
+If binding fails, check `captain_runtime_identity` and `captain_doctor` against
+the intended installation. Reconnect the client if its turn is missing. Inspect
+`coverage_gaps` with `captain_runtime_task_compatibility` in the original
+authority before resuming. A missing local record cannot establish retirement.
+Before Begin, use a single literal command such as `git status --short --branch`
+or `node <installed-scripts>/hook-control.mjs status`. Connected verification
+requires an operator-pinned absolute `CAPTAIN_CODEX_EXECUTABLE` in the hook
+environment. Run the installed `release-activation.mjs verify` with that
+`--codex`, the same installed script as `--cli`, the matching `--profile`,
+current `--workspace` and absolute `--qualification` receipt. Use forward
+slashes and omit `--output`. Use the operator terminal for other profiles.
 
 ## Handoff, pause, and resume
 

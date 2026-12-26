@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { mutationDecision, frozenPlanMutationReason, repositoryDiagnosticsSelection } from "../dist/policy.js";
 import { git, withReadOnlyGit } from "../dist/workspace.js";
-import { validPermit } from "./authoritative-state.mjs";
+import { validPermit, permitDiagnostic } from "./authoritative-state.mjs";
 import { repositoryIsGoverned, repositoryUsesLowStrictness } from "./governed-repository.mjs";
 import { hooksEnabled } from "./hook-control.mjs";
 import { lstat, realpath } from "node:fs/promises";
@@ -13,24 +13,33 @@ const cwd = input.cwd || process.cwd();
 const auditedInput = /^(Edit|Write)$/i.test(input.tool_name || "") && typeof input.tool_input?.file_path === "string"
   ? `*** Update File: ${input.tool_input.file_path}`
   : input.tool_input?.command || input.tool_input?.cmd || input.tool_input?.patch || "";
-if (/(?:^|[\\/])hook-control\.mjs\s+(?:on|off|status)\s*$/i.test(String(auditedInput).trim())) process.exit(0);
 if (data && !await hooksEnabled(data)) process.exit(0);
-let permit = null;
-if (data && input.session_id && input.turn_id) { try { ({ permit } = await validPermit(data, input.session_id, input.turn_id)); } catch {} }
-const frozenReason = frozenPlanMutationReason({ toolName: input.tool_name || "", cwd, sessionId: input.session_id || "", permit, command: auditedInput });
-if (frozenReason) { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Captain SDLC: ${frozenReason}.` } })); process.exit(0); }
-if (await repositoryUsesLowStrictness(cwd)) process.exit(0);
-if (!await repositoryIsGoverned(cwd)) process.exit(0);
 const diagnosticsScript = fileURLToPath(new URL("./repository-diagnostics.mjs", import.meta.url));
 const toolName = input.tool_name || "";
+const shell = /^(Bash|exec_command|shell_command)$/i.test(toolName);
 const diagnosticTool = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(merge_target_diagnose|project_task_evidence|read_task_evidence)$/i.exec(toolName);
-const selection = /^(Bash|exec_command|shell_command)$/i.test(toolName)
+const selection = shell
   ? repositoryDiagnosticsSelection(auditedInput, diagnosticsScript) : diagnosticTool && {
     checkout: diagnosticTool[1].toLowerCase() === "merge_target_diagnose" ? input.tool_input?.target_worktree : input.tool_input?.checkout,
     inventoryRoots: [],
   };
-const decision = mutationDecision({ toolName, cwd, sessionId: input.session_id || "", turnId: input.turn_id || "", permit,
-  command: auditedInput, intentId: input.tool_input?.intent_id || input.tool_input?.resume_intent_id, diagnosticsScript });
+const request = { toolName, cwd, sessionId: input.session_id || "", command: auditedInput,
+  intentId: input.tool_input?.intent_id || input.tool_input?.resume_intent_id,
+  diagnosticsScript, codexExecutable: process.env.CAPTAIN_CODEX_EXECUTABLE };
+let decision = mutationDecision({ ...request, permit: null });
+if (decision.allow && !selection) process.exit(0);
+
+let permit = null;
+if (!decision.allow) {
+  try {
+    ({ permit } = await validPermit(data, input.session_id, input.turn_id));
+  } catch (error) {
+    decision.reason = permitDiagnostic(error);
+  }
+  if (permit) decision = mutationDecision({ ...request, permit });
+}
+const frozenReason = frozenPlanMutationReason({ ...request, permit });
+if (!frozenReason && (await repositoryUsesLowStrictness(cwd) || !await repositoryIsGoverned(cwd))) process.exit(0);
 if (selection) {
   const sameRepository = await withReadOnlyGit(async () => {
     if (typeof selection.checkout !== "string" || !path.isAbsolute(selection.checkout)) return false;

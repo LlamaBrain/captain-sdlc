@@ -1,16 +1,22 @@
 import path from "node:path";
 export type Permit = { sessionId: string; turnId?: string; worktreePath: string; phase: string; intentId?: string; frozenPlanPaths?: string[] };
-export type MutationInput = { toolName: string; cwd: string; sessionId: string; permit: Permit | null; command?: string; intentId?: string; diagnosticsScript?: string };
-const readTools = /^(view_image|update_plan|request_user_input|list_mcp_|read_mcp_|(?:mcp__|tools\.)?captain[-_]sdlc__captain_(?:status|user_authorization_status|user_request_status|merge_status|doctor|repository_audit|intent_lookup|merge_target_diagnose|project_task_evidence|read_task_evidence|runtime_identity|runtime_task_compatibility))$/i;
+export type MutationInput = {
+  toolName: string; cwd: string; sessionId: string; permit: Permit | null;
+  command?: string; intentId?: string; diagnosticsScript?: string; codexExecutable?: string;
+};
+const readTools = /^(?:view_image|update_plan|request_user_input(?:_async)?|list_mcp_resources|list_mcp_resource_templates|read_mcp_resource|mcp__codex_tui__(?:list_threads|read_thread))$/i;
+const captainReads = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(?:status|user_authorization_status|user_request_status|merge_status|doctor|repository_audit|intent_lookup|merge_target_diagnose|project_task_evidence|read_task_evidence|runtime_identity|runtime_task_compatibility|begin_diagnose|branch_lease_diagnose|failed_begin_lease_diagnose|session_interruption_status|merge_diagnose|bookkeeping_status)$/i;
 const entryTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(issue_intent|begin_implementation|resume_implementation|merge_prep|merge_back|merge_begin|merge_finish|recover_merge_lease|publish_draft)$/i;
 const governedTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(prepare_documentation|record_red|run_check|prepare_merge|abort_merge|commit|record_commit|prove|migrate_plan_state|record_plan_review|record_hitl_feedback|pause_implementation)$/i;
 export function mutationDecision(input: MutationInput): { allow: boolean; reason?: string } {
   const frozenReason = frozenPlanMutationReason(input); if (frozenReason) return deny(frozenReason);
-  if (readTools.test(input.toolName)) return { allow: true };
+  if (readTools.test(input.toolName) || captainReads.test(input.toolName)) return { allow: true };
   if (entryTools.test(input.toolName)) return { allow: true };
-  if (/^(Bash|exec_command)$/i.test(input.toolName) && isStrictReadShell(input.command ?? "")) return { allow: true };
-  if (/^(Bash|exec_command|shell_command)$/i.test(input.toolName) &&
-      repositoryDiagnosticsSelection(input.command ?? "", input.diagnosticsScript)) return { allow: true };
+  if (/^(Bash|exec_command|shell_command)$/i.test(input.toolName)) {
+    const command = input.command ?? "";
+    if (isStrictReadShell(command) || isInstalledCommand(input) ||
+        repositoryDiagnosticsSelection(command, input.diagnosticsScript)) return { allow: true };
+  }
   if (!input.permit) return deny("mutation denied until captain_begin_implementation consumes this session's implementation intent");
   if (input.permit.sessionId !== input.sessionId) return deny("implementation permit belongs to another Codex session");
   const governed = governedTools.exec(input.toolName);
@@ -54,8 +60,8 @@ export const repositoryDiagnosticOptions = {
   "lookup-intent": { ...checkout, query: { type: "string" } },
 } as const;
 
-export function repositoryDiagnosticsSelection(command: string, installedScript?: string) {
-  if (!installedScript || !cleanSingleLine(command) || /[\u0000-\u0008\u000b-\u001f]/.test(command)) return;
+function literalArguments(command: string) {
+  if (!cleanSingleLine(command) || /[\u0000-\u0008\u000b-\u001f]/.test(command)) return;
   // Admit whole literal tokens only. Never normalize dot segments in a caller-supplied executable path.
   const token = /(?:"[^"'\\]*"|'[^"'\\]*'|[a-z0-9_./:-]+)(?=[ \t]|$)/iy;
   const args: string[] = [];
@@ -68,7 +74,12 @@ export function repositoryDiagnosticsSelection(command: string, installedScript?
     index = token.lastIndex;
     while (line[index] === " " || line[index] === "\t") index++;
   }
-  const [node, script, subcommand, ...flags] = args;
+  return args;
+}
+
+export function repositoryDiagnosticsSelection(command: string, installedScript?: string) {
+  if (!installedScript) return;
+  const [node, script, subcommand, ...flags] = literalArguments(command) ?? [];
   const expected = process.platform === "win32" ? installedScript.replaceAll("\\", "/").toLowerCase() : installedScript;
   if (!/^node(?:\.exe)?$/.test(node ?? "") || !script ||
       (process.platform === "win32" ? script.toLowerCase() : script) !== expected ||
@@ -96,4 +107,41 @@ export function repositoryDiagnosticsSelection(command: string, installedScript?
       (subcommand !== "diagnose-target" || seen.has("target-ref"))) return { checkout: checkoutPath, inventoryRoots };
 }
 
-function isStrictReadShell(command: string): boolean { if (!cleanSingleLine(command)) return false; const value = command.trim(); if (/^rg(?:\.exe)?\b/i.test(value)) return !/(?:^|\s)(?:--pre|--pre-glob|--config-path|-z)(?:\s|=|$)/i.test(value) && !process.env.RIPGREP_CONFIG_PATH; return /^(Get-Content\s+(?:(?:-Raw|-LiteralPath)\s+){0,2}(?:'[^'*?]+'|"[^"*?]+"|[A-Za-z]:\\[^\s*?]+)|git\s+status(?:\s+--(?:short|porcelain))?|git\s+rev-parse\s+(?:HEAD|--show-toplevel)|git\s+ls-tree\s+(?:-r\s+)?(?:HEAD|[0-9a-f]{40,64}))$/i.test(value); }
+function isInstalledCommand(input: MutationInput): boolean {
+  if (!input.diagnosticsScript) return false;
+  const [node, script, action, ...args] = literalArguments(input.command ?? "") ?? [];
+  if (!/^node(?:\.exe)?$/.test(node ?? "")) return false;
+  const scripts = path.dirname(input.diagnosticsScript).replaceAll("\\", "/");
+  if (script === scripts + "/hook-control.mjs") return action === "status" && args.length === 0;
+  const cli = scripts + "/release-activation.mjs";
+  if (script !== cli) return false;
+  if (action === "identity") return args.length === 0;
+  // Connected verification starts an executable and a CLI. Neither can be
+  // selected by an untrusted command, and --output would write a receipt.
+  if (action !== "verify" || args.length !== 10 || !input.codexExecutable || !path.isAbsolute(input.codexExecutable)) return false;
+  const flags = new Map<string, string>();
+  for (let i = 0; i < args.length; i += 2) flags.set(args[i], args[i + 1]);
+  const profile = flags.get("--profile");
+  if (!profile || !path.isAbsolute(profile) || !cli.startsWith(profile + "/plugins/cache/personal/captain-sdlc/")) return false;
+  return flags.get("--codex") === input.codexExecutable.replaceAll("\\", "/") &&
+    flags.get("--cli") === cli && flags.get("--workspace") === path.resolve(input.cwd).replaceAll("\\", "/") &&
+    path.isAbsolute(flags.get("--qualification") ?? "");
+}
+
+function isStrictReadShell(command: string): boolean {
+  if (!cleanSingleLine(command)) return false;
+  const value = command.trim();
+  if (/^rg(?:\.exe)?\s/i.test(value)) {
+    const args = value.replace(/["']/g, "");
+    return !/(?:^|\s)(?:--pre|--config-path|-[a-z]*z)/i.test(args) && !process.env.RIPGREP_CONFIG_PATH;
+  }
+  if (/^Get-Content\s/i.test(value)) {
+    return /^Get-Content\s+(?:-Raw\s+)?(?:-(?:LiteralPath|Path)\s+)?(?:'[^'*\r\n?]+'|"[^"*\r\n?]+"|[a-z0-9_./\\:][a-z0-9_./\\:-]*)(?:\s+(?:-Raw|-(?:TotalCount|Tail)\s+[1-9]\d{0,5}))?$/i.test(value);
+  }
+  const git = /^git\s+(?:--no-optional-locks\s+)?(.+)$/.exec(value)?.[1];
+  if (!git) return false;
+  return /^status(?:\s+(?:--short|--porcelain|--branch|-sb|-s|-b)){0,2}$/.test(git) ||
+    /^log\s+(?:(?:-n\s*|-)[1-9]\d{0,2}\s+--oneline|--oneline\s+(?:-n\s*|-)[1-9]\d{0,2})$/.test(git) ||
+    /^rev-parse\s+(?:HEAD|--show-toplevel)$/.test(git) ||
+    /^ls-tree\s+(?:-r\s+)?(?:HEAD|[0-9a-fA-F]{40,64})$/.test(git);
+}

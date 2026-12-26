@@ -734,9 +734,24 @@ export declare class LifecycleStore {
     private pauseWithSessionFence;
     handoffs(): Promise<PauseHandoff[]>;
     linkBlocker(blockedIntentId: string, blockerIntentId: string): Promise<BlockerLink>;
-    doctor(commonGitDir?: string): Promise<{
+    doctor(commonGitDir?: string, mode?: "strict" | "diagnostic"): Promise<{
         pausedHandoffs: PauseHandoff[];
-        activeRuns: Array<Pick<Run, "intentId" | "sessionId" | "turnId" | "status" | "phase" | "worktreePath" | "branch" | "projectRoot" | "taskId">>;
+        activeRuns: {
+            taskId?: string | undefined;
+            intentId: string;
+            sessionId: string;
+            turnId: string;
+            status: "paused" | "running" | "green" | "red";
+            phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+            worktreePath: string;
+            branch: string;
+            projectRoot: string;
+        }[];
+        coverage_gaps?: {
+            intent_id: string;
+            code: string;
+            next_action: string;
+        }[] | undefined;
     }>;
     migratePlanState(intentId: string, planPaths: string[]): Promise<string[]>;
     prepareDocumentation(intentId: string, paths: string[], reason: string, expectedHead: string): Promise<Run>;
