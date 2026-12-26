@@ -6103,7 +6103,7 @@ function checkpointStatus(run, source) {
   else if (fullProof) nextAction = "Continue the required review or release workflow using the full proof for this exact checkpoint.";
   else if (!receipt) nextAction = "Run a trusted focused local check at this exact signed checkpoint.";
   else if (receipt.exitCode !== 0) nextAction = "Investigate the failed local check and verify the exact source before publication.";
-  else if (checkpoint.kind === "final_candidate") nextAction = "Apply the existing publication policy to this checkpoint and run the mandatory full proof.";
+  else if (checkpoint.kind === "final_candidate") nextAction = "Run captain_prove on this exact candidate and follow the applicable publication policy.";
   else nextAction = "Publish this exact verified checkpoint under existing authority or continue the task locally.";
   return {
     ...checkpoint ?? { kind: "none" },
@@ -6172,7 +6172,7 @@ async function assertImage(target) {
   }
   if (!valid) throw new Error("visual artifact is not a structurally valid nonempty PNG or JPEG image");
 }
-var ProofSourceDivergenceError, checkpointScopes, beginAttemptQueues, LifecycleStore, safeId2, samePath9, digest7, commitRequestSha256;
+var proofArtifactRoles, proofArtifactRole, ProofSourceDivergenceError, checkpointScopes, beginAttemptQueues, LifecycleStore, safeId2, samePath9, digest7, commitRequestSha256;
 var init_lifecycle = __esm({
   "src/lifecycle.ts"() {
     "use strict";
@@ -6192,6 +6192,8 @@ var init_lifecycle = __esm({
     init_run_validation();
     init_intent_display();
     init_run_validation();
+    proofArtifactRoles = { build: "build", "feature-smoke": "smoke", visual: "visual" };
+    proofArtifactRole = (scope) => proofArtifactRoles[scope];
     ProofSourceDivergenceError = class extends Error {
       constructor(fence) {
         super("proof source state diverged from the clean committed tree or ignored-input manifest");
@@ -6294,7 +6296,7 @@ var init_lifecycle = __esm({
         await assertGit();
         const leaseId2 = digest7(`worktree-mutation\0${run.runId}`);
         const existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
-        if (existing?.state === "held") {
+        if (existing?.state === "held" && !await this.releaseSettledProofProducer(run, leaseId2)) {
           const prior = existing.payload;
           if (prior.operation !== "retained-compaction" || prior.intentId !== run.intentId || prior.runId !== run.runId || prior.ownerHost !== hostname() || typeof prior.ownerPid !== "number" || !Number.isSafeInteger(prior.ownerPid) || prior.ownerPid <= 0 || existing.legacy || existing.revision === null) throw new Error("The retained worktree is leased by an active or unverified mutation or producer.");
           let stopped3 = false;
@@ -6317,13 +6319,17 @@ var init_lifecycle = __esm({
         const payload = { intentId: run.intentId, leaseToken, runId: run.runId, operation: operation4, ownerPid: process.pid, ownerHost: hostname() };
         await acquireAuthorizedLease(this.dataRoot, leaseId2, payload);
         try {
+          const acquired = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
+          if (!acquired || acquired.state !== "held" || acquired.revision === null || acquired.payload.leaseToken !== leaseToken)
+            throw new Error("Retained output producer lease generation is unavailable.");
+          const generation4 = digest7(JSON.stringify({ leaseId: leaseId2, revision: acquired.revision, state: acquired.state, payload: acquired.payload }));
           const assertOwner = async () => {
             await assertRun();
-            const claimed = await readAuthorizedLease(this.dataRoot, leaseId2);
-            if (digest7(JSON.stringify(claimed)) !== digest7(JSON.stringify(payload))) throw new Error("Retained workspace storage lease changed.");
+            const claimed = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
+            if (!claimed || claimed.state !== "held" || claimed.revision !== acquired.revision || JSON.stringify(claimed.payload) !== JSON.stringify(payload)) throw new Error("Retained workspace storage lease changed.");
           };
           await assertOwner();
-          const result = await action3(registration, assertOwner);
+          const result = await action3(registration, assertOwner, generation4);
           if (operation4 === "retained-compaction") {
             await assertOwner();
             await assertGit();
@@ -6370,8 +6376,61 @@ var init_lifecycle = __esm({
         return { result, storageIssue };
       }
       async withOutputProducer(run, action3) {
-        if (!run.policy.retainedStorage || !this.hooks?.retainedStorage) return action3();
-        return this.withRetainedStorageLease(run, "retained-output-producer", (registration, assertOwner) => action3({ registration, assertOwner }));
+        if (run.policy.retainedStorage && this.hooks?.retainedStorage) {
+          return this.withRetainedStorageLease(
+            run,
+            "retained-output-producer",
+            (registration, assertOwner, generation4) => action3({ registration, assertOwner }, assertOwner, generation4)
+          );
+        }
+        if (run.mutationOperation || run.commitOperation || run.preparedCommit || run.terminalCommit)
+          throw new Error("The worktree has an unfinished mutation.");
+        const leaseId2 = digest7("worktree-mutation\0" + run.runId), leaseToken = randomUUID3();
+        const payload = {
+          intentId: run.intentId,
+          leaseToken,
+          runId: run.runId,
+          operation: "output-producer",
+          ownerPid: process.pid,
+          ownerHost: hostname()
+        };
+        await this.releaseSettledProofProducer(run, leaseId2);
+        await acquireAuthorizedLease(this.dataRoot, leaseId2, payload);
+        try {
+          const acquired = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
+          if (!acquired || acquired.state !== "held" || acquired.revision === null || acquired.payload.leaseToken !== leaseToken)
+            throw new Error("Output producer lease generation is unavailable.");
+          const generation4 = digest7(JSON.stringify({ leaseId: leaseId2, revision: acquired.revision, state: acquired.state, payload: acquired.payload }));
+          const assertOwner = async () => {
+            const current = await this.run(run.intentId);
+            if (current.runId !== run.runId || current.revision !== run.revision)
+              throw new Error("The worktree owner changed during output production.");
+            await this.assertSessionLease(current);
+            const owner = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
+            if (!owner || owner.state !== "held" || owner.revision !== acquired.revision || JSON.stringify(owner.payload) !== JSON.stringify(payload)) throw new Error("Output producer lease changed.");
+          };
+          await assertOwner();
+          return await action3(void 0, assertOwner, generation4);
+        } finally {
+          await releaseAuthorizedLease(this.dataRoot, leaseId2, run.intentId, leaseToken);
+        }
+      }
+      async releaseSettledProofProducer(run, leaseId2) {
+        const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
+        if (!lease || lease.state !== "held" || lease.legacy || lease.revision === null) return false;
+        const owner = lease.payload;
+        if (owner.intentId !== run.intentId || owner.runId !== run.runId || owner.operation !== "output-producer" && owner.operation !== "retained-output-producer" || owner.ownerHost !== hostname() || typeof owner.ownerPid !== "number" || !Number.isSafeInteger(owner.ownerPid) || owner.ownerPid <= 0) return false;
+        const generation4 = digest7(JSON.stringify({ leaseId: leaseId2, revision: lease.revision, state: lease.state, payload: owner }));
+        const completed = run.evidence.some((item) => item.producerGeneration === generation4 && (item.kind === "proof_passed" || item.kind === "proof_recovery_started" || item.kind === "checkpoint_verification" || item.kind === void 0 && item.proofReceiptVersion === 1));
+        if (!completed) return false;
+        let stopped3 = false;
+        try {
+          process.kill(owner.ownerPid, 0);
+        } catch (error2) {
+          stopped3 = error2.code === "ESRCH";
+        }
+        if (stopped3) await releaseAuthorizedLeaseAtGeneration(this.dataRoot, leaseId2, run.intentId, owner.leaseToken, lease.revision, generation4);
+        return stopped3;
       }
       async withSerializedBeginAttempt(intentId, action3) {
         const resolvedRoot = path23.resolve(this.dataRoot);
@@ -7691,180 +7750,356 @@ ${result.stderr}`) }] });
         const commandSha256 = digest7(selected.command);
         const verifySource = async () => {
           await assertDocumentationScope(run, expectedHead);
-          const source = await probe(run.worktreePath, run.policy);
-          this.assertWorktreeBinding(run, source, expectedHead);
-          if (source.status || source.tree !== checkpoint.tree || !committed.status && committed.manifest && committed.manifest !== source.manifest)
+          const source2 = await probe(run.worktreePath, run.policy);
+          this.assertWorktreeBinding(run, source2, expectedHead);
+          if (source2.status || source2.tree !== checkpoint.tree || !committed.status && committed.manifest && committed.manifest !== source2.manifest)
             throw new Error("checkpoint verification requires the exact clean signed source and input manifest");
-          return source;
+          return source2;
         };
-        const fence = await this.proofSourceRepairFence(run);
-        const before = await verifySource();
-        const prior = checkpoint.verification_receipt;
-        if (prior?.exitCode === 0 && prior.scope === scope && prior.commandSha256 === commandSha256 && prior.sourceManifest === before.manifest) {
+        const checkpointKind = checkpoint.kind, checkpointTree = checkpoint.tree;
+        const attempt = await this.withOutputProducer(run, async (authority, assertOwner, producerGeneration) => {
+          const fence = await this.proofSourceRepairFence(run);
+          const before = await verifySource();
+          const inputArtifacts = await this.proofInputs(run, scope);
+          const latestScope = run.evidence.filter((item) => item.kind === "checkpoint_verification" && item.checkpointKind === checkpoint.kind && item.head === expectedHead && item.tree === checkpoint.tree && item.scope === scope && item.commandSha256 === commandSha256).at(-1);
+          const prior = latestScope && trustedCheckpointReceipt(run, latestScope) ? latestScope : void 0;
+          const role = proofArtifactRole(scope);
+          const relative2 = role && run.policy.artifactPaths?.[role];
+          const priorSha256 = relative2 ? await optionalHash(run.worktreePath, relative2) : null;
+          if (prior?.exitCode === 0 && prior.sourceManifest === before.manifest && (prior.productManifest === void 0 || prior.productManifest === before.productManifest) && await this.proofInputsMatch(run, scope, inputArtifacts, prior.inputArtifacts, true) && (!relative2 || priorSha256 && prior.artifact?.path === relative2 && prior.artifact.sha256 === priorSha256)) {
+            await assertOwner();
+            return { verified: run, source: before };
+          }
+          const measuring = this.hooks?.metrics;
+          const startedAt = measuring ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
+          const started = measuring ? performance.now() : 0;
+          const { result, storageIssue: storageIssue2 } = await this.runOutputScope(
+            run,
+            scope,
+            selected.command,
+            () => this.runner(selected.command, run.worktreePath),
+            authority
+          );
+          const elapsedMs = measuring ? performance.now() - started : 0;
+          const endedAt = measuring ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
+          const artifactSha256 = result.exitCode === 0 && relative2 ? await optionalHash(run.worktreePath, relative2) : null;
+          const after = await verifySource();
+          if (after.manifest !== before.manifest || after.productManifest !== before.productManifest || result.exitCode === 0 && JSON.stringify(inputArtifacts) !== JSON.stringify(await this.proofInputs(run, scope)))
+            throw new Error("checkpoint verification inputs changed while the command ran");
+          await this.assertFrozenScope(intentId);
+          await assertOwner();
           if (JSON.stringify(await this.proofSourceRepairFence(run)) !== JSON.stringify(fence))
             throw new Error("checkpoint verification session ownership changed");
-          return { ...run, checkpoint: checkpointStatus(run, before) };
-        }
-        const measuring = this.hooks?.metrics;
-        const startedAt = measuring ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
-        const started = measuring ? performance.now() : 0;
-        const { result, storageIssue } = await this.withOutputProducer(run, (authority) => this.runOutputScope(
-          run,
-          scope,
-          selected.command,
-          () => this.runner(selected.command, run.worktreePath),
-          authority
-        ));
-        const elapsedMs = measuring ? performance.now() - started : 0;
-        const endedAt = measuring ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
-        const after = await verifySource();
-        if (after.manifest !== before.manifest || after.productManifest !== before.productManifest)
-          throw new Error("checkpoint verification inputs changed while the command ran");
-        await this.assertFrozenScope(intentId);
-        if (JSON.stringify(await this.proofSourceRepairFence(run)) !== JSON.stringify(fence))
-          throw new Error("checkpoint verification session ownership changed");
-        const receipt = {
-          kind: "checkpoint_verification",
-          checkpointKind: checkpoint.kind,
-          head: expectedHead,
-          tree: checkpoint.tree,
-          scope,
-          commandSha256,
-          ...after.manifest ? { sourceManifest: after.manifest } : {},
-          ...run.policy.repositoryNative ? { recordedAt: (/* @__PURE__ */ new Date()).toISOString() } : {},
-          ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {},
-          exitCode: result.exitCode
-        };
-        const verified = await this.update({
-          ...run,
-          ...selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {},
-          evidence: [...run.evidence, receipt]
+          const receipt = {
+            kind: "checkpoint_verification",
+            checkpointKind,
+            head: expectedHead,
+            tree: checkpointTree,
+            scope,
+            commandSha256,
+            inputArtifacts,
+            ...producerGeneration ? { producerGeneration } : {},
+            ...after.manifest ? { sourceManifest: after.manifest } : {},
+            ...after.productManifest ? { productManifest: after.productManifest } : {},
+            ...relative2 && artifactSha256 ? { artifact: { path: relative2, sha256: artifactSha256, priorSha256, producedBy: scope } } : {},
+            ...run.policy.repositoryNative ? { recordedAt: (/* @__PURE__ */ new Date()).toISOString() } : {},
+            ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {},
+            exitCode: result.exitCode
+          };
+          const verified2 = await this.update({
+            ...run,
+            ...selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {},
+            evidence: [...run.evidence, receipt]
+          });
+          if (startedAt && endedAt) await this.observeCheckpointMetrics({
+            run: verified2,
+            stage: "checkpoint",
+            scope,
+            startedAt,
+            endedAt,
+            elapsedMs,
+            exitCode: result.exitCode,
+            stdout: result.stdout
+          });
+          return { verified: verified2, source: after, storageIssue: storageIssue2 };
         });
-        if (startedAt && endedAt) await this.observeCheckpointMetrics({
-          run: verified,
-          stage: "checkpoint",
-          scope,
-          startedAt,
-          endedAt,
-          elapsedMs,
-          exitCode: result.exitCode,
-          stdout: result.stdout
-        });
+        const { verified, source, storageIssue } = attempt;
+        if (verified === run) return { ...run, checkpoint: checkpointStatus(run, source) };
         const reported = await this.retainedStorageResult(verified, verified, "checkpoint");
         return {
           ...reported,
-          checkpoint: checkpointStatus(verified, after),
+          checkpoint: checkpointStatus(verified, source),
           ...storageIssue ? { storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : {}
         };
       }
       async prove(intentId) {
         await this.assertFrozenScope(intentId);
-        const current = await this.run(intentId);
-        if (isPendingPlanReview(current)) {
-          if (!this.probe || !current.committedState) throw new Error("HITL requires recorded source proof");
-          await this.assertCommitted(current);
-          return current;
+        let run = await this.run(intentId);
+        if (isPendingPlanReview(run)) {
+          await this.releaseSettledProofProducer(run, digest7("worktree-mutation\0" + run.runId));
+          if (!this.probe || !run.committedState) throw new Error("HITL requires recorded source proof");
+          await this.assertCommitted(run);
+          return run;
         }
-        if (current.phase === "complete" && current.status === "green") return this.finalizeCompletion(intentId);
-        if (current.phase === "prove" && current.status !== "running" && current.status !== "red")
-          throw new Error("proof requires an active running or red run");
-        const repairFence = current.phase === "prove" ? await this.proofSourceRepairFence(current) : void 0;
-        try {
-          const attempted = await this.withOutputProducer(current, (authority) => this.proveAttempt(intentId, repairFence, authority));
-          const storageIssue = attempted.storage_compaction;
-          const final = attempted.phase === "complete" ? await this.finalizeCompletion(intentId) : await this.retainedStorageResult(attempted, attempted, "checkpoint");
-          return storageIssue ? { ...final, storage_compaction: { ...final.storage_compaction, ...storageIssue } } : final;
-        } catch (error2) {
-          if (error2 instanceof ProofSourceDivergenceError) {
-            const latest2 = await this.run(intentId), expected = error2.fence;
-            if (latest2.phase !== "prove" || latest2.status !== current.status || latest2.runId !== expected.runId || latest2.revision !== expected.runRevision || digest7(JSON.stringify(latest2.committedState)) !== expected.committedStateSha256 || (latest2.activationToken ?? latest2.operationToken) !== expected.activationToken)
-              throw new Error("Captain run changed concurrently; source repair was not authorized", { cause: error2 });
-            const actual = await this.proofSourceRepairFence(latest2);
-            if (JSON.stringify(actual) !== JSON.stringify(expected))
-              throw new Error("Captain source repair lease generation or activation changed", { cause: error2 });
-            await this.update({ ...latest2, phase: "implement", status: "red", evidence: [
-              ...latest2.evidence,
-              { kind: "proof_error", messageSha256: digest7(error2.message), repairRequired: true, head: latest2.committedState.head }
-            ] });
-            throw new Error(`${error2.message}; run returned to implement for repair`, { cause: error2 });
+        if (run.phase === "complete" && run.status === "green") {
+          await this.releaseSettledProofProducer(run, digest7("worktree-mutation\0" + run.runId));
+          return this.finalizeCompletion(intentId);
+        }
+        if (run.status === "paused") throw new Error("proof requires an active running or red run; resume the owned run before proving its candidate");
+        if (run.phase === "implement" && (run.status === "running" || run.status === "red"))
+          run = await this.resumeFailedProof(run);
+        this.phase(run, "prove");
+        if (run.status !== "running" && run.status !== "red") throw new Error("proof requires an active running or red run");
+        if (!this.probe || !run.committedState) throw new Error("source-state probe is required");
+        const scopes = proofScopes(run);
+        for (const scope of scopes) {
+          if (!run.policy.commands[scope]) throw new Error(scope + " proof command is required");
+          const role = proofArtifactRole(scope);
+          if (role && !run.policy.artifactPaths?.[role]) throw new Error(role + " artifact is required by trusted policy");
+        }
+        const invocationId = this.hooks?.metrics ? randomUUID3() : void 0;
+        const artifacts = {};
+        const reused = [];
+        let storageIssue;
+        for (const scope of scopes) {
+          const current2 = run;
+          const result = await this.withProofStep(current2, async (source, assertOwner, producerAuthority, assertSource, producerGeneration) => {
+            const inputArtifacts = await this.proofInputs(current2, scope);
+            const reuse = await this.reusableProofScope(current2, source, scope, inputArtifacts);
+            if (reuse) {
+              await assertOwner();
+              return { run: current2, artifact: reuse.artifact, reuse: reuse.evidence };
+            }
+            return this.runProofScope(current2, source, scope, inputArtifacts, assertOwner, assertSource, producerAuthority, invocationId, producerGeneration);
+          });
+          run = result.run;
+          storageIssue ??= result.storageIssue;
+          const role = proofArtifactRole(scope);
+          if (role && result.artifact) artifacts[role] = result.artifact;
+          if (result.reuse) reused.push(result.reuse);
+          if (run.phase === "implement" && run.status === "red") throw new Error(scope + " proof failed; run returned to implement for repair");
+        }
+        const current = run;
+        const awaitingReview = Boolean(current.policy.hitlChecks?.length);
+        const completed = await this.withProofStep(current, async (source, assertOwner, _authority, assertSource, producerGeneration) => {
+          for (const [role, artifact] of Object.entries(artifacts)) {
+            const finalHash = await hashPath(await safeArtifact(current.worktreePath, artifact.path));
+            if (finalHash !== artifact.sha256) throw new Error(role + " artifact changed after its producing proof command");
           }
-          const latest = await this.run(intentId);
-          if (latest.phase === "prove" && latest.runId === current.runId && latest.revision === current.revision && latest.status === current.status) await this.update({ ...latest, evidence: [
-            ...latest.evidence,
-            { kind: "proof_error", messageSha256: digest7(String(error2.message)) }
+          await assertOwner();
+          await assertSource();
+          return this.update({
+            ...current,
+            phase: awaitingReview ? "hitl" : "complete",
+            status: awaitingReview ? "running" : "green",
+            evidence: [
+              ...current.evidence,
+              ...reused,
+              { kind: "artifacts", artifacts },
+              { kind: "proof_passed", head: source.head, tree: source.tree, ...producerGeneration ? { producerGeneration } : {} }
+            ]
+          });
+        });
+        if (!awaitingReview) await this.hooks?.afterRunCompleted?.(completed);
+        const final = completed.phase === "complete" ? await this.finalizeCompletion(intentId) : await this.retainedStorageResult(completed, completed, "checkpoint");
+        return storageIssue ? { ...final, storage_compaction: { ...final.storage_compaction, ...storageIssue } } : final;
+      }
+      async resumeFailedProof(run) {
+        const failed = await this.failedProofGate(run);
+        if (!failed) return run;
+        return this.withProofStep(run, async (source, assertOwner, _authority, _assertSource, producerGeneration) => {
+          await assertOwner();
+          await this.assertCommitted(run);
+          return this.update({ ...run, phase: "prove", status: "running", evidence: [
+            ...run.evidence,
+            {
+              kind: "proof_recovery_started",
+              head: source.head,
+              tree: source.tree,
+              failedRevision: failed.revision,
+              failedScope: failed.scope,
+              ...producerGeneration ? { producerGeneration } : {}
+            }
           ] });
+        });
+      }
+      async failedProofGate(run) {
+        const checkpoint = checkpointCommit(run), source = run.committedState;
+        if (!this.probe || !source || source.status || !checkpoint || checkpoint.kind !== "final_candidate" || checkpoint.head !== source.head || checkpoint.tree !== source.tree || run.accountedCommit || run.continuityState || run.preparedMerges?.some((merge2) => merge2.preMergeHead === source.head)) return;
+        let next = run;
+        while (next.revision > 0) {
+          const prev = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", run.intentId + "-" + (next.revision - 1));
+          if (next.previousRevisionSha256 !== digest7(JSON.stringify(prev)) || prev.runId !== run.runId || JSON.stringify(prev.committedState) !== JSON.stringify(source)) return;
+          if (prev.phase === "prove" && next.phase === "implement" && next.status === "red") {
+            if (JSON.stringify(next.evidence.slice(0, prev.evidence.length)) !== JSON.stringify(prev.evidence)) return;
+            const failure2 = next.evidence.slice(prev.evidence.length).at(-1);
+            if (!failure2 || failure2.kind !== void 0 || typeof failure2.scope !== "string" || typeof failure2.exitCode !== "number" || failure2.exitCode === 0 || !proofScopes(run).includes(failure2.scope) || failure2.commandSha256 !== digest7(run.policy.commands[failure2.scope] ?? "")) return;
+            return { revision: next.revision, scope: failure2.scope };
+          }
+          if (prev.phase !== "implement") return;
+          next = prev;
+        }
+      }
+      async proofInputs(run, scope) {
+        const inputs = {};
+        const scopes = proofScopes(run), index = scopes.indexOf(scope);
+        if (index < 0) return inputs;
+        for (const predecessor of scopes.slice(0, index)) {
+          const role = proofArtifactRole(predecessor);
+          const relative2 = role && run.policy.artifactPaths?.[role];
+          if (role && relative2) inputs[role] = await optionalHash(run.worktreePath, relative2);
+        }
+        return inputs;
+      }
+      async proofInputsMatch(run, scope, inputs, recorded, legacyCheckpoint) {
+        if (recorded !== void 0) return JSON.stringify(recorded) === JSON.stringify(inputs);
+        return Object.keys(inputs).length === 0 || legacyCheckpoint && await this.legacyTicketBuildsItsInputs(run, scope, inputs);
+      }
+      async legacyTicketBuildsItsInputs(run, scope, inputs) {
+        if (scope !== "ticket" || Object.keys(inputs).length !== 1 || !inputs.build) return false;
+        const match = /^npm --prefix ([A-Za-z0-9][A-Za-z0-9._/-]*) test$/.exec(run.policy.commands.ticket);
+        if (!match || match[1].split("/").some((part) => part === "." || part === "..") || run.policy.commands.build !== "npm --prefix " + match[1] + " run build" || !run.policy.artifactPaths?.build?.startsWith(match[1] + "/")) return false;
+        try {
+          const file = await safeArtifact(run.worktreePath, match[1] + "/package.json");
+          const manifest = JSON.parse(await readFile12(file, "utf8"));
+          return typeof manifest.scripts?.build === "string" && typeof manifest.scripts.test === "string" && /^npm run build && node scripts\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.mjs$/.test(manifest.scripts.test);
+        } catch (error2) {
+          if (error2.code === "ENOENT" || error2 instanceof SyntaxError) return false;
           throw error2;
         }
       }
-      async proveAttempt(intentId, repairFence, producerAuthority) {
-        const run = await this.run(intentId);
-        this.phase(run, "prove");
-        if (!this.probe || !run.committedState) throw new Error("source-state probe is required");
-        await this.assertCommitted(run, repairFence);
-        const scopes = proofScopes(run);
-        for (const scope of scopes) if (!run.policy.commands[scope]) throw new Error(`${scope} proof command is required`);
-        const bindings = { build: "build", "feature-smoke": "smoke", visual: "visual" }, before = {};
-        for (const [scope, role] of Object.entries(bindings)) if (scopes.includes(scope)) {
-          const relative2 = run.policy.artifactPaths?.[role];
-          if (!relative2) throw new Error(`${role} artifact is required by trusted policy`);
-          before[role] = await optionalHash(run.worktreePath, relative2);
-        }
-        const proof = [];
-        const artifacts = {};
-        let storageIssue;
-        const metricsInvocation = this.hooks?.metrics ? randomUUID3() : void 0;
-        for (const scope of scopes) {
-          const command = run.policy.commands[scope];
-          const checker = run.policy.releaseIntentChecker;
-          const measuring = this.hooks?.metrics;
-          const startedAt = measuring ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
-          const started = measuring ? performance.now() : 0;
-          const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent" ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker, run.worktreePath, [run.worktreePath, run.projectRoot]) : this.runner(command, run.worktreePath), producerAuthority);
-          const { result } = gate;
-          const measurement = startedAt ? {
-            stage: "proof",
+      async reusableProofScope(run, source, scope, inputArtifacts) {
+        if (!source.manifest || scope === "release-intent") return;
+        const commandSha256 = digest7(run.policy.commands[scope]);
+        const role = proofArtifactRole(scope);
+        const commit2 = run.evidence.filter((item) => item.kind === "commit" && item.head === source.head && item.tree === source.tree).at(-1);
+        const candidateCommit = commit2 ? run.evidence.lastIndexOf(commit2) : -1;
+        if (candidateCommit < 0) return;
+        const recovering = run.evidence.slice(candidateCommit + 1).some((item) => item.kind === "proof_recovery_started" && item.head === source.head && item.tree === source.tree);
+        for (let index = run.evidence.length - 1; index > candidateCommit; index--) {
+          const item = run.evidence[index];
+          if (item.scope !== scope || item.commandSha256 !== commandSha256) continue;
+          if (item.kind === void 0 && typeof item.exitCode === "number" && item.exitCode !== 0 && (!item.head || item.head === source.head && item.tree === source.tree)) return;
+          const checkpoint = recovering && item.kind === "checkpoint_verification" && item.checkpointKind === "final_candidate" && item.ticketFilter === void 0;
+          const proof = item.kind === void 0 && item.proofReceiptVersion === 1;
+          if (!checkpoint && !proof || item.head !== source.head || item.tree !== source.tree || item.sourceManifest !== source.manifest || (proof || item.productManifest !== void 0) && item.productManifest !== source.productManifest) continue;
+          if (item.exitCode !== 0) return;
+          if (!await this.proofInputsMatch(run, scope, inputArtifacts, item.inputArtifacts, checkpoint)) return;
+          const artifact = item.artifact;
+          if (role && (!artifact || artifact.path !== run.policy.artifactPaths?.[role] || artifact.producedBy !== scope || !/^[a-f0-9]{64}$/.test(artifact.sha256) || artifact.sha256 !== await optionalHash(run.worktreePath, artifact.path))) return;
+          return { artifact: role ? artifact : void 0, evidence: {
+            kind: "proof_reused",
             scope,
-            invocationId: metricsInvocation,
-            startedAt,
-            endedAt: (/* @__PURE__ */ new Date()).toISOString(),
-            elapsedMs: performance.now() - started,
-            exitCode: result.exitCode,
-            stdout: result.stdout
-          } : void 0;
-          storageIssue ??= gate.storageIssue;
-          proof.push({
-            scope,
-            commandSha256: digest7(command),
-            exitCode: result.exitCode,
-            ...run.policy.repositoryNative ? { head: run.committedState.head, tree: run.committedState.tree, recordedAt: (/* @__PURE__ */ new Date()).toISOString() } : {},
-            ...scope === "release-intent" ? {
-              checkerSha256: checker.sha256,
-              outputSha256: digest7(result.stdout + "\n" + result.stderr),
-              ..."summary" in result && result.summary ? { releaseIntent: result.summary } : {}
-            } : {}
-          });
-          if (result.exitCode !== 0) {
-            const failed = await this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, ...proof] });
-            if (measurement) await this.observeCheckpointMetrics({ run: failed, ...measurement });
-            throw new Error(`${scope} proof failed; run returned to implement for repair`);
-          }
-          await this.assertCommitted(run, repairFence);
-          if (measurement) await this.observeCheckpointMetrics({ run, ...measurement });
-          const role = bindings[scope];
-          if (role) {
-            const relative2 = run.policy.artifactPaths[role], absolute4 = await safeArtifact(run.worktreePath, relative2), after = await hashPath(absolute4);
-            if (role === "visual") await assertImage(absolute4);
-            artifacts[role] = { path: relative2, sha256: after, priorSha256: before[role], producedBy: scope };
-          }
+            commandSha256,
+            head: source.head,
+            tree: source.tree,
+            evidenceIndex: index,
+            receiptSha256: digest7(JSON.stringify(item))
+          } };
         }
-        for (const [role, item] of Object.entries(artifacts)) {
-          const finalHash = await hashPath(await safeArtifact(run.worktreePath, item.path));
-          if (finalHash !== item.sha256) throw new Error(`${role} artifact changed after its producing proof command`);
+      }
+      async runProofScope(run, source, scope, inputArtifacts, assertOwner, assertSource, producerAuthority, invocationId, producerGeneration) {
+        const command = run.policy.commands[scope], checker = run.policy.releaseIntentChecker;
+        const role = proofArtifactRole(scope);
+        const relative2 = role && run.policy.artifactPaths[role];
+        const priorSha256 = relative2 ? await optionalHash(run.worktreePath, relative2) : null;
+        await assertOwner();
+        const startedAt = invocationId ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
+        const started = invocationId ? performance.now() : 0;
+        const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent" ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker, run.worktreePath, [run.worktreePath, run.projectRoot]) : this.runner(command, run.worktreePath), producerAuthority);
+        const { result } = gate;
+        const measurement = startedAt ? {
+          stage: "proof",
+          scope,
+          invocationId,
+          startedAt,
+          endedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          elapsedMs: performance.now() - started,
+          exitCode: result.exitCode,
+          stdout: result.stdout
+        } : void 0;
+        let artifact;
+        if (result.exitCode === 0 && relative2) {
+          const absolute4 = await safeArtifact(run.worktreePath, relative2);
+          if (role === "visual") await assertImage(absolute4);
+          artifact = { path: relative2, sha256: await hashPath(absolute4), priorSha256, producedBy: scope };
         }
-        const awaitsReview = Boolean(run.policy.hitlChecks?.length);
-        const completed = await this.update({ ...run, phase: awaitsReview ? "hitl" : "complete", status: awaitsReview ? "running" : "green", evidence: [...run.evidence, ...proof, { kind: "artifacts", artifacts }, { kind: "proof_passed", head: run.committedState.head, tree: run.committedState.tree }] });
-        if (!awaitsReview) await this.hooks?.afterRunCompleted?.(completed);
-        return storageIssue ? { ...completed, storage_compaction: storageIssue } : completed;
+        if (result.exitCode === 0) {
+          await assertSource();
+          if (JSON.stringify(inputArtifacts) !== JSON.stringify(await this.proofInputs(run, scope)))
+            throw new Error(scope + " changed an artifact produced by an earlier proof scope");
+        }
+        await assertOwner();
+        const receipt = {
+          scope,
+          commandSha256: digest7(command),
+          exitCode: result.exitCode,
+          proofReceiptVersion: 1,
+          head: source.head,
+          tree: source.tree,
+          inputArtifacts,
+          ...source.manifest ? { sourceManifest: source.manifest } : {},
+          ...source.productManifest ? { productManifest: source.productManifest } : {},
+          ...run.policy.repositoryNative ? { recordedAt: (/* @__PURE__ */ new Date()).toISOString() } : {},
+          ...artifact ? { artifact } : {},
+          ...producerGeneration ? { producerGeneration } : {},
+          ...scope === "release-intent" ? {
+            checkerSha256: checker.sha256,
+            outputSha256: digest7(result.stdout + "\n" + result.stderr),
+            ..."summary" in result && result.summary ? { releaseIntent: result.summary } : {}
+          } : {}
+        };
+        const next = await this.update({
+          ...run,
+          ...result.exitCode === 0 ? {} : { phase: "implement", status: "red" },
+          evidence: [...run.evidence, receipt]
+        });
+        if (measurement) await this.observeCheckpointMetrics({ run: next, ...measurement });
+        return { run: next, artifact, storageIssue: gate.storageIssue };
+      }
+      async withProofStep(run, action3) {
+        return this.withOutputProducer(run, async (producerAuthority, assertLease, producerGeneration) => {
+          const fence = await this.proofSourceRepairFence(run);
+          const assertOwner = async () => {
+            await assertLease();
+            const latest = await this.run(run.intentId);
+            if (latest.revision !== run.revision || JSON.stringify(await this.proofSourceRepairFence(latest)) !== JSON.stringify(fence))
+              throw new Error("Captain proof ownership or lease generation changed concurrently");
+          };
+          try {
+            await assertOwner();
+            const assertSource = () => this.assertCommitted(run, fence);
+            const source = await assertSource();
+            const assertInputs = async () => {
+              const observed = await assertSource();
+              if (source.manifest !== observed.manifest || source.productManifest !== observed.productManifest)
+                throw new ProofSourceDivergenceError(fence);
+              return observed;
+            };
+            return await action3(source, assertOwner, producerAuthority, assertInputs, producerGeneration);
+          } catch (error2) {
+            const latest = await this.run(run.intentId);
+            if (latest.revision !== run.revision || latest.phase !== run.phase) {
+              if (error2 instanceof ProofSourceDivergenceError)
+                throw new Error("Captain run changed concurrently; source repair was not authorized", { cause: error2 });
+              throw error2;
+            }
+            if (latest.phase !== "prove") throw error2;
+            await assertOwner();
+            const repairRequired = error2 instanceof ProofSourceDivergenceError;
+            await this.update({
+              ...latest,
+              ...repairRequired ? { phase: "implement", status: "red" } : {},
+              evidence: [...latest.evidence, {
+                kind: "proof_error",
+                messageSha256: digest7(String(error2.message)),
+                ...repairRequired ? { repairRequired: true, head: latest.committedState.head } : {}
+              }]
+            });
+            if (repairRequired) throw new Error(error2.message + "; run returned to implement for repair", { cause: error2 });
+            throw error2;
+          }
+        });
       }
       async observeCheckpointMetrics(event) {
         try {
@@ -8188,6 +8423,7 @@ ${result.stderr}`) }] });
           if (repairFence) throw new ProofSourceDivergenceError(repairFence);
           throw new Error("proof source state diverged from the clean committed tree or ignored-input manifest");
         }
+        return current;
       }
       async assertCommitOperation(run, operation4) {
         if (!run.commitOperation || run.commitOperation.leaseId !== operation4.leaseId || run.commitOperation.leaseToken !== operation4.leaseToken || run.commitOperation.requestSha256 !== operation4.requestSha256) throw new Error("Captain commit operation lease ownership diverged from the signed run");
@@ -35034,6 +35270,7 @@ function createGitHubIssueProgressHost(dependencies) {
 
 // src/github-host-transport.ts
 init_task_evidence();
+var githubWorkflowPath = /^\.github\/workflows\/[A-Za-z0-9_.-]{1,120}\.ya?ml$/;
 var apiVersion = "2022-11-28";
 var requestTimeout = 3e4;
 var maxResponseBytes2 = 8 * 1024 * 1024;
@@ -35062,12 +35299,13 @@ var GitHubHostError = class extends Error {
     this.status = status;
   }
 };
-function runGh(args, input, limit) {
+function runGh(args, input, limit, signal) {
   return new Promise((resolve, reject) => {
     const child = spawn3("gh", args, {
       env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_PAGER: "cat" },
       stdio: ["pipe", "pipe", "ignore"],
-      windowsHide: true
+      windowsHide: true,
+      signal
     });
     const timer = setTimeout(() => {
       child.kill();
@@ -35098,8 +35336,8 @@ function runGh(args, input, limit) {
     });
   });
 }
-var runGhApi = async (args, input) => {
-  const { stdout, exitCode } = await runGh(args, input, maxResponseBytes2);
+var runGhApi = async (args, input, signal) => {
+  const { stdout, exitCode } = await runGh(args, input, maxResponseBytes2, signal);
   return { stdout: stdout.toString("utf8"), exitCode };
 };
 var runGhEvidence = (args) => runGh(args, void 0, maxEvidenceBytes + maxEvidenceHeaderBytes);
@@ -35215,10 +35453,12 @@ function readHttp(response) {
   if (!head || !separator) return { status: void 0, body: void 0 };
   const status = Number(head[1]);
   const body = response.slice(separator.index + separator[0].length);
+  const headers = response.slice(head[0].length, separator.index);
+  const rateLimited = /^x-ratelimit-remaining:[ \t]*0[ \t]*\r?$/im.test(headers) || status === 429 || status === 403 && (/^retry-after:/im.test(headers) || /rate limit/i.test(body));
   try {
-    return { status, body: JSON.parse(body) };
+    return { status, body: JSON.parse(body), rateLimited };
   } catch {
-    return { status, body: void 0 };
+    return { status, body: void 0, rateLimited };
   }
 }
 function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvidence) {
@@ -35229,7 +35469,7 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
       status
     );
   }
-  async function api(method, endpoint, body) {
+  async function api(method, endpoint, body, control) {
     const args = [
       "api",
       "--hostname",
@@ -35245,10 +35485,12 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
     ];
     if (body !== void 0) args.push("--input", "-");
     for (let attempt = 0; ; attempt++) {
-      const mayRetry = method === "GET" && attempt < 2;
+      const mayRetry = !control && method === "GET" && attempt < 2;
       let response;
+      control?.beforeRequest();
       try {
-        response = await invoke2(args, body === void 0 ? void 0 : JSON.stringify(body));
+        const input = body === void 0 ? void 0 : JSON.stringify(body);
+        response = control ? await invoke2(args, input, control.signal) : await invoke2(args, input);
       } catch (error2) {
         if (mayRetry && transientReadErrors.has(error2?.code ?? "")) {
           await delay(50 * 2 ** attempt);
@@ -35257,7 +35499,8 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
         if (method === "POST") throw new GitHubHostError("indeterminate", "GitHub publication outcome is uncertain.");
         throw method === "PUT" ? indeterminate() : new GitHubHostError("read", "GitHub authenticated read failed");
       }
-      const { status, body: result } = readHttp(response.stdout);
+      const { status, body: result, rateLimited } = readHttp(response.stdout);
+      if (rateLimited) control?.exhaustedRateLimit();
       if (status === (method === "POST" ? 201 : 200) && response.exitCode === 0 && result !== void 0) return result;
       if (method === "POST") {
         const refused = status !== void 0 && [400, 401, 403, 404, 409, 422].includes(status);
@@ -35278,13 +35521,47 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
       await delay(50 * 2 ** attempt);
     }
   }
-  async function repositoryMetadata(repository) {
+  async function repositoryMetadata(repository, control) {
     assertRepository(repository);
     const endpoint = "/repos/" + repository.fullName;
-    const metadata2 = object5(await api("GET", endpoint), "GitHub returned invalid repository metadata");
+    const metadata2 = object5(await api("GET", endpoint, void 0, control), "GitHub returned invalid repository metadata");
     const hostRepository = repositoryFromHost(metadata2);
     assert2(sameRepository4(hostRepository, repository), "GitHub repository differs from its trusted repository identity");
     return { endpoint, metadata: metadata2 };
+  }
+  async function openActionsRepository(repository, control) {
+    const { endpoint } = await repositoryMetadata(repository, control);
+    const runs = endpoint + "/actions/runs";
+    const get = (resource) => api("GET", resource, void 0, control);
+    const run = (id6) => {
+      assertNumber(id6);
+      return runs + "/" + id6;
+    };
+    const attempt = (id6, number3) => {
+      assertNumber(number3);
+      return run(id6) + "/attempts/" + number3;
+    };
+    const pages = (page, perPage) => {
+      assertNumber(page);
+      assertNumber(perPage);
+      assert2(page <= 100 && perPage <= 100, "Actions pagination exceeds the read bound");
+      return { per_page: String(perPage), page: String(page) };
+    };
+    return {
+      listRuns(start, end, page, perPage) {
+        const utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+        assert2(utc.test(start) && utc.test(end) && start < end, "Invalid Actions creation window");
+        return get(runs + "?" + new URLSearchParams({ created: start + ".." + end, ...pages(page, perPage) }));
+      },
+      readRun: (id6) => get(run(id6)),
+      readAttempt: (id6, number3) => get(attempt(id6, number3)),
+      listJobs: (id6, number3, page, perPage) => get(attempt(id6, number3) + "/jobs?" + new URLSearchParams(pages(page, perPage))),
+      listArtifacts: (id6, page, perPage) => get(run(id6) + "/artifacts?" + new URLSearchParams(pages(page, perPage))),
+      readWorkflowDefinition(path60, revision2) {
+        assert2(githubWorkflowPath.test(path60) && oidPattern.test(revision2), "Actions workflow definition needs an exact path and revision");
+        return get(endpoint + "/contents/" + path60 + "?ref=" + revision2);
+      }
+    };
   }
   async function verifyRepository(repository) {
     assertRepository(repository);
@@ -35524,6 +35801,7 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
   }
   const readProject2 = createGitHubNativeProjectReader(invoke2);
   return {
+    openActionsRepository,
     readPullRequest,
     readTopicHead,
     tasks: { readIssue, readProject: readProject2, readPolicyBlob },
@@ -46260,7 +46538,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.22.5" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.23.5" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -46934,7 +47212,7 @@ async function startCaptainMcp() {
     const run = await store.adjudicateCompatibility(intent_id, { choice, actor, humanFeedback: human_feedback, allFindings: all_findings, reportDigest: report_digest, findingDigest: finding_digest, reviewedRevision: reviewed_revision, compatibilityBase: compatibility_base });
     return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run) };
   }));
-  server.registerTool("captain_prove", { description: "Run trusted scoped proof commands and bind trusted-policy build, smoke, and optional visual artifacts.", inputSchema: { intent_id: external_exports.string() } }, async (args) => guarded(async () => {
+  server.registerTool("captain_prove", { description: "Run captured proof on the exact signed candidate. After a failed proof gate, recover the unchanged candidate using applicable signed receipts and run outstanding checks.", inputSchema: { intent_id: external_exports.string() } }, async (args) => guarded(async () => {
     const run = await store.prove(args.intent_id);
     invalidateRepositoryContinuity(dataRoot, run.commonGitDir);
     const draft = await refreshTaskDraft(dataRoot, store, run, {

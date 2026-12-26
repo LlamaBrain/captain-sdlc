@@ -5,7 +5,9 @@ actually loads, such as `AGENTS.md` or `CLAUDE.md`. Supply the repository-specif
 references. Use the [installation guide](plugins/captain-sdlc/README.md#installation)
 to verify the compatible plugin, skills, tools and hooks in that client. Use the
 [OpenCode adapter guide](plugins/captain-sdlc/README.md#opencode-first-class-adapter)
-when that adapter is the configured entry point.
+when that adapter is the configured entry point. Use the
+[quota-aware verification runbook](plugins/captain-sdlc/docs/quota-aware-verification.md)
+when selecting checks or scheduling hosted verification.
 
 ## Consumer root guidance
 

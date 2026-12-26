@@ -4,6 +4,8 @@
 
 ### Added
 
+- Discover bounded hosted Actions inefficiencies, preserve exact proof context, and prepare scoped reconciliation proposals (v0.23.0).
+
 - Stage and verify bounded task evidence in Git, recover interrupted custody, publish approved issue checkpoint updates, link authorized GitHub Project items, and resolve historical Taskout and Flay keys from approved Git lineage (v0.22.0).
 
 - Collect metrics from configured Captain checkpoints, report incremental history, and verify portable evidence bundles (v0.21.0).
@@ -17,6 +19,8 @@
 - Verify meaningful local checkpoint commits at their exact revision before authorized draft publication, and retain checkpoint status through pause and resume (v0.19.0).
 
 ### Changed
+
+- Link the canonical enforcement skill and consumer example to quota-aware verification guidance (v0.23.5).
 
 - Reconcile Captain's installed agent guidance, captured proof instructions, and consumer adoption under CAP-DOC-FWD (v0.22.5).
 
@@ -33,6 +37,14 @@
 - Retain the signed merge changelog for temporary stray-file preservation (v0.12.1).
 
 ### Fixed
+
+- Preserve prepared-commit diagnostics by admitting only signed failed final proof for recovery (v0.23.4).
+
+- Bind dependent proof inputs and project each signed execution from its original attempt (v0.23.3).
+
+- Recover signed final proof on the same candidate and reuse applicable passing verification after a failed gate (v0.23.2).
+
+- Respect conflicting provider workflow and pull-request evidence, pin reconciliation policy revisions, and retain combined safeguards through proposal resume (v0.23.1).
 
 - Allow authorized pre-intent discovery through the installed diagnostics CLI and operator MCP, report unavailable inventories explicitly, and inspect historical signed evidence without repair writes (v0.22.1).
 - Integrate the verified task lookup and native Windows retirement fixture fixes with task continuity (v0.19.2).
