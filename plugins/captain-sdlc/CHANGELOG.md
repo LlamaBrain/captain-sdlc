@@ -34,6 +34,12 @@
 
 ### Fixed
 
+- Preserve prepared-commit diagnostics by admitting only signed failed final proof for recovery (v0.23.4).
+
+- Bind dependent proof inputs and project each signed execution from its original attempt (v0.23.3).
+
+- Recover signed final proof on the same candidate and reuse applicable passing verification after a failed gate (v0.23.2).
+
 - Respect conflicting provider workflow and pull-request evidence, pin reconciliation policy revisions, and retain combined safeguards through proposal resume (v0.23.1).
 
 - Allow authorized pre-intent discovery through the installed diagnostics CLI and operator MCP, report unavailable inventories explicitly, and inspect historical signed evidence without repair writes (v0.22.1).

@@ -518,7 +518,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.23.1" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.23.4" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -992,7 +992,7 @@ server.registerTool("captain_adjudicate_compatibility", {
   const run = await store.adjudicateCompatibility(intent_id, { choice, actor, humanFeedback: human_feedback, allFindings: all_findings, reportDigest: report_digest, findingDigest: finding_digest, reviewedRevision: reviewed_revision, compatibilityBase: compatibility_base });
   return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run) };
 }));
-server.registerTool("captain_prove", { description: "Run trusted scoped proof commands and bind trusted-policy build, smoke, and optional visual artifacts.", inputSchema: { intent_id: z.string() } }, async (args) => guarded(async () => {
+server.registerTool("captain_prove", { description: "Run captured proof on the exact signed candidate. After a failed proof gate, recover the unchanged candidate using applicable signed receipts and run outstanding checks.", inputSchema: { intent_id: z.string() } }, async (args) => guarded(async () => {
   const run = await store.prove(args.intent_id);
   invalidateRepositoryContinuity(dataRoot, run.commonGitDir);
   const draft = await refreshTaskDraft(dataRoot, store, run, { progress: run.status === "green" ? "verified" : "verification-failed",
