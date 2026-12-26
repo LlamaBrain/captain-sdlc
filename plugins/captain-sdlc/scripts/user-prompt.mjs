@@ -6,7 +6,7 @@ import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCap
 import { formatIntentDisplay, newIntentDisplay, safeTaskTitle } from "../dist/intent-display.js";
 import { putAuthorizedOnceExact, readAuthorized, writeAuthorized } from "../dist/authority.js";
 import { recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-authorization.js";
-import { recordUserRequest, userRequestStatus } from "../dist/user-request.js";
+import { recordUserRequest, requestsTaskContinuation, userRequestStatus } from "../dist/user-request.js";
 import { recordUserRequestSource } from "../dist/user-request-source.js";
 import { git } from "../dist/workspace.js";
 import { activeRunForSession, latestRun } from "./authoritative-state.mjs";
@@ -15,10 +15,15 @@ import { repositoryIsGoverned, repositoryUsesLowStrictness } from "./governed-re
 
 let raw = ""; for await (const chunk of process.stdin) raw += chunk;
 const input = JSON.parse(raw || "{}"), prompt = input.prompt || input.user_prompt || "";
+const correctiveGoal = /^(?:\/goal\s+)?(?:fix|repair)\s+(?:it|captain(?:'s)? hooks?)[.!]?$/i.test(prompt.trim());
+const requestKind = input.request_kind ?? (correctiveGoal && /^\/goal\s/i.test(prompt.trim()) ? "goal" : undefined);
 const plannedTaskId = extractCaptainPlanTask(prompt), explicitResumeOf = extractCaptainResumeIntent(prompt);
 const promptRoot = path.resolve(input.cwd || process.cwd());
 const data = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA;
-if (!data) throw new Error("PLUGIN_DATA is required");
+if (!data || !input.session_id || !input.turn_id) {
+  emitContext("Captain could not bind this client turn. Check captain_runtime_identity and reconnect the client before implementation.");
+  process.exit(0);
+}
 if (!await hooksEnabled(data)) process.exit(0);
 const checkpointCadence = " Make an authorized local checkpoint before prolonged verification, intentional pause, or handoff. Verify its exact revision with captain_verify_checkpoint and continue the authorized draft. On resume, reconcile the existing checkpoint and draft first.";
 
@@ -26,12 +31,18 @@ let requestSource;
 async function captureSourceRecord(projectRoot) {
   requestSource = await recordUserRequestSource(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
     prompt, source: "UserPromptSubmit",
-    ...(input.request_kind === "goal" || input.request_kind === "instruction" ? { requestKind: input.request_kind } : {}) });
+    ...(requestKind === "goal" || requestKind === "instruction" ? { requestKind } : {}) });
   return requestSource;
 }
 const pathKey = value => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
 const outsideGit = error => error?.code === 128 && /not a git repository/i.test(error.stderr || "");
-async function repositoryContext(root) {
+const repositories = new Map();
+function repositoryContext(root) {
+  const key = pathKey(root);
+  if (!repositories.has(key)) repositories.set(key, inspectRepository(root));
+  return repositories.get(key);
+}
+async function inspectRepository(root) {
   // A hook can also run outside a checkout. Such a prompt has no repository-bound
   // task evidence; do not confuse an absent cwd with a missing Git executable.
   try { await stat(root); } catch (error) { if (error?.code === "ENOENT") return undefined; throw error; }
@@ -88,7 +99,7 @@ async function captureUserContext(binding, captureSource = true) {
       ...(requestSource ? { sourceRecordedAt: requestSource.recordedAt } : {}),
       ...(binding.taskId ? { taskId: binding.taskId } : {}),
       ...(binding.targetBranch ? { targetBranch: binding.targetBranch } : {}),
-      ...(input.request_kind === "goal" || input.request_kind === "instruction" ? { requestKind: input.request_kind } : {}) });
+      ...(requestKind === "goal" || requestKind === "instruction" ? { requestKind } : {}) });
     const request = await userRequestStatus(data, { projectRoot, intentId, sessionId: input.session_id });
     contexts.push("CAPTAIN USER REQUEST: " + JSON.stringify(request)
       + "\nRetain this original task context through supported preparation and recovery. Request evidence does not establish stopped ownership, HITL acceptance, or authority for another operation or target.");
@@ -101,7 +112,13 @@ function emitContext(context) {
   } }));
 }
 
-const activeRun = await activeRunForSession(data, input.session_id);
+let activeRun;
+try {
+  activeRun = await activeRunForSession(data, input.session_id);
+} catch {
+  emitContext("Captain could not verify this session's existing ownership. Use captain_doctor and captain_runtime_identity before resuming. Stop retrying this request until ownership is verified.");
+  process.exit(0);
+}
 if (activeRun && explicitResumeOf) throw new Error("Captain resume directive conflicts with the active run in this session");
 if (plannedTaskId && explicitResumeOf) throw new Error("Captain plan and resume directives cannot be combined");
 if (activeRun) await validateRepositoryBinding(activeRun);
@@ -123,8 +140,16 @@ try {
     try { await readAuthorized(data, "begin-activated", operation.operationToken); }
     catch (error) { if (error?.code !== "ENOENT") throw error; pending.push(operation); }
   }
-} catch (error) { if (error?.code !== "ENOENT") throw error; }
-if (pending.length > 1) throw new Error("multiple incomplete Captain begin operations exist for this session");
+} catch (error) {
+  if (error?.code !== "ENOENT") {
+    emitContext("Captain could not verify pending Begin operations. Use captain_runtime_identity and captain_doctor to check the authority before resuming.");
+    process.exit(0);
+  }
+}
+if (pending.length > 1) {
+  emitContext("Multiple incomplete Begin operations exist for this session. Use captain_doctor and captain_begin_diagnose to identify their owners.");
+  process.exit(0);
+}
 const pendingBegin = pending[0];
 if (pendingBegin) await validateRepositoryBinding(pendingBegin);
 
@@ -163,9 +188,10 @@ if (lowStrictness) {
   process.exit(0);
 }
 
-const implementationRequired = governed && (classifyImplementationIntent(prompt) || Boolean(activeRun) || Boolean(pendingBegin));
+const implementationRequired = governed && (correctiveGoal || classifyImplementationIntent(prompt)
+  || Boolean((activeRun || pendingBegin) && requestsTaskContinuation(prompt)));
 await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired });
-if (!implementationRequired) { emitContext(await captureUserContext(undefined, governed)); process.exit(0); }
+if (!implementationRequired) { emitContext(await captureUserContext(existingBinding, governed)); process.exit(0); }
 if (pendingBegin) {
   await writeAuthorized(data, "begin-turn-resumes", pendingBegin.operationToken, {
     schemaVersion: 1, operationToken: pendingBegin.operationToken, intentId: pendingBegin.intentId,
@@ -248,7 +274,8 @@ const instruction = resumeOf
   ? "Resume Captain run " + resumeOf + " by calling captain_resume_implementation with resume_intent_id=" + intentId
     + " before mutation." + (resumedRun ? " Its canonical worktree is " + resumedRun.worktreePath + "." : "")
   : "Before mutation, call captain_begin_implementation with intent_id=" + intentId
-    + ", the user's objective, project_root=" + record.projectRoot + ", and task_id=" + plannedTaskId + ". "
+    + ", the user's objective, project_root=" + record.projectRoot
+    + (plannedTaskId ? ", and task_id=" + plannedTaskId : "") + ". "
     + (targetBranch ? "The signed target is " + targetBranch + " at " + targetOid + ". " : "")
     + "The trusted repository policy owns feature/pre-release and visual requirements.";
 emitContext("CAPTAIN SDLC ENFORCEMENT: " + instruction

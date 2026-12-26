@@ -14,6 +14,7 @@ export type MutationInput = {
     command?: string;
     intentId?: string;
     diagnosticsScript?: string;
+    codexExecutable?: string;
 };
 export declare function mutationDecision(input: MutationInput): {
     allow: boolean;
