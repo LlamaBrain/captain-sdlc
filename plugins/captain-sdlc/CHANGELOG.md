@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Restore prompt startup and read-only diagnostics when historical documentation records use an older schema. Bind corrective goals to their client turn and report permit recovery steps (DF-009, v0.24.3).
+
 - Verify the required promotion jobs from the same GitHub check suite (v0.24.2).
 - Preserve upstream text formatting in the combined release candidate (v0.24.1).
 

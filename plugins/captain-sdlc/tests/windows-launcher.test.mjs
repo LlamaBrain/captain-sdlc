@@ -67,6 +67,14 @@ test('Codex hook groups route every Windows hook through the hidden launcher', (
   }
 });
 
+test('DF-009 registered Windows hook accepts shell_command inspection before Begin', () => {
+  const result = runRegisteredMutationHook(JSON.stringify({
+    cwd: root, tool_name: 'shell_command', tool_input: { command: 'git status --short --branch' },
+  }));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+});
+
 test('actual mutation hook still denies mutations without a permit', () => {
   const result = runRegisteredMutationHook(JSON.stringify({
     cwd: path.join(root, 'nonexistent-repository'), tool_name: 'apply_patch', tool_input: { command: '*** Add File: example.txt' }

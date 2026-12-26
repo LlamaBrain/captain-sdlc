@@ -19,7 +19,7 @@ import { prepareScopeOutputs, type OutputRetention } from "./output-retention.js
 import { captureProducerOutputs, retainedStorageOptions, type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport, type StorageCheckpoint } from "./lifecycle-storage.js";
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
 import { assertDocumentationScope, captureDocumentationScope, type DocumentationScope } from "./documentation-scope.js";
-import { assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
+import { assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
 import { namedIntentBranch } from "./intent-display.js";
 import type { RepositoryNativePolicy } from "./repository-native-policy.js";
 export type Profile = "low" | "feature" | "pre-release";
@@ -958,7 +958,8 @@ export class LifecycleStore {
   }
   async handoffs(): Promise<PauseHandoff[]> { let names: string[] = []; try { names = await readdir(path.join(this.dataRoot, "pause-handoffs")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } return (await Promise.all(names.filter(name => name.endsWith(".json")).map(name => this.load<PauseHandoff>("pause-handoffs", name.slice(0, -5))))).sort((left, right) => right.revision - left.revision); }
   async linkBlocker(blockedIntentId: string, blockerIntentId: string): Promise<BlockerLink> { const blocked = await this.run(blockedIntentId), blocker = await this.run(blockerIntentId); if (blocked.status !== "paused" || blocker.status === "green" || !samePath(blocked.projectRoot, blocker.projectRoot)) throw new Error("blocker link requires a paused parent and an active same-project blocker"); const candidate: BlockerLink = { schemaVersion: 1, blockedIntentId: blocked.intentId, blockerIntentId: blocker.intentId, blockedRunId: blocked.runId, blockerRunId: blocker.runId, projectRoot: blocked.projectRoot, createdAt: new Date().toISOString() }, link = await putAuthorizedOnceExact(this.dataRoot, "blocker-links", `${blocked.intentId}-${blocker.intentId}`, candidate); const handoff = (await this.handoffs()).find(candidate => candidate.intentId === blocked.intentId && candidate.planPath); if (handoff?.planPath) await this.projectPlanState(blocked, handoff.planPath, { status: "blocked", phase: handoff.phaseLabel ?? blocked.phase, handoff: `${handoff.intentId}-${handoff.revision}`, blocker: blockerIntentId, next: handoff.nextSteps }); return link; }
-  async doctor(commonGitDir?: string): Promise<{ pausedHandoffs: PauseHandoff[]; activeRuns: Array<Pick<Run, "intentId" | "sessionId" | "turnId" | "status" | "phase" | "worktreePath" | "branch" | "projectRoot" | "taskId">> }> {
+  async doctor(commonGitDir?: string, mode: "strict" | "diagnostic" = "strict") {
+    const gaps: Array<{ intent_id: string; code: string; next_action: string }> = [];
     const handoffs = await this.handoffs();
     let names: string[] = [];
     try { names = await readdir(path.join(this.dataRoot, "run-revisions")); }
@@ -969,11 +970,23 @@ export class LifecycleStore {
         const initial = await readAuthorizedReadOnly<Run>(this.dataRoot, "run-revisions", `${safeId(id)}-0`);
         if (typeof initial.commonGitDir === "string" && initial.commonGitDir && !samePath(initial.commonGitDir, commonGitDir)) return;
       }
-      return this.run(id);
+      if (mode === "strict") return this.run(id);
+      try {
+        // Historical documentation formats can prove completed ownership only.
+        // Keep execution, lease recovery and all scoped lifecycle checks strict.
+        const run = await this.interruptionRunReadOnly(id, false, assertHistoricalOwnershipRunRevisionTransition);
+        if (!isSupportedRunSchema(run) && (run.status !== "green" || isPendingPlanReview(run)))
+          throw new Error("Unsupported active run schema");
+        return run;
+      } catch (error) {
+        gaps.push({ intent_id: id, code: /schema/i.test((error as Error).message) ? "unsupported_schema" : "unverified_run",
+          next_action: "Check captain_runtime_task_compatibility with the original authority before resuming this task." });
+      }
     }))).filter((run): run is Run => Boolean(run));
     const scoped = new Set(runs.map(run => run.intentId));
     return {
-      pausedHandoffs: commonGitDir ? handoffs.filter(handoff => scoped.has(handoff.intentId)) : handoffs,
+      ...(gaps.length ? { coverage_gaps: gaps.sort((a, b) => a.intent_id.localeCompare(b.intent_id)) } : {}),
+      pausedHandoffs: commonGitDir || gaps.length ? handoffs.filter(handoff => scoped.has(handoff.intentId)) : handoffs,
       activeRuns: runs.filter(run => run.status !== "green" || isPendingPlanReview(run)).map(run => ({
         intentId: run.intentId, sessionId: run.sessionId, turnId: run.turnId, status: run.status, phase: run.phase,
         worktreePath: run.worktreePath, branch: run.branch, projectRoot: run.projectRoot,
@@ -1941,7 +1954,7 @@ export class LifecycleStore {
     return this.interruptionRunReadOnly(intentId, true);
   }
 
-  private async interruptionRunReadOnly(intentId: string, allowLegacy = false): Promise<Run> {
+  private async interruptionRunReadOnly(intentId: string, allowLegacy = false, validate = assertRunRevisionTransition): Promise<Run> {
     const id = safeId(intentId), prefix = `${id}-`;
     const list = (bucket: string) => readdir(path.join(this.dataRoot, bucket)).catch(error => {
       if (allowLegacy && error.code === "ENOENT") return [];
@@ -1966,7 +1979,7 @@ export class LifecycleStore {
       const watermark = await readAuthorizedReadOnly<any>(this.dataRoot, "run-watermarks", `${id}-${index}`);
       if (current.intentId !== intentId || current.revision !== index || current.previousRevisionSha256 !== (previous ? digest(JSON.stringify(previous)) : undefined) ||
           watermark.intentId !== intentId || watermark.runId !== current.runId || watermark.revision !== index || watermark.runSha256 !== digest(JSON.stringify(current))) throw new Error("signed run interruption revision binding is invalid");
-      assertRunRevisionTransition(previous, current);
+      validate(previous, current);
       previous = current;
     }
     const watermarks = await readdir(path.join(this.dataRoot, "run-watermarks"));

@@ -73,6 +73,42 @@ async function begin(f: Awaited<ReturnType<typeof fixture>>, intentId: string, t
     commonGitDir: path.join(f.projectRoot, ".git"), gitDir: f.gitDir, policy });
 }
 
+test("DF-009 a corrective goal binds the hook session and turn and supplies a usable Begin intent", async t => {
+  const f = await fixture(t);
+  const input = { cwd: f.projectRoot, session_id: "client", turn_id: "repair", prompt: "/goal fix it" };
+  const result = await hook(f.data, input);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.context, /captain_begin_implementation/);
+  const [intent] = await records(f.data, "intents");
+  assert.equal(intent.sessionId, input.session_id);
+  assert.equal(intent.turnId, input.turn_id);
+  assert.ok(intent.sourceRequestId);
+  assert.equal((await begin(f, intent.intentId)).phase, "tdd_red");
+  const [request] = await records(f.data, "user-requests");
+  assert.equal(request.decision, "expressed");
+  const question = await hook(f.data, { ...input, turn_id: "chat", prompt: "What is the current status?" });
+  assert.equal(question.code, 0, question.stderr);
+  assert.doesNotMatch(question.context, /captain_resume_implementation/);
+  assert.equal((await records(f.data, "intents")).length, 1);
+  assert.equal((await readAuthorized<any>(f.data, "turns", "client-chat")).implementationRequired, false);
+  const continuation = await hook(f.data, { ...input, turn_id: "next", prompt: "continue" });
+  assert.match(continuation.context, /captain_resume_implementation/);
+});
+
+test("DF-009 a missing turn or a broken pending Begin retains diagnostics without a new intent", async t => {
+  const f = await fixture(t);
+  const input = { cwd: f.projectRoot, session_id: "s", prompt: "/goal fix it" };
+  const missing = await hook(f.data, input);
+  assert.match(missing.context, /captain_runtime_identity/);
+  await mkdir(path.join(f.data, "begin-operations"), { recursive: true });
+  await writeFile(path.join(f.data, "begin-operations", "damaged.json"), "{");
+  const broken = await hook(f.data, { ...input, turn_id: "broken" });
+  assert.equal(broken.code, 0, broken.stderr);
+  assert.match(broken.context, /captain_doctor/);
+  assert.doesNotMatch(broken.context, /captain_begin_implementation/);
+  assert.equal((await records(f.data, "intents")).length, 0);
+});
+
 test("new prompt intent captures exact human objective and task context alongside operation approval", async t => {
   const f = await fixture(t);
   const prompt = "Fix consent replay.\r\nRun the focused tests.\r\ncommit it\r\n[Captain plan: CONSENT]";

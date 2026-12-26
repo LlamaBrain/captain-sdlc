@@ -21,6 +21,54 @@ test("read-only tools remain available before Captain begins", () => {
   assert.equal(mutationDecision({ toolName: "exec_command", cwd: "C:/repo", sessionId: "s", permit: null, command: "Get-Content -Raw 'C:\\repo\\SKILL.md'" }).allow, true);
 });
 
+test("DF-009 admits bounded pre-Begin inspection and rejects compound or write-capable commands", () => {
+  const input = { cwd: "C:/repo", sessionId: "fresh", permit: null };
+  for (const toolName of ["Bash", "exec_command", "shell_command"]) {
+    for (const command of [
+      "git status --short --branch", "git --no-optional-locks status --short --branch",
+      "git log -12 --oneline", "git log --oneline -n 5",
+      "Get-Content README.md", "Get-Content -Path ./docs/intro.md -Raw",
+      "Get-Content -LiteralPath 'docs/project notes.md' -TotalCount 20",
+    ]) {
+      assert.equal(mutationDecision({ ...input, toolName, command }).allow, true, command);
+    }
+    for (const command of [
+      "git status --short --branch; git add .", "git status --branch\ngit commit",
+      "git log --oneline --output=notes", "git log -1 --ext-diff", "git -c core.pager=other log",
+      "Get-Content README.md > copy", "Get-Content -Path $(Set-Content x y)",
+      "Get-Content -LiteralPath 'x' | Set-Content y", "Get-Content a -OutVariable changed",
+    ]) {
+      assert.equal(mutationDecision({ ...input, toolName, command }).allow, false, command);
+    }
+  }
+  for (const toolName of ["mcp__codex_tui__list_threads", "mcp__codex_tui__read_thread",
+    "mcp__captain_sdlc__captain_begin_diagnose", "mcp__captain_sdlc__captain_session_interruption_status"]) {
+    assert.equal(mutationDecision({ ...input, toolName }).allow, true, toolName);
+  }
+  for (const toolName of ["mcp__codex_tui__send_message_to_thread", "mcp__other__read_thread",
+    "mcp__codex_tui__read_thread_write", "mcp__other__captain_begin_diagnose", "apply_patch"]) {
+    assert.equal(mutationDecision({ ...input, toolName }).allow, false, toolName);
+  }
+});
+
+test("DF-009 activation probes bind the installed script, profile and trusted host", () => {
+  const profile = path.resolve("operator").replaceAll("\\", "/");
+  const workspace = path.resolve("trusted").replaceAll("\\", "/");
+  const scripts = profile + "/plugins/cache/personal/captain-sdlc/0.24.3/scripts";
+  const cli = scripts + "/release-activation.mjs";
+  const host = profile + "/bin/codex.exe";
+  const input = { cwd: workspace, sessionId: "fresh", permit: null, toolName: "shell_command",
+    diagnosticsScript: scripts + "/repository-diagnostics.mjs", codexExecutable: host };
+  const identity = `node "${cli}" identity`;
+  const verify = `node "${cli}" verify --profile "${profile}" --codex "${host}" --workspace "${workspace}" --cli "${cli}" --qualification "${workspace}/qualification.json"`;
+  for (const command of [identity, verify]) assert.equal(mutationDecision({ ...input, command }).allow, true);
+  for (const command of [identity + " --output file", verify + " --output file", verify.replace(host, "unknown.exe"),
+    verify.replace("verify", "install"), verify.replace("--cli", "--source"), verify + " --codex other",
+    verify.replace("trusted", "other"), identity.replace("activation", "other"), identity + " && git add ."]) {
+    assert.equal(mutationDecision({ ...input, command }).allow, false, command);
+  }
+});
+
 test("fresh sessions can invoke only the installed diagnostics CLI with literal read arguments", () => {
   const cwd = path.resolve("fixture repo");
   const diagnosticsScript = path.resolve("installed plugin/scripts/repository-diagnostics.mjs").replaceAll("\\", "/");
