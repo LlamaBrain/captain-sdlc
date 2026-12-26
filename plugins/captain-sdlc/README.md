@@ -289,6 +289,9 @@ the full package and merge smokes. The development check appears as
 
 ## Installation
 
+For a qualified release, use the [release activation runbook](docs/release-activation.md)
+to verify the designated Codex profile and capture operational acceptance.
+
 New worktrees use bounded generated output slots and automatic cleanup after a
 completed merge. This applies to ordinary projects as well as runtime-enrolled
 repositories. See the [worktree storage skill](skills/worktree-storage/SKILL.md)

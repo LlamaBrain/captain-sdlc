@@ -51,6 +51,34 @@ async function checkpointFixture(t: import("node:test").TestContext, hooks?: Lif
     gate(code: number, sideEffect?: () => void | Promise<void>) { exitCode = code; onRun = sideEffect; } };
 }
 
+test("runtime compatibility authenticates retained work and refuses unsupported revisions without writing", async t => {
+  const f = await checkpointFixture(t);
+  const snapshot = async () => Promise.all(["run-revisions", "lease-revisions"].map(async bucket => {
+    const names = (await readdir(path.join(f.data, bucket))).sort();
+    return Promise.all(names.map(name => readFile(path.join(f.data, bucket, name), "utf8")));
+  }));
+  const before = await snapshot();
+  const otherRuntime = new LifecycleStore(f.data, async () => { throw new Error("Unexpected gate execution"); });
+  const retained = await otherRuntime.readRuntimeCompatibleRun(f.id);
+  assert.equal(retained.runId, f.started.runId);
+  assert.equal(retained.schemaVersion, 1);
+  assert.deepEqual(retained.policy, f.started.policy);
+  assert.ok(retained.sessionLeaseId);
+  assert.deepEqual(await snapshot(), before);
+
+  const previousRevisionSha256 = createHash("sha256").update(JSON.stringify(retained)).digest("hex");
+  const changed = { ...retained, revision: retained.revision + 1, schemaVersion: 3, previousRevisionSha256 };
+  const key = f.id + "-" + changed.revision;
+  await writeAuthorized(f.data, "run-revisions", key, changed);
+  await writeAuthorized(f.data, "run-watermarks", key, {
+    intentId: f.id, runId: retained.runId, revision: changed.revision, previousRevisionSha256,
+    runSha256: createHash("sha256").update(JSON.stringify(changed)).digest("hex")
+  });
+  const unsupported = await snapshot();
+  await assert.rejects(otherRuntime.readRuntimeCompatibleRun(f.id), /schema transition is invalid/);
+  assert.deepEqual(await snapshot(), unsupported);
+});
+
 test("signed phase checkpoint stores exact focused verification and reuses a passing receipt", async t => {
   const f = await checkpointFixture(t);
   await assert.rejects(f.store.verifyCheckpoint(f.id, f.source.head, "ticket"), /signed.*checkpoint/i);

@@ -2,7 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Verify the required promotion jobs from the same GitHub check suite (v0.24.2).
+- Preserve upstream text formatting in the combined release candidate (v0.24.1).
+
 ### Added
+
+- Qualify Captain packages, activate the designated Codex profile, and record fresh connected-runtime verification (v0.24.0).
 
 - Discover bounded hosted Actions inefficiencies, preserve exact proof context, and prepare scoped reconciliation proposals (v0.23.0).
 

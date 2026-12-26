@@ -8524,6 +8524,9 @@ ${result.stderr}`) }] });
         await releaseAuthorizedLeaseAtGeneration(this.dataRoot, run.sessionLeaseId, run.intentId, run.sessionLeaseToken, args.expectedSessionLeaseRevision, args.resourceGeneration);
         return putAuthorizedOnceExact(this.dataRoot, "session-interruption-results", this.interruptionSelectorId(args), handoff);
       }
+      async readRuntimeCompatibleRun(intentId) {
+        return this.interruptionRunReadOnly(intentId);
+      }
       async readHistoricalRun(intentId) {
         return this.interruptionRunReadOnly(intentId, true);
       }
@@ -31982,7 +31985,8 @@ var StdioServerTransport = class {
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import os8 from "node:os";
 import path59 from "node:path";
-import { randomUUID as randomUUID15 } from "node:crypto";
+import { createHash as createHash61, randomUUID as randomUUID15 } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay6 } from "node:timers/promises";
 
 // src/bookkeeping-finalization.ts
@@ -46527,6 +46531,8 @@ async function captainAbortMerge(store, { intent_id }, dependencies = mergeDepen
   return discarded;
 }
 async function startCaptainMcp() {
+  const loadedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const entrySha256 = "sha256:" + createHash61("sha256").update(readFileSync(fileURLToPath3(import.meta.url))).digest("hex");
   const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path59.join(process.env.CODEX_HOME || path59.join(os8.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
   const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
   const checkpointMetrics = createCheckpointObserver(process.env.CAPTAIN_METRICS_CONFIG, dataRoot);
@@ -46538,13 +46544,52 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.23.5" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.24.2" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
   };
   const reply = (value) => ({ content: [{ type: "text", text: JSON.stringify(value, null, 2) }], structuredContent: value });
   const guarded = (operation4) => operation4().then(reply).catch((error2) => ({ isError: true, content: [{ type: "text", text: error2.message }] }));
+  server.registerTool("captain_runtime_identity", {
+    description: "Identify this live Captain MCP process, its package and authority directory.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: { include_local_paths: external_exports.boolean().default(false) }
+  }, async ({ include_local_paths }) => guarded(async () => {
+    const { packageIdentity } = await import(new URL("../scripts/release-package.mjs", import.meta.url).href);
+    const identity3 = await packageIdentity(fileURLToPath3(new URL("..", import.meta.url)));
+    if (identity3.serverSha256 !== entrySha256) throw new Error("Captain package changed after this MCP process started. Reconnect to the qualified installation.");
+    const { root, ...fingerprints } = identity3;
+    return {
+      ...fingerprints,
+      pid: process.pid,
+      loadedAt,
+      ...include_local_paths ? { root, authorityRoot: path59.resolve(dataRoot) } : {}
+    };
+  }));
+  server.registerTool("captain_runtime_task_compatibility", {
+    description: "Check whether this runtime understands an existing signed task. Verify the retained revision chain without changing task ownership, policy or evidence.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: { intent_id: external_exports.string().regex(/^[A-Za-z0-9_-]+$/), project_root: external_exports.string().min(1) }
+  }, async ({ intent_id, project_root }) => guarded(async () => {
+    const actual = path59.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
+    const run = await store.readRuntimeCompatibleRun(intent_id);
+    const expected = path59.resolve(run.commonGitDir);
+    const matches2 = process.platform === "win32" ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
+    if (!matches2) throw new Error("Signed task belongs to a different repository");
+    return {
+      compatible: true,
+      intentId: run.intentId,
+      taskId: run.taskId,
+      runId: run.runId,
+      revision: run.revision,
+      schemaVersion: run.schemaVersion,
+      phase: run.phase,
+      status: run.status,
+      worktree: run.worktreePath,
+      policySha256: createHash61("sha256").update(JSON.stringify(run.policy)).digest("hex")
+    };
+  }));
   server.registerTool("captain_record_external_retirement", {
     description: "Record a captured, signed user approval to retire one registered source integrated outside Captain. Verify exact source, destination and selected local evidence. Startup carries out the signed obligation.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

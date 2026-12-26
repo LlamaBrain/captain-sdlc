@@ -1933,6 +1933,10 @@ export class LifecycleStore {
     await releaseAuthorizedLeaseAtGeneration(this.dataRoot, run.sessionLeaseId!, run.intentId, run.sessionLeaseToken!, args.expectedSessionLeaseRevision, args.resourceGeneration);
     return putAuthorizedOnceExact(this.dataRoot, "session-interruption-results", this.interruptionSelectorId(args), handoff);
   }
+  async readRuntimeCompatibleRun(intentId: string): Promise<Run> {
+    return this.interruptionRunReadOnly(intentId);
+  }
+
   async readHistoricalRun(intentId: string): Promise<Run> {
     return this.interruptionRunReadOnly(intentId, true);
   }

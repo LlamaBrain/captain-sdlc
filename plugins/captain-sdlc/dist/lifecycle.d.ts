@@ -822,6 +822,7 @@ export declare class LifecycleStore {
     private interruptionSelectorId;
     private completePendingSessionInterruption;
     private interruptionResult;
+    readRuntimeCompatibleRun(intentId: string): Promise<Run>;
     readHistoricalRun(intentId: string): Promise<Run>;
     private interruptionRunReadOnly;
     private assertSessionLease;
