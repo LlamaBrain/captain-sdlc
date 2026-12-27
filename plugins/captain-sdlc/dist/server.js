@@ -398,6 +398,9 @@ async function readAuthorizedReadOnly(root, bucket6, id6, readText = (file) => r
   return envelope.payload;
 }
 async function readAuthorizedLeaseSnapshotReadOnly(root, id6) {
+  return inspectLeaseChain(root, id6);
+}
+async function inspectLeaseChain(root, id6, incomplete) {
   const leaseId2 = safe(id6);
   decodeKey(await readFile2(path2.join(root, "authority.key"), "utf8"));
   const expression = new RegExp(`^${leaseId2}-([0-9]+)\\.json$`);
@@ -431,6 +434,11 @@ async function readAuthorizedLeaseSnapshotReadOnly(root, id6) {
     const current = await readAuthorizedReadOnly(root, "lease-revisions", `${leaseId2}-${revision2}`);
     if (current.schemaVersion !== 1 || current.leaseId !== leaseId2 || current.revision !== revision2 || (revision2 === 0 ? current.previousSha256 !== void 0 : current.previousSha256 !== digest(previous))) throw new Error("authorized lease revision chain is invalid");
     if (!validPayload(current.payload) || !["held", "released"].includes(current.state)) throw new Error("authorized lease revision payload is invalid");
+    if (incomplete && revision2 === revisions.at(-1) && current.state === "released" && previous?.state === "held" && JSON.stringify(current.payload) === JSON.stringify(previous.payload) && !watermarks.includes(revision2)) {
+      incomplete(current);
+      previous = current;
+      continue;
+    }
     const existing = await readAuthorizedReadOnly(root, "lease-watermarks", `${leaseId2}-${revision2}`);
     const expected = { schemaVersion: 1, leaseId: leaseId2, revision: revision2, revisionSha256: digest(current), ...current.previousSha256 ? { previousSha256: current.previousSha256 } : {} };
     if (JSON.stringify(existing) !== JSON.stringify(expected)) throw new Error("signed lease watermark checkpoint does not match its revision");
@@ -535,6 +543,17 @@ function assertRunRevisionTransition(previous, current) {
 }
 function assertHistoricalOwnershipRunRevisionTransition(previous, current) {
   assertRevisionTransition(previous, current, true);
+}
+function isPendingPlanReview(run) {
+  if (run.phase === "hitl") return true;
+  const lastReview = run.evidence.filter((item) => item.kind === "plan_review").at(-1);
+  return run.phase === "complete" && run.status === "green" && Boolean(run.policy.hitlChecks?.length) && lastReview?.decision !== "accept";
+}
+function assertOwnershipRunTail(run) {
+  if (isSupportedRunSchema(run)) return;
+  if (run.phase !== "complete" || run.status !== "green" || run.preparedCommit || run.commitOperation || run.mutationOperation || isPendingPlanReview(run)) {
+    throw new Error("Unsupported active run schema in ownership inventory");
+  }
 }
 function assertRevisionTransition(previous, current, ownershipOnly) {
   if (!previous) {
@@ -5353,13 +5372,13 @@ async function repositoryScope(root) {
   return { projectRoot: path19.resolve(projectRoot), commonGitDir: path19.resolve(commonGitDir), sourceBranch };
 }
 async function recordUserAuthorizations(data, input) {
-  const events = parseUserAuthorizations(input.prompt);
+  const events = parseUserAuthorizations(input.prompt).filter((event) => !input.supplementId || event.decision === "revoke");
   if (!events.length) return [];
   if (!input.sessionId || !input.turnId) throw new Error("User authorization needs its source session and turn");
   const scope = await repositoryScope(input.projectRoot), receipts = [];
   for (const [instructionIndex, event] of events.entries()) {
     if (event.targetBranch) await git(["check-ref-format", "--branch", event.targetBranch], scope.projectRoot);
-    const binding3 = { ...event, ...scope, sessionId: input.sessionId, turnId: input.turnId, instructionIndex, ...input.intentId ? { intentId: input.intentId } : {}, ...input.taskId ? { taskId: input.taskId } : {}, source: input.source };
+    const binding3 = { ...event, ...scope, ...input.supplementId ? { supplementId: input.supplementId } : {}, sessionId: input.sessionId, turnId: input.turnId, instructionIndex, ...input.intentId ? { intentId: input.intentId } : {}, ...input.taskId ? { taskId: input.taskId } : {}, source: input.source };
     const id6 = hash3(binding3);
     try {
       receipts.push(await readAuthorized(data, "user-authorizations", id6));
@@ -5407,7 +5426,7 @@ async function userAuthorizationStatus(data, query) {
     if (query.targetBranch && receipt.targetBranch !== query.targetBranch && !(receipt.targetBranch === void 0 && receipt.decision === "revoke")) continue;
     receipts.push(receipt);
   }
-  receipts.sort((a, b) => a.sessionId === b.sessionId && a.turnId === b.turnId ? a.instructionIndex - b.instructionIndex || a.id.localeCompare(b.id) : a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
+  receipts.sort((a, b) => a.sessionId === b.sessionId && a.turnId === b.turnId ? Number(Boolean(a.supplementId)) - Number(Boolean(b.supplementId)) || a.instructionIndex - b.instructionIndex || a.id.localeCompare(b.id) : a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
   return { receipts, guidance };
 }
 var guidance, hash3, pathKey3;
@@ -5997,11 +6016,6 @@ function approvedPlanDigest(content) {
 }
 function proofScopes(run) {
   return [...run.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...run.profile === "pre-release" ? ["super-smoke"] : []], ...run.visualRequired ? ["visual"] : [], ...run.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : []];
-}
-function isPendingPlanReview(run) {
-  if (run.phase === "hitl") return true;
-  const lastReview = run.evidence.filter((item) => item.kind === "plan_review").at(-1);
-  return run.phase === "complete" && run.status === "green" && Boolean(run.policy.hitlChecks?.length) && lastReview?.decision !== "accept";
 }
 function effectiveGateDisclosure(run) {
   const bindings = { build: "build", "feature-smoke": "smoke", visual: "visual" };
@@ -7148,7 +7162,7 @@ var init_lifecycle = __esm({
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
         }
-        return (await Promise.all(names2.filter((name2) => name2.endsWith(".json")).map((name2) => this.load("pause-handoffs", name2.slice(0, -5))))).sort((left, right) => right.revision - left.revision);
+        return (await Promise.all(names2.filter((name2) => name2.endsWith(".json")).map((name2) => readAuthorizedReadOnly(this.dataRoot, "pause-handoffs", safeId2(name2.slice(0, -5)))))).sort((left, right) => right.revision - left.revision);
       }
       async linkBlocker(blockedIntentId, blockerIntentId) {
         const blocked4 = await this.run(blockedIntentId), blocker = await this.run(blockerIntentId);
@@ -7161,25 +7175,32 @@ var init_lifecycle = __esm({
       async doctor(commonGitDir, mode = "strict") {
         const gaps = [];
         const handoffs = await this.handoffs();
-        let names2 = [];
-        try {
-          names2 = await readdir12(path23.join(this.dataRoot, "run-revisions"));
-        } catch (error2) {
-          if (error2.code !== "ENOENT") throw error2;
-        }
-        const ids = [...new Set(names2.map((name2) => /^(.*)-0\.json$/.exec(name2)?.[1]).filter((value) => Boolean(value)))];
-        const runs = (await Promise.all(ids.map(async (id6) => {
-          if (commonGitDir) {
-            const initial = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", `${safeId2(id6)}-0`);
-            if (typeof initial.commonGitDir === "string" && initial.commonGitDir && !samePath9(initial.commonGitDir, commonGitDir)) return;
-          }
-          if (mode === "strict") return this.run(id6);
+        const names2 = async (bucket6) => readdir12(path23.join(this.dataRoot, bucket6)).catch((error2) => {
+          if (error2.code === "ENOENT") return [];
+          throw error2;
+        });
+        const [revisions, marks, projections] = await Promise.all(["run-revisions", "run-watermarks", "runs"].map(names2));
+        const histories = new Set([...revisions, ...marks].filter((name2) => name2.endsWith(".json")).map((name2) => {
+          const id6 = /^(.+)-\d+\.json$/.exec(name2)?.[1];
+          if (!id6) throw new Error("invalid signed run revision name");
+          return safeId2(id6);
+        }));
+        const ids = /* @__PURE__ */ new Set([...histories, ...projections.filter((name2) => name2.endsWith(".json")).map((name2) => safeId2(name2.slice(0, -5)))]);
+        const runs = (await Promise.all([...ids].map(async (id6) => {
           try {
-            const run = await this.interruptionRunReadOnly(id6, false, assertHistoricalOwnershipRunRevisionTransition);
-            if (!isSupportedRunSchema(run) && (run.status !== "green" || isPendingPlanReview(run)))
-              throw new Error("Unsupported active run schema");
-            return run;
+            const legacy = !histories.has(id6);
+            if (commonGitDir) {
+              const initial = await readAuthorizedReadOnly(
+                this.dataRoot,
+                legacy ? "runs" : "run-revisions",
+                legacy ? id6 : `${id6}-0`
+              );
+              if (initial.intentId !== id6) throw new Error("signed run ownership binding is invalid");
+              if (typeof initial.commonGitDir === "string" && initial.commonGitDir && !samePath9(initial.commonGitDir, commonGitDir)) return;
+            }
+            return await this.interruptionRunReadOnly(id6, legacy, "ownership");
           } catch (error2) {
+            if (mode === "strict") throw error2;
             gaps.push({
               intent_id: id6,
               code: /schema/i.test(error2.message) ? "unsupported_schema" : "unverified_run",
@@ -8550,7 +8571,8 @@ ${result.stderr}`) }] });
       async readHistoricalRun(intentId) {
         return this.interruptionRunReadOnly(intentId, true);
       }
-      async interruptionRunReadOnly(intentId, allowLegacy = false, validate2 = assertRunRevisionTransition) {
+      async interruptionRunReadOnly(intentId, allowLegacy = false, mode = "execution") {
+        const validate2 = mode === "ownership" ? assertHistoricalOwnershipRunRevisionTransition : assertRunRevisionTransition;
         const id6 = safeId2(intentId), prefix = `${id6}-`;
         const list2 = (bucket6) => readdir12(path23.join(this.dataRoot, bucket6)).catch((error2) => {
           if (allowLegacy && error2.code === "ENOENT") return [];
@@ -8572,13 +8594,17 @@ ${result.stderr}`) }] });
         for (let index = 0; index < revisions.length; index++) {
           if (revisions[index] !== index) throw new Error("signed run revision sequence is not contiguous");
           const current = await readAuthorizedReadOnly(this.dataRoot, "run-revisions", `${id6}-${index}`);
-          const watermark = await readAuthorizedReadOnly(this.dataRoot, "run-watermarks", `${id6}-${index}`);
-          if (current.intentId !== intentId || current.revision !== index || current.previousRevisionSha256 !== (previous ? digest7(JSON.stringify(previous)) : void 0) || watermark.intentId !== intentId || watermark.runId !== current.runId || watermark.revision !== index || watermark.runSha256 !== digest7(JSON.stringify(current))) throw new Error("signed run interruption revision binding is invalid");
+          if (current.intentId !== intentId || current.revision !== index || current.previousRevisionSha256 !== (previous ? digest7(JSON.stringify(previous)) : void 0))
+            throw new Error("signed run interruption revision binding is invalid");
           validate2(previous, current);
+          const watermark = await readAuthorizedReadOnly(this.dataRoot, "run-watermarks", `${id6}-${index}`);
+          if (mode === "ownership" && (watermark.schemaVersion !== 1 || watermark.previousRevisionSha256 !== current.previousRevisionSha256) || watermark.intentId !== intentId || watermark.runId !== current.runId || watermark.revision !== index || watermark.runSha256 !== digest7(JSON.stringify(current)))
+            throw new Error("signed run interruption revision binding is invalid");
           previous = current;
         }
         const watermarks = await readdir12(path23.join(this.dataRoot, "run-watermarks"));
         if (watermarks.some((name2) => name2.startsWith(prefix) && /^(\d+)\.json$/.test(name2.slice(prefix.length)) && Number(name2.slice(prefix.length, -5)) > previous.revision)) throw new Error("signed run revision tail regressed behind its watermark");
+        if (mode === "ownership") assertOwnershipRunTail(previous);
         return previous;
       }
       async assertSessionLease(run) {
@@ -32507,13 +32533,14 @@ async function signedRunsReadOnly(dataRoot) {
       if (revisions[n] !== n) throw new Error("lifecycle ownership revision chain is not contiguous");
       const current = await readAuthorizedReadOnly(dataRoot, "run-revisions", `${id6}-${n}`), mark = await readAuthorizedReadOnly(dataRoot, "run-watermarks", `${id6}-${n}`);
       if (current.intentId !== id6 || current.revision !== n || current.previousRevisionSha256 !== (previous ? digest13(previous) : void 0) || mark.intentId !== id6 || mark.runId !== current.runId || mark.revision !== n || mark.runSha256 !== digest13(current)) throw new Error("lifecycle signed ownership evidence is invalid");
-      assertRunRevisionTransition(previous, current);
+      assertHistoricalOwnershipRunRevisionTransition(previous, current);
       previous = current;
     }
     if (marks.some((name2) => {
       const match = expression.exec(name2);
       return match && Number(match[1]) >= revisions.length;
     })) throw new Error("lifecycle ownership revision tail regressed behind watermark");
+    assertOwnershipRunTail(previous);
     runs.push(previous);
   }
   return runs;
@@ -40030,6 +40057,7 @@ async function inventory(root, buckets = signedBuckets, validateRunRevision = as
         previous = current;
       }
       if (kind === "run") {
+        assertOwnershipRunTail(previous);
         const projection2 = byBucket.get("runs")?.get(id6);
         if (projection2) obsolete.add(projection2);
       }
@@ -46568,7 +46596,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.24.5" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.24.8" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
