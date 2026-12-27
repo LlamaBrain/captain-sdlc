@@ -205,6 +205,10 @@ test("cleanup waits for a green run's interrupted session ownership release", as
   const f = await fixture(t), intentId = f.registration.intent_id, sessionId = "terminal-session", leaseId = hash(`session-active\0${sessionId}`), token = "terminal-held";
   const run = { schemaVersion: 1, revision: 0, runId: "terminal-run", operationToken: token, intentId, sessionId, turnId: "terminal", objective: "completed task awaiting ownership release", projectRoot: f.target, worktreePath: f.source, baseHead: f.registration.base_head, branch: f.registration.branch, commonGitDir: f.registration.common_git_dir, gitDir: f.registration.git_dir, sessionLeaseId: leaseId, sessionLeaseToken: token, profile: "low", visualRequired: false, startedAt: "2026-10-24T00:00:00.000Z", phase: "complete", status: "green", policy: { profile: "low", visualRequired: false, commands: { build: "build" } }, evidence: [] };
   await putAuthorizedOnceExact(f.data, "run-revisions", `${intentId}-0`, run);
+  await putAuthorizedOnceExact(f.data, "run-watermarks", `${intentId}-0`, {
+    schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision,
+    runSha256: createHash("sha256").update(JSON.stringify(run)).digest("hex"),
+  });
   await acquireAuthorizedLease(f.data, leaseId, { intentId, leaseToken: token, operationToken: token, runId: run.runId, sessionId, operation: "session-active" });
   const held = await cleanupRegisteredWorktrees(f.data, f.target, [f.candidate]);
   assert.deepEqual(held.removed_worktrees, []); assert.match(held.retained_worktrees[0].reason, /session|ownership|authority/i);

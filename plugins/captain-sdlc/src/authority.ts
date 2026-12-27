@@ -207,6 +207,20 @@ export async function readAuthorizedReadOnly<T>(
 
 /** Inspect signed lease ownership without migration, watermark publication or recovery. */
 export async function readAuthorizedLeaseSnapshotReadOnly<T extends LeasePayload>(root: string, id: string): Promise<{ state: "held" | "released"; payload: T; revision: number | null; legacy: boolean } | undefined> {
+  return inspectLeaseChain<T>(root, id);
+}
+
+/** Only the final held-to-released transition may lack its checkpoint. The
+ * caller must verify the signed interruption receipt before publishing it. */
+export async function inspectInterruptedRelease(root: string, id: string) {
+  let finish: (() => Promise<void>) | undefined;
+  const lease = await inspectLeaseChain<LeasePayload>(root, id, revision => {
+    finish = () => writeLeaseWatermark(root, revision);
+  });
+  return { lease, finish };
+}
+
+async function inspectLeaseChain<T extends LeasePayload>(root: string, id: string, incomplete?: (revision: LeaseRevision<T>) => void): Promise<{ state: "held" | "released"; payload: T; revision: number | null; legacy: boolean } | undefined> {
   const leaseId = safe(id);
   // Absence is meaningful only in an existing authenticated authority store.
   decodeKey(await readFile(path.join(root, "authority.key"), "utf8"));
@@ -233,6 +247,13 @@ export async function readAuthorizedLeaseSnapshotReadOnly<T extends LeasePayload
     const current = await readAuthorizedReadOnly<LeaseRevision<T>>(root, "lease-revisions", `${leaseId}-${revision}`);
     if (current.schemaVersion !== 1 || current.leaseId !== leaseId || current.revision !== revision || (revision === 0 ? current.previousSha256 !== undefined : current.previousSha256 !== digest(previous))) throw new Error("authorized lease revision chain is invalid");
     if (!validPayload(current.payload) || !["held", "released"].includes(current.state)) throw new Error("authorized lease revision payload is invalid");
+    if (incomplete && revision === revisions.at(-1) && current.state === "released" &&
+        previous?.state === "held" && JSON.stringify(current.payload) === JSON.stringify(previous.payload) &&
+        !watermarks.includes(revision)) {
+      incomplete(current);
+      previous = current;
+      continue;
+    }
     const existing = await readAuthorizedReadOnly<LeaseWatermark>(root, "lease-watermarks", `${leaseId}-${revision}`);
     const expected: LeaseWatermark = { schemaVersion: 1, leaseId, revision, revisionSha256: digest(current), ...(current.previousSha256 ? { previousSha256: current.previousSha256 } : {}) };
     if (JSON.stringify(existing) !== JSON.stringify(expected)) throw new Error("signed lease watermark checkpoint does not match its revision");

@@ -43,6 +43,33 @@ export async function readUserRequestSource(data, query) {
     return validateReceipt(await readAuthorizedReadOnly(data, bucket, binding.id), binding);
 }
 export async function recordUserRequestSource(data, input) {
+    return publishSource(data, input, false);
+}
+/** A new message in a live turn is evidence, never a replacement request or a grant. */
+export async function recordPromptSubmission(data, input) {
+    const source = await publishSource(data, input, true);
+    if (source.originalText === input.prompt)
+        return { source };
+    const binding = {
+        schemaVersion: 1, sourceId: source.id, sourceSha256: hash(source), source: source.source,
+        commonGitDir: source.commonGitDir, sessionId: source.sessionId, turnId: source.turnId,
+        originalText: input.prompt, ...(input.requestKind ? { requestKind: input.requestKind } : {}),
+    };
+    const id = hash(binding), category = "user-request-supplements";
+    const receipt = { id, ...binding, recordedAt: new Date().toISOString() };
+    try {
+        await putAuthorizedOnceExact(data, category, id, receipt);
+    }
+    catch (error) {
+        // Concurrent delivery or replay can have a different publication time.
+        const existing = await readAuthorizedReadOnly(data, category, id);
+        const { id: priorId, recordedAt, ...prior } = existing;
+        if (priorId !== id || !Number.isFinite(Date.parse(recordedAt)) || hash(prior) !== id)
+            throw error;
+    }
+    return { source, supplementId: id };
+}
+async function publishSource(data, input, allowSupplement) {
     assertSelectors(input);
     if (input.source !== "UserPromptSubmit" || typeof input.prompt !== "string" ||
         (input.requestKind !== undefined && input.requestKind !== "instruction" && input.requestKind !== "goal"))
@@ -50,6 +77,8 @@ export async function recordUserRequestSource(data, input) {
     const binding = await sourceBinding(input);
     const verifyReplay = (receipt) => {
         validateReceipt(receipt, binding);
+        if (allowSupplement && receipt.originalText !== input.prompt)
+            return receipt;
         if (receipt.originalText !== input.prompt || receipt.requestKind !== input.requestKind)
             throw new Error("User request source is immutable for this repository, session and turn");
         return receipt;

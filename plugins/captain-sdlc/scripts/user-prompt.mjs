@@ -7,7 +7,7 @@ import { formatIntentDisplay, newIntentDisplay, safeTaskTitle } from "../dist/in
 import { putAuthorizedOnceExact, readAuthorized, writeAuthorized } from "../dist/authority.js";
 import { recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-authorization.js";
 import { recordUserRequest, requestsTaskContinuation, userRequestStatus } from "../dist/user-request.js";
-import { recordUserRequestSource } from "../dist/user-request-source.js";
+import { recordPromptSubmission } from "../dist/user-request-source.js";
 import { git } from "../dist/workspace.js";
 import { sessionStartup, latestRun } from "./authoritative-state.mjs";
 import { hooksEnabled } from "./hook-control.mjs";
@@ -29,9 +29,17 @@ const checkpointCadence = " Make an authorized local checkpoint before prolonged
 
 let requestSource;
 async function captureSourceRecord(projectRoot) {
-  requestSource = await recordUserRequestSource(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
+  const { source, supplementId } = await recordPromptSubmission(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
     prompt, source: "UserPromptSubmit",
     ...(requestKind === "goal" || requestKind === "instruction" ? { requestKind } : {}) });
+  if (supplementId) {
+    await recordUserAuthorizations(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
+      prompt, intentId: existingBinding?.intentId, taskId: existingBinding?.taskId, source: "UserPromptSubmit", supplementId });
+    emitContext("CAPTAIN SUPPLEMENTAL INSTRUCTION: " + JSON.stringify({ source_request_id: source.id, supplement_id: supplementId })
+      + "\nPreserve the original task and honor any restrictions. New scope or additional approval requires a fresh turn.");
+    process.exit(0);
+  }
+  requestSource = source;
   return requestSource;
 }
 const pathKey = value => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);

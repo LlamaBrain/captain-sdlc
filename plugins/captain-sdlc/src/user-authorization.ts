@@ -32,6 +32,7 @@ export type AuthorizationReceipt = UserAuthorization & {
   sessionId: string;
   turnId: string;
   instructionIndex: number;
+  supplementId?: string;
   intentId?: string;
   taskId?: string;
   projectRoot: string;
@@ -39,7 +40,7 @@ export type AuthorizationReceipt = UserAuthorization & {
   sourceBranch: string;
   recordedAt: string;
 };
-type RecordInput = { projectRoot: string; sessionId: string; turnId: string; prompt: string; intentId?: string; taskId?: string; source: AuthorizationReceipt["source"] };
+type RecordInput = { projectRoot: string; sessionId: string; turnId: string; prompt: string; intentId?: string; taskId?: string; supplementId?: string; source: AuthorizationReceipt["source"] };
 export type AuthorizationQuery = { projectRoot: string; sessionId?: string; intentId?: string; operation?: UserAuthorization["operation"]; targetBranch?: string; sourceBranch?: string;
   externalRetirement?: ExternalRetirementSelection; issueProgressDigest?: string };
 const guidance = "Receipts preserve the user's original authorization for the same task. Honor later revocations and the recorded operation/target; a commit receipt does not authorize push, merge, or disabling controls. Check Git hygiene, then act without asking again. Missing parser receipts do not negate authorization already present in the conversation.";
@@ -145,13 +146,14 @@ async function repositoryScope(root: string) {
 }
 
 export async function recordUserAuthorizations(data: string, input: RecordInput): Promise<AuthorizationReceipt[]> {
-  const events = parseUserAuthorizations(input.prompt);
+  // Steering may narrow existing authority. New approvals require a distinct source turn.
+  const events = parseUserAuthorizations(input.prompt).filter(event => !input.supplementId || event.decision === "revoke");
   if (!events.length) return [];
   if (!input.sessionId || !input.turnId) throw new Error("User authorization needs its source session and turn");
   const scope = await repositoryScope(input.projectRoot), receipts: AuthorizationReceipt[] = [];
   for (const [instructionIndex, event] of events.entries()) {
     if (event.targetBranch) await git(["check-ref-format", "--branch", event.targetBranch], scope.projectRoot);
-    const binding = { ...event, ...scope, sessionId: input.sessionId, turnId: input.turnId, instructionIndex, ...(input.intentId ? { intentId: input.intentId } : {}), ...(input.taskId ? { taskId: input.taskId } : {}), source: input.source };
+    const binding = { ...event, ...scope, ...(input.supplementId ? { supplementId: input.supplementId } : {}), sessionId: input.sessionId, turnId: input.turnId, instructionIndex, ...(input.intentId ? { intentId: input.intentId } : {}), ...(input.taskId ? { taskId: input.taskId } : {}), source: input.source };
     const id = hash(binding);
     try { receipts.push(await readAuthorized<AuthorizationReceipt>(data, "user-authorizations", id)); continue; }
     catch (error: any) { if (error.code !== "ENOENT") throw error; }
@@ -199,7 +201,7 @@ export async function userAuthorizationStatus(data: string, query: Authorization
     receipts.push(receipt);
   }
   receipts.sort((a, b) => a.sessionId === b.sessionId && a.turnId === b.turnId
-    ? a.instructionIndex - b.instructionIndex || a.id.localeCompare(b.id)
+    ? Number(Boolean(a.supplementId)) - Number(Boolean(b.supplementId)) || a.instructionIndex - b.instructionIndex || a.id.localeCompare(b.id)
     : a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
   return { receipts, guidance };
 }

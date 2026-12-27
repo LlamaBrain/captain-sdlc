@@ -5,7 +5,7 @@ import path from "node:path";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLeaseAtGeneration } from "./authority.js";
 import { bookkeepingCaptured, bookkeepingPathAllowed, bookkeepingSubjectAllowed, bookkeepingTextAllowed } from "./bookkeeping.js";
 import type { ProjectPolicy, Run } from "./lifecycle.js";
-import { assertRunRevisionTransition } from "./run-validation.js";
+import { assertHistoricalOwnershipRunRevisionTransition, assertOwnershipRunTail } from "./run-validation.js";
 import { applyPreparedCommit, assertSafeGitAttributesAtCommit, assertSafeGitAttributesInWorktree, assertWorktreeBinding, bookkeepingBlobAllowed, bookkeepingCommitValid, commitAtomic, git, loadPolicy, reconcilePreparedCommit, repositoryIdentity, type PreparedCommitCore } from "./workspace.js";
 import { withShadowGit } from "./git-safe-status.js";
 
@@ -367,9 +367,11 @@ async function signedRunsReadOnly(dataRoot: string): Promise<Run[]> {
       if (revisions[n] !== n) throw new Error("lifecycle ownership revision chain is not contiguous");
       const current = await readAuthorizedReadOnly<Run>(dataRoot, "run-revisions", `${id}-${n}`), mark = await readAuthorizedReadOnly<{ intentId: string; runId: string; revision: number; runSha256: string }>(dataRoot, "run-watermarks", `${id}-${n}`);
       if (current.intentId !== id || current.revision !== n || current.previousRevisionSha256 !== (previous ? digest(previous) : undefined) || mark.intentId !== id || mark.runId !== current.runId || mark.revision !== n || mark.runSha256 !== digest(current)) throw new Error("lifecycle signed ownership evidence is invalid");
-      assertRunRevisionTransition(previous, current); previous = current;
+      assertHistoricalOwnershipRunRevisionTransition(previous, current); previous = current;
     }
-    if (marks.some(name => { const match = expression.exec(name); return match && Number(match[1]) >= revisions.length; })) throw new Error("lifecycle ownership revision tail regressed behind watermark"); runs.push(previous!);
+    if (marks.some(name => { const match = expression.exec(name); return match && Number(match[1]) >= revisions.length; })) throw new Error("lifecycle ownership revision tail regressed behind watermark");
+    assertOwnershipRunTail(previous!);
+    runs.push(previous!);
   }
   return runs;
 }

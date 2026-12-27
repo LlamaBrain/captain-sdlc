@@ -8,11 +8,15 @@
 
 ### Changed
 
+- Integrate DF-016 historical discovery and proof recovery with scoped supervisor coordination (v0.25.2).
 - Exercise locked dependency preparation and operator recovery in the local fixtures and allow two minutes for the signed checkpoint test (v0.25.1).
 - Exercise supervisor ownership, dependency refresh and durable coordination (v0.15.3).
 
 ### Fixed
 - Bind hosted starts to verified commits, prepare locked dependencies before Red, and check task-specific recovery authority (v0.24.6).
+- Recover an interrupted proof after verifying that the owning process and its children stopped. Keep partial test output separate from passing evidence and release only the observed lease generation (DF-016, v0.24.8).
+- Ship the rebuilt MCP server, request hooks and ownership readers together so installed behavior and tracked runtime files match the source (DF-009-DOC-OWNERSHIP, v0.24.7).
+- Verify completed Unity documentation history during Merge Prep and ownership discovery while keeping execution checks strict. Preserve mid-turn instructions alongside the original signed request without granting new authority (DF-009-DOC-OWNERSHIP, v0.24.6).
 - Let Codex inspect the current goal, time, available agent models and session agents, and notify the operator before Begin. Goal changes and agent actions retain their existing checks (DF-009-GOAL, v0.24.5).
 - Recover interrupted Begin from the owning session, isolate prompt startup from unrelated reservations, and page doctor handoffs within the MCP client buffer (DF-009-BEGIN, v0.24.4).
 
