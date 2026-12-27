@@ -86,6 +86,11 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
     evidence: Array<Record<string, unknown>>;
 }>;
 export { captainCancelFailedBegin };
+export declare function captainPrepareDependencies(store: LifecycleStore, args: {
+    intent_id: string;
+    session_id: string;
+    package_root: string;
+}): Promise<import("./dependency-preparation.js").DependencyReceipt>;
 export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>): Promise<{
     activeRuns: Pick<Run, "status" | "intentId" | "branch" | "projectRoot" | "worktreePath" | "phase" | "sessionId" | "turnId" | "taskId">[];
     pausedHandoffs: {

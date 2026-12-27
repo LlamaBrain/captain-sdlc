@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Prepare locked dependencies before Red in owned worktrees and make blocker links safe to retry (v0.15.3).
 - Enforce the pinned destination retirement policy and retain precise hosted verification blockers (v0.15.1).
 
 - Recover a stopped direct merge after its destination advances, and preserve predecessors with an outstanding required archive (v0.15.1).

@@ -54,6 +54,12 @@ export async function captainBegin(store: LifecycleStore, { intent_id, objective
   });
 }
 export { captainCancelFailedBegin };
+export async function captainPrepareDependencies(store: LifecycleStore, args: {
+  intent_id: string; session_id: string; package_root: string;
+}) {
+  return store.prepareDependencies(args.intent_id, args.session_id, args.package_root);
+}
+
 export async function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>) {
   const discovery = await store.doctor();
   const display = async (item: Parameters<typeof formatIntentDisplay>[0]) =>
@@ -298,7 +304,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, { probeSessi
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.15.2" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.15.3" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -374,6 +380,14 @@ server.registerTool("captain_prepare_documentation", {
   description: "Classify an exact planned or already-dirty documentation scope on the existing owned run. Pin HEAD, preserve captured policy and every proof gate, and record documentation evidence instead of fabricating a failing code test. Code/control changes remain prohibited.",
   inputSchema: { intent_id: z.string(), paths: z.array(z.string().min(1).max(2000)).min(1).max(100), reason: z.string().min(1).max(4000), expected_head: z.string().regex(/^[0-9a-f]{40,64}$/) }
 }, async ({ intent_id, paths, reason, expected_head }) => guarded(() => store.prepareDocumentation(intent_id, paths, reason, expected_head)));
+server.registerTool("captain_prepare_dependencies", {
+  description: "Prepare exact npm dependencies from the owned worktree's committed lockfile before Red. The captured policy selects eligible package roots. Returns a signed verification receipt.",
+  inputSchema: {
+    intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    session_id: z.string().min(1).max(256),
+    package_root: z.string().min(1).max(512),
+  },
+}, async args => guarded(() => captainPrepareDependencies(store, args)));
 server.registerTool("captain_record_red", { description: "Run the trusted ticket test and require it to fail before implementation.", inputSchema: { intent_id: z.string(), ticket_filter: z.string().min(1).max(512).regex(/^[A-Za-z_][A-Za-z0-9_.]*$/).optional() } }, async ({ intent_id, ticket_filter }) => guarded(() => store.recordRed(intent_id, undefined, ticket_filter)));
 server.registerTool("captain_run_check", { description: "Run a trusted ticket/smoke/regression check during the implementation loop.", inputSchema: { intent_id: z.string(), scope: z.enum(["ticket", "feature-smoke", "affected-regression"]), ticket_filter: z.string().min(1).max(512).regex(/^[A-Za-z_][A-Za-z0-9_.]*$/).optional() } }, async ({ intent_id, scope, ticket_filter }) => guarded(() => store.runCheck(intent_id, scope, ticket_filter)));
   server.registerTool("captain_resume_implementation", { description: "Consume a hook-issued resume token for the same governed run. Account for an exact already-written prepared commit and report an outstanding clean check while preserving later edits.", inputSchema: { resume_intent_id: z.string(), client_pid: z.number().int().positive().optional(), close_token_hash: z.string().regex(/^[0-9a-f]{64}$/i).optional() } }, async ({ resume_intent_id, client_pid, close_token_hash }) => guarded(async () => {
@@ -382,7 +396,14 @@ server.registerTool("captain_run_check", { description: "Run a trusted ticket/sm
     return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run), ...(recovery ? { commit_recovery: recovery } : {}) };
   }));
   server.registerTool("captain_pause_implementation", { description: "Write a signed handoff and release session ownership only for an actual execution limit, explicit human stop, pending human review, or demonstrated external blocker. Keep working when an authorized next action exists; do not self-pause after one rejected tool call. Optionally supply a blocker task to start next.", inputSchema: { intent_id: z.string(), summary: z.string().min(1).max(4000), next_steps: z.array(z.string().min(1).max(1000)).min(1).max(20), blockers: z.array(z.string().min(1).max(1000)).max(20).optional(), plan_path: z.string().max(2000).optional(), phase_label: z.string().max(500).optional(), completed_steps: z.array(z.string().min(1).max(1000)).max(50).optional(), context: z.string().max(12000).optional(), redirect_task: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._#-]*$/).optional() } }, async ({ intent_id, summary, next_steps, blockers, plan_path, phase_label, completed_steps, context, redirect_task }) => guarded(() => store.pause(intent_id, { summary, nextSteps: next_steps, blockers, planPath: plan_path, phaseLabel: phase_label, completedSteps: completed_steps, context, redirectTask: redirect_task })));
-server.registerTool("captain_link_blocker", { description: "Append a signed dependency from a paused run to the active blocker run that must be completed before it can resume.", inputSchema: { blocked_intent_id: z.string(), blocker_intent_id: z.string() } }, async ({ blocked_intent_id, blocker_intent_id }) => guarded(() => store.linkBlocker(blocked_intent_id, blocker_intent_id)));
+server.registerTool("captain_link_blocker", {
+  description: "As the active blocker owner, associate the exact paused parent and active same-repository blocker. Reuses an existing signed link on retry.",
+  inputSchema: {
+    blocked_intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    blocker_intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    session_id: z.string().min(1).max(256),
+  },
+}, async args => guarded(() => store.linkBlocker(args.blocked_intent_id, args.blocker_intent_id, args.session_id)));
 server.registerTool("captain_doctor", { description: "List durable paused handoffs and unfinished Captain runs so a new agent can choose the correct resume or blocker task without rediscovery.", inputSchema: {} }, async () => guarded(() => captainDoctor(store)));
 server.registerTool("captain_migrate_plan_state", { description: "Migrate explicitly selected Markdown plans to Captain's bounded work-state block. This is the same backend used by the Captain dashboard and Codex skill.", inputSchema: { intent_id: z.string(), plan_paths: z.array(z.string().min(1).max(2000)).min(1).max(100) } }, async ({ intent_id, plan_paths }) => guarded(() => store.migratePlanState(intent_id, plan_paths)));
 server.registerTool("captain_begin_diagnose", {

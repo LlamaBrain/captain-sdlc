@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { approvedPlanDigest } from "./lifecycle.js";
 import { isNamedIntentBranch } from "./intent-display.js";
 import type { CommitPolicy, GateRunner, ProjectPolicy, HitlCheck } from "./lifecycle.js";
+import { npmPackageRoot } from "./dependency-preparation.js";
 import { compileSafeRegex, parseStrictSemVer, subjectVersion } from "./validation.js";
 import { bookkeepingCaptured, bookkeepingPathAllowedCore, bookkeepingSubjectAllowed, bookkeepingTextAllowed, validateBookkeepingPolicy } from "./bookkeeping.js";
 import { captureOutputRetention, outputPathExcluded } from "./output-retention.js";
@@ -77,7 +78,16 @@ export async function prepareGitTransaction(cwd: string) {
     })
   };
 }
-export const gateRunner: GateRunner = async (command, cwd) => { try { const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env: scrubbedEnvironment(), maxBuffer: maxGitBuffer }); return { exitCode: 0, stdout: result.stdout, stderr: result.stderr }; } catch (error: any) { return { exitCode: Number(error.code) || 1, stdout: error.stdout ?? "", stderr: error.stderr ?? error.message }; } };
+export const gateRunner: GateRunner = async (command, cwd) => {
+  const env = scrubbedEnvironment();
+  delete env.NODE_TEST_CONTEXT;
+  try {
+    const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
+    return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
+  } catch (error: any) {
+    return { exitCode: Number(error.code) || 1, stdout: error.stdout ?? "", stderr: error.stderr ?? error.message };
+  }
+};
 export async function git(args: string[], cwd: string): Promise<string> { return (await gitInvocation(args, cwd)).stdout.trim(); }
 /** Preserve exact path bytes for NUL-delimited Git output. */
 export async function gitRaw(args: string[], cwd: string): Promise<string> { return (await gitInvocation(args, cwd)).stdout; }
@@ -142,6 +152,17 @@ export async function loadPolicy(projectRoot: string, baseHead: string, planPath
   if (raw.profiles !== undefined) { if (!Array.isArray(raw.profiles) || raw.profiles.some((value: unknown) => value !== "low" && value !== "feature" && value !== "pre-release")) throw new Error("trusted policy profiles are invalid"); parsed.profiles = [...new Set(raw.profiles as Array<"low" | "feature" | "pre-release">)]; }
   if (raw.artifactPaths !== undefined) parsed.artifactPaths = stringRecord(raw.artifactPaths, "trusted artifact paths");
   if (raw.redGate !== undefined) { const red = objectValue(raw.redGate, "trusted red gate"); if (!Array.isArray(red.expectedExitCodes) || red.expectedExitCodes.length === 0 || red.expectedExitCodes.some((value: unknown) => !Number.isInteger(value))) throw new Error("trusted red gate exit codes are invalid"); if (typeof red.outputPattern !== "string") throw new Error("trusted red gate output pattern is invalid"); compileSafeRegex(red.outputPattern, "i", "trusted red gate pattern"); parsed.redGate = { expectedExitCodes: red.expectedExitCodes as number[], outputPattern: red.outputPattern }; }
+  if (raw.dependencyPreparation !== undefined) {
+    const preparation = objectValue(raw.dependencyPreparation, "trusted dependency preparation policy");
+    if (Object.keys(preparation).some(key => key !== "npmPackageRoots")
+      || !Array.isArray(preparation.npmPackageRoots) || preparation.npmPackageRoots.length === 0
+      || preparation.npmPackageRoots.length > 32) throw new Error("Trusted dependency preparation requires 1–32 npm package roots");
+    const npmPackageRoots = preparation.npmPackageRoots.map(npmPackageRoot);
+    if (new Set(npmPackageRoots.map(root => root.toLowerCase())).size !== npmPackageRoots.length) {
+      throw new Error("Trusted dependency preparation package roots must be unique");
+    }
+    parsed.dependencyPreparation = { npmPackageRoots };
+  }
   Object.assign(parsed, await captureCommittedCommitPolicy(projectRoot, baseHead, raw));
   if (parsed.commit?.mode === "branch_driven") {
     if (!raw.releaseIntentChecker) throw new Error("branch-driven policy requires a trusted release-intent checker");

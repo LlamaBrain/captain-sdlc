@@ -8,6 +8,7 @@ import { type UserRequestInput, type UserRequestQuery, type UserRequestStatus } 
 import { type UserRequestSourceQuery } from "./user-request-source.js";
 import { type OutputRetention } from "./output-retention.js";
 import { type DocumentationScope } from "./documentation-scope.js";
+import { type DependencyPreparationPolicy, type DependencyReceipt } from "./dependency-preparation.js";
 export type Profile = "low" | "feature" | "pre-release";
 export type GateResult = {
     exitCode: number;
@@ -90,6 +91,7 @@ export type ProjectPolicy = {
         expectedExitCodes: number[];
         outputPattern: string;
     };
+    dependencyPreparation?: DependencyPreparationPolicy;
     commitPolicyPath?: string;
     commitPolicySha256?: string;
     commit?: CommitPolicy;
@@ -237,7 +239,7 @@ export type CommitOperation = {
 export type WorktreeMutationOperation = {
     leaseId: string;
     leaseToken: string;
-    kind: "commit" | "merge" | "abort" | "recovery";
+    kind: "commit" | "merge" | "abort" | "recovery" | "dependencies" | "dependency-red";
     requestSha256: string;
     stage: "reserved" | "authorized";
 };
@@ -487,9 +489,9 @@ export declare class LifecycleStore {
         target_worktree_matches: boolean;
         target_ref_matches: boolean;
         issuance: "verified" | "missing_or_mismatched";
-        reservation: "absent" | "verified" | "mismatched";
-        repository_checkpoint: "absent" | "verified" | "mismatched";
-        lease_checkpoint: "absent" | "verified" | "mismatched";
+        reservation: "verified" | "absent" | "mismatched";
+        repository_checkpoint: "verified" | "absent" | "mismatched";
+        lease_checkpoint: "verified" | "absent" | "mismatched";
         stage: string;
         target_lease: {
             state: "held" | "released" | "absent";
@@ -650,13 +652,15 @@ export declare class LifecycleStore {
     }): Promise<PauseHandoff>;
     private pauseWithSessionFence;
     handoffs(): Promise<PauseHandoff[]>;
-    linkBlocker(blockedIntentId: string, blockerIntentId: string): Promise<BlockerLink>;
+    linkBlocker(blockedIntentId: string, blockerIntentId: string, sessionId?: string): Promise<BlockerLink>;
     doctor(commonGitDir?: string): Promise<{
         pausedHandoffs: PauseHandoff[];
         activeRuns: Array<Pick<Run, "intentId" | "sessionId" | "turnId" | "status" | "phase" | "worktreePath" | "branch" | "projectRoot" | "taskId">>;
     }>;
     migratePlanState(intentId: string, planPaths: string[]): Promise<string[]>;
     prepareDocumentation(intentId: string, paths: string[], reason: string, expectedHead: string): Promise<Run>;
+    private preparedDependency;
+    prepareDependencies(intentId: string, sessionId: string, packageRoot: string): Promise<DependencyReceipt>;
     recordRed(intentId: string, command?: string, ticketFilter?: string): Promise<Run>;
     recordPreparedMerge(intentId: string, prepared: PreparedMerge): Promise<Run>;
     discardPreparedMerge(intentId: string, prepared: PreparedMerge): Promise<Run>;

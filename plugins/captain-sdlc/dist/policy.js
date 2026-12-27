@@ -1,33 +1,59 @@
 import path from "node:path";
-const readTools = /^(view_image|update_plan|request_user_input|list_mcp_|read_mcp_|(?:mcp__|tools\.)?captain[-_]sdlc__captain_(?:status|user_authorization_status|user_request_status|merge_status|doctor))$/i;
-const entryTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(issue_intent|begin_implementation|resume_implementation|merge_prep|merge_back|merge_begin|merge_finish|recover_merge_lease)$/i;
-const governedTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(prepare_documentation|record_red|run_check|prepare_merge|abort_merge|commit|record_commit|prove|migrate_plan_state|record_plan_review|record_hitl_feedback|pause_implementation)$/i;
+import { captainCapability } from "./capabilities.js";
+const readTools = /^(?:view_image|update_plan|request_user_input(?:_async)?|list_mcp_resources|list_mcp_resource_templates|read_mcp_resource|mcp__codex_tui__(?:list_threads|read_thread))$/i;
+const shellTool = /^(?:Bash|exec_command|shell_command)$/i;
+function installedEmergencyEnable(input) {
+    if (!input.diagnosticsScript || !path.isAbsolute(input.diagnosticsScript) || !shellTool.test(input.toolName))
+        return false;
+    const script = path.join(path.dirname(input.diagnosticsScript), "hook-control.mjs").replaceAll("\\", "/");
+    const command = (input.command ?? "").trim();
+    if (!cleanSingleLine(command))
+        return false;
+    return ["on", "status"].some(action => [
+        `node "${script}" ${action}`, `node '${script}' ${action}`,
+    ].includes(command));
+}
 export function mutationDecision(input) {
     const frozenReason = frozenPlanMutationReason(input);
     if (frozenReason)
         return deny(frozenReason);
     if (readTools.test(input.toolName))
         return { allow: true };
-    if (entryTools.test(input.toolName))
+    const capability = captainCapability(input.toolName);
+    if (capability?.route === "read" || capability?.route === "signed-entry")
         return { allow: true };
-    if (/^(Bash|exec_command)$/i.test(input.toolName) && isStrictReadShell(input.command ?? ""))
+    if (capability?.route === "trusted-client" || capability?.route === "operator" || capability?.route === "deferred") {
+        return deny(capability.recovery);
+    }
+    const args = input.toolArgs ?? {};
+    if (capability?.route === "session") {
+        if (!input.sessionId || args.session_id !== input.sessionId)
+            return deny("supply the current authenticated Codex session_id for this scoped operation");
+        if (capability.identity.some(key => typeof args[key] !== "string" || !args[key])) {
+            return deny("supply the exact signed recovery or bootstrap selectors returned by Captain");
+        }
         return { allow: true };
+    }
+    if (installedEmergencyEnable(input) || (shellTool.test(input.toolName) && isStrictReadShell(input.command ?? ""))) {
+        return { allow: true };
+    }
+    if (!capability && !shellTool.test(input.toolName) && !/^(?:apply_patch|Edit|Write)$/i.test(input.toolName)) {
+        return deny(`tool ${input.toolName} is not an audited Captain mutation path`);
+    }
     if (!input.permit)
         return deny("mutation denied until captain_begin_implementation consumes this session's implementation intent");
     if (input.permit.sessionId !== input.sessionId)
         return deny("implementation permit belongs to another Codex session");
-    const governed = governedTools.exec(input.toolName);
-    if (governed) {
-        if (!input.intentId || input.intentId !== input.permit.intentId)
+    if (capability?.route === "permit") {
+        const intent = capability.intentKey ? args[capability.intentKey] : input.intentId;
+        if (!intent || intent !== input.permit.intentId)
             return deny("governed tool intent does not match the active permit");
-        const operation = governed[1].toLowerCase(), expected = { prepare_documentation: "tdd_red", record_red: "tdd_red", run_check: "implement", prepare_merge: "implement", abort_merge: "implement", commit: "implement", record_commit: "implement", prove: "prove", migrate_plan_state: "implement", record_plan_review: "hitl" };
-        if (operation === "pause_implementation" || operation === "record_hitl_feedback")
-            return ["tdd_red", "implement", "prove", "hitl"].includes(input.permit.phase) ? { allow: true } : deny(`${operation} is closed during ${input.permit.phase}`);
-        if (operation === "prepare_documentation" && input.permit.phase === "implement")
-            return { allow: true };
-        if (operation === "commit" && input.permit.phase === "prove")
-            return { allow: true };
-        return input.permit.phase === expected[operation] ? { allow: true } : deny(`${governed[1]} is closed during ${input.permit.phase}`);
+        if (capability.callerSession && (args.session_id !== input.sessionId
+            || typeof args.blocked_intent_id !== "string" || !args.blocked_intent_id || args.blocked_intent_id === intent)) {
+            return deny("supply a distinct paused parent, the active blocker, and the owning caller session");
+        }
+        return capability.phases.some(phase => phase === input.permit?.phase)
+            ? { allow: true } : deny(`${input.toolName.split("__").at(-1)} is closed during ${input.permit.phase}`);
     }
     const owned = path.resolve(input.permit.worktreePath);
     if (/^(apply_patch|Edit|Write)$/i.test(input.toolName)) {

@@ -13,6 +13,8 @@ export type MutationInput = {
     permit: Permit | null;
     command?: string;
     intentId?: string;
+    toolArgs?: Record<string, unknown>;
+    diagnosticsScript?: string;
 };
 export declare function mutationDecision(input: MutationInput): {
     allow: boolean;

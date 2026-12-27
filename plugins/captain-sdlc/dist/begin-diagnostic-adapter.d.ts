@@ -50,9 +50,9 @@ export declare function createBeginDiagnosticAdapter(dataRoot: string): (args: B
     target_worktree_matches: boolean;
     target_ref_matches: boolean;
     issuance: "verified" | "missing_or_mismatched";
-    reservation: "absent" | "verified" | "mismatched";
-    repository_checkpoint: "absent" | "verified" | "mismatched";
-    lease_checkpoint: "absent" | "verified" | "mismatched";
+    reservation: "verified" | "absent" | "mismatched";
+    repository_checkpoint: "verified" | "absent" | "mismatched";
+    lease_checkpoint: "verified" | "absent" | "mismatched";
     stage: string;
     target_lease: {
         state: "held" | "released" | "absent";
