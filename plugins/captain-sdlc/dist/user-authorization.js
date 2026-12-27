@@ -118,7 +118,8 @@ async function repositoryScope(root) {
     return { projectRoot: path.resolve(projectRoot), commonGitDir: path.resolve(commonGitDir), sourceBranch };
 }
 export async function recordUserAuthorizations(data, input) {
-    const events = parseUserAuthorizations(input.prompt);
+    // Steering may narrow existing authority. New approvals require a distinct source turn.
+    const events = parseUserAuthorizations(input.prompt).filter(event => !input.supplementId || event.decision === "revoke");
     if (!events.length)
         return [];
     if (!input.sessionId || !input.turnId)
@@ -127,7 +128,7 @@ export async function recordUserAuthorizations(data, input) {
     for (const [instructionIndex, event] of events.entries()) {
         if (event.targetBranch)
             await git(["check-ref-format", "--branch", event.targetBranch], scope.projectRoot);
-        const binding = { ...event, ...scope, sessionId: input.sessionId, turnId: input.turnId, instructionIndex, ...(input.intentId ? { intentId: input.intentId } : {}), ...(input.taskId ? { taskId: input.taskId } : {}), source: input.source };
+        const binding = { ...event, ...scope, ...(input.supplementId ? { supplementId: input.supplementId } : {}), sessionId: input.sessionId, turnId: input.turnId, instructionIndex, ...(input.intentId ? { intentId: input.intentId } : {}), ...(input.taskId ? { taskId: input.taskId } : {}), source: input.source };
         const id = hash(binding);
         try {
             receipts.push(await readAuthorized(data, "user-authorizations", id));
@@ -199,7 +200,7 @@ export async function userAuthorizationStatus(data, query) {
         receipts.push(receipt);
     }
     receipts.sort((a, b) => a.sessionId === b.sessionId && a.turnId === b.turnId
-        ? a.instructionIndex - b.instructionIndex || a.id.localeCompare(b.id)
+        ? Number(Boolean(a.supplementId)) - Number(Boolean(b.supplementId)) || a.instructionIndex - b.instructionIndex || a.id.localeCompare(b.id)
         : a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
     return { receipts, guidance };
 }

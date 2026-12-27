@@ -21,6 +21,22 @@ export function assertHistoricalOwnershipRunRevisionTransition(previous: Run | u
   assertRevisionTransition(previous, current, true);
 }
 
+export function isPendingPlanReview(run: Run): boolean {
+  if (run.phase === "hitl") return true;
+  const lastReview = run.evidence.filter(item => item.kind === "plan_review").at(-1);
+  return run.phase === "complete" && run.status === "green" && Boolean(run.policy.hitlChecks?.length) && lastReview?.decision !== "accept";
+}
+
+/** Only a fully authenticated, settled history may use a non-executable documentation format. */
+export function assertOwnershipRunTail(run: Run): void {
+  if (isSupportedRunSchema(run)) return;
+  if (run.phase !== "complete" || run.status !== "green" ||
+      run.preparedCommit || run.commitOperation || run.mutationOperation ||
+      isPendingPlanReview(run)) {
+    throw new Error("Unsupported active run schema in ownership inventory");
+  }
+}
+
 function assertRevisionTransition(previous: Run | undefined, current: Run, ownershipOnly: boolean): void {
   if (!previous) {
     if (current.schemaVersion !== 1 || current.documentationScope || current.accountedCommit) throw new Error("initial signed run must use ordinary schema before documentation classification or commit accounting");

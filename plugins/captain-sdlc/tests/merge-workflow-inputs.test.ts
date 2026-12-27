@@ -23,7 +23,13 @@ test("signed tampering and revision tail rollback cannot restore readiness", asy
 
 test("completed signed implementation evidence stays byte for byte unchanged", async () => {
   const f = await fixture(), store = new MergeWorkflowStore(f.data, async () => ok); await commit(f.source, "task.txt", "task\n"); const { user_request: _context, ...owner } = await activeOwner(f, "past-session"), signed = { ...owner, revision: owner.revision + 1, previousRevisionSha256: createHash("sha256").update(JSON.stringify(owner)).digest("hex"), phase: "complete", status: "green", evidence: [{ kind: "proof_passed", head: await git(f.source, "rev-parse", "HEAD") }] };
-  await putAuthorizedOnceExact(f.data, "run-revisions", `active-${signed.revision}`, signed); const files = await readdir(path.join(f.data, "run-revisions")), before = await Promise.all(files.map(file => readFile(path.join(f.data, "run-revisions", file), "utf8"))); const ready = await store.prep(f.args); await store.back({ merge_id: ready.merge_id, session_id: f.args.session_id }); assert.deepEqual(await readdir(path.join(f.data, "run-revisions")), files); assert.deepEqual(await Promise.all(files.map(file => readFile(path.join(f.data, "run-revisions", file), "utf8"))), before);
+  await putAuthorizedOnceExact(f.data, "run-revisions", `active-${signed.revision}`, signed);
+  await putAuthorizedOnceExact(f.data, "run-watermarks", `active-${signed.revision}`, {
+    schemaVersion: 1, intentId: signed.intentId, runId: signed.runId, revision: signed.revision,
+    runSha256: createHash("sha256").update(JSON.stringify(signed)).digest("hex"),
+    previousRevisionSha256: signed.previousRevisionSha256,
+  });
+  const files = await readdir(path.join(f.data, "run-revisions")), before = await Promise.all(files.map(file => readFile(path.join(f.data, "run-revisions", file), "utf8"))); const ready = await store.prep(f.args); await store.back({ merge_id: ready.merge_id, session_id: f.args.session_id }); assert.deepEqual(await readdir(path.join(f.data, "run-revisions")), files); assert.deepEqual(await Promise.all(files.map(file => readFile(path.join(f.data, "run-revisions", file), "utf8"))), before);
 });
 
 test("local archive bytes changing invalidate readiness", async () => {

@@ -176,6 +176,7 @@ declare const manifestSchema: z.ZodObject<{
         taskId?: string | undefined;
         intentId?: string | undefined;
         sourceRunId?: string | undefined;
+        sourceSha256?: string | undefined;
         origin?: {
             kind: "captain-signed-run-payload";
             receiptSha256: string;
@@ -185,7 +186,6 @@ declare const manifestSchema: z.ZodObject<{
         integratedSha?: string | undefined;
         checkId?: string | undefined;
         sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
-        sourceSha256?: string | undefined;
     }, {
         repository: string;
         id: string;
@@ -210,6 +210,7 @@ declare const manifestSchema: z.ZodObject<{
         taskId?: string | undefined;
         intentId?: string | undefined;
         sourceRunId?: string | undefined;
+        sourceSha256?: string | undefined;
         origin?: {
             kind: "captain-signed-run-payload";
             receiptSha256: string;
@@ -219,7 +220,6 @@ declare const manifestSchema: z.ZodObject<{
         integratedSha?: string | undefined;
         checkId?: string | undefined;
         sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
-        sourceSha256?: string | undefined;
     }>, "many">;
     captainProjection: z.ZodOptional<z.ZodObject<{
         sha256: z.ZodString;
@@ -257,6 +257,7 @@ declare const manifestSchema: z.ZodObject<{
         taskId?: string | undefined;
         intentId?: string | undefined;
         sourceRunId?: string | undefined;
+        sourceSha256?: string | undefined;
         origin?: {
             kind: "captain-signed-run-payload";
             receiptSha256: string;
@@ -266,7 +267,6 @@ declare const manifestSchema: z.ZodObject<{
         integratedSha?: string | undefined;
         checkId?: string | undefined;
         sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
-        sourceSha256?: string | undefined;
     }[];
     format: "captain-metrics-portable";
     reportAlgorithmVersion: 1;
@@ -304,6 +304,7 @@ declare const manifestSchema: z.ZodObject<{
         taskId?: string | undefined;
         intentId?: string | undefined;
         sourceRunId?: string | undefined;
+        sourceSha256?: string | undefined;
         origin?: {
             kind: "captain-signed-run-payload";
             receiptSha256: string;
@@ -313,7 +314,6 @@ declare const manifestSchema: z.ZodObject<{
         integratedSha?: string | undefined;
         checkId?: string | undefined;
         sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
-        sourceSha256?: string | undefined;
     }[];
     format: "captain-metrics-portable";
     reportAlgorithmVersion: 1;
@@ -1262,6 +1262,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             taskId?: string | undefined;
             intentId?: string | undefined;
             sourceRunId?: string | undefined;
+            sourceSha256?: string | undefined;
             origin?: {
                 kind: "captain-signed-run-payload";
                 receiptSha256: string;
@@ -1271,7 +1272,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             integratedSha?: string | undefined;
             checkId?: string | undefined;
             sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
-            sourceSha256?: string | undefined;
         }[];
         format: "captain-metrics-portable";
         reportAlgorithmVersion: 1;
@@ -2105,6 +2105,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             taskId?: string | undefined;
             intentId?: string | undefined;
             sourceRunId?: string | undefined;
+            sourceSha256?: string | undefined;
             origin?: {
                 kind: "captain-signed-run-payload";
                 receiptSha256: string;
@@ -2114,7 +2115,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             integratedSha?: string | undefined;
             checkId?: string | undefined;
             sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
-            sourceSha256?: string | undefined;
         }[];
         format: "captain-metrics-portable";
         reportAlgorithmVersion: 1;
@@ -2948,6 +2948,7 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             taskId?: string | undefined;
             intentId?: string | undefined;
             sourceRunId?: string | undefined;
+            sourceSha256?: string | undefined;
             origin?: {
                 kind: "captain-signed-run-payload";
                 receiptSha256: string;
@@ -2957,7 +2958,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
             integratedSha?: string | undefined;
             checkId?: string | undefined;
             sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
-            sourceSha256?: string | undefined;
         }[];
         format: "captain-metrics-portable";
         reportAlgorithmVersion: 1;

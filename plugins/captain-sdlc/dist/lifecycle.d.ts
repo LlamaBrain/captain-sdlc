@@ -401,8 +401,7 @@ export declare function approvedPlanDigest(content: string): string;
 export declare function proofScopes(run: Pick<Run, "profile" | "visualRequired"> & {
     policy?: ProjectPolicy;
 }): string[];
-export { executionHead } from "./run-validation.js";
-export declare function isPendingPlanReview(run: Run): boolean;
+export { executionHead, isPendingPlanReview } from "./run-validation.js";
 export declare function effectiveGateDisclosure(run: Run): {
     taskTicket: TaskTicket | null;
     ticketCommand: string;
