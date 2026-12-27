@@ -1,16 +1,14 @@
 # Captain SDLC — Tools
 
-The distributable Codex integration lives at `plugins/captain-sdlc`. It combines
-an MCP lifecycle gateway, mandatory implementation skill, and fail-closed hooks.
-
-Prototype tooling for the cross-tool layer. The nerve-center repo owns these
-until that layer graduates into its own tool (see `../trace-schema.md` open
-question #1).
+The distributable [Captain plugin](../plugins/captain-sdlc/README.md) supplies
+an MCP lifecycle gateway, an enforcement skill and hooks for compatible
+clients. This directory contains earlier cross-tool prototypes and tools used
+by separately configured legacy integrations.
 
 ## hooks/
 
-The fleet-wide Claude Code harness hooks (protect-files, compact-anchor,
-verify-gate) — see [hooks/README.md](hooks/README.md) and ADR-0016.
+The [Claude Code harness hooks](hooks/README.md) apply where configured.
+See [ADR-0016](../ADR/0016-claude-code-harness-layer-in-nerve-center.md).
 
 ## captain-trace
 

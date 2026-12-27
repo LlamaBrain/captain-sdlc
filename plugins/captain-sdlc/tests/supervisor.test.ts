@@ -96,6 +96,7 @@ test("signed receipts reconstruct messages and prevent repeated dispatch across 
   const log=await receipts(data,scope);
   assert.equal(log.length,1);
   assert.equal(log[0].action,"denied");
+  assert.deepEqual(await receipts(data,{...scope,recipients:[]}),[]);
   assert.match(log[0].relay,/Confirm the existing blocker/);
   const second={instruction:"Check the existing proof."};
   await apply(second);
@@ -122,14 +123,50 @@ test("installed reader authenticates scoped revisions, catches stale observation
   await write({...b,revision:0});
   const first=await refresh(data,scope);
   assert.deepEqual(first.changed.sort(),["a","b"]);
+  assert.equal(byId(first,"a").state,"unknown","missing session ownership cannot justify dispatch");
   const second=await refresh(data,scope);
   assert.deepEqual(second.changed,[]);
   await putAuthorizedOnceExact(data,"blocker-links","a-b",link);
   const next=await refresh(data,scope);
   assert.deepEqual(next.changed,["a"]);
-  assert.equal(byId(next,"a").state,"waiting");
+  assert.equal(byId(next,"a").dependencies[0].status,"unknown");
   await putAuthorizedOnceExact(data,"run-watermarks","a-1",{intentId:"a",revision:1});
   const stale=await refresh(data,scope);
   assert.equal(byId(stale,"a").state,"unknown");
+  assert.equal(stale.parallel.length,0);
+  assert.deepEqual((await refresh(data,scope)).changed,[],"unchanged gaps should not repeat operator decisions");
   assert.equal((await readFile(path.join(data,"run-revisions","a-0.json"),"utf8")).includes("supervisor"),false);
+});
+
+test("cross-repository dependencies are advisory and same-session owners require a decision", async()=>{
+  const { inventory }=await api();
+  const dependencies=[{...link,blockerIntentId:"c",blockerRunId:c.runId}];
+  const report=inventory({...scope,dependencies},{runs:[a,c]});
+  assert.equal(byId(report,"a").state,"waiting");
+  const changed=inventory({...scope,dependencies},{runs:[a,{...c,revision:4,status:"green",phase:"complete"}],previous:report});
+  assert.deepEqual(changed.changed.sort(),["a","c"]);
+  assert.equal((await snapshot([a,{...c,sessionId:a.sessionId}])).parallel.length,0);
+  const scoped=await snapshot([a,c],{gaps:1,unavailable:[other]});
+  assert.deepEqual(scoped.parallel,["a"]);
+  assert.equal(byId(scoped,"c").dispatchBlocked,true);
+});
+
+test("a missing observation must retain its revision floor after restart",async t=>{
+  const {refresh}=await api();
+  const data=await mkdtemp(path.join(tmpdir(),"captain-rewind-"));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const row={...a,revision:0};
+  const sha=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
+  await putAuthorizedOnceExact(data,"run-revisions","a-0",row);
+  await putAuthorizedOnceExact(data,"run-watermarks","a-0",{intentId:"a",runId:a.runId,revision:0,runSha256:sha(row)});
+  await refresh(data,scope);
+  await putAuthorizedOnceExact(data,"run-watermarks","a-1",{intentId:"a",revision:1});
+  await refresh(data,scope);
+  assert.deepEqual((await refresh(data,scope)).changed,[]);
+  await rm(path.join(data,"run-watermarks","a-1.json"));
+  assert.equal((await refresh(data,scope)).gaps,1);
+  await rm(path.join(data,"run-revisions","a-0.json"));
+  await rm(path.join(data,"run-watermarks","a-0.json"));
+  assert.deepEqual((await refresh(data,scope)).removed,["a"]);
+  assert.deepEqual((await refresh(data,scope)).removed,["a"]);
 });

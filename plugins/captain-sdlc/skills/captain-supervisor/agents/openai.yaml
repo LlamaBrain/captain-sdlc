@@ -1,0 +1,4 @@
+interface:
+  display_name: "Captain Supervisor"
+  short_description: "Coordinate authorized Captain worker sessions"
+  default_prompt: "Use $captain-supervisor to refresh assigned repositories and report decisions and pending handoffs."

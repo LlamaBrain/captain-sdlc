@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import { shortImplementationScope } from "./intent.js";
 import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
 import { git } from "./workspace.js";
 
@@ -147,6 +148,15 @@ const baseOperation = (value: string) => value.toLowerCase().replace(/committing
 const discussion = /^(?:if\b|when i (?:say|ask)\b|one idea\b|it (?:would|could|might)\b|explain\b|what\b|why\b|should\b|for discussion\b|hypothetically\b)/i;
 const cleanLine = (line: string) => line.trim().replace(/^(?:[-*+]\s+|[0-9]+[.)]\s+)/, "");
 
+// A held session is context, not a request to resume on every conversational turn.
+export function requestsTaskContinuation(prompt: string): boolean {
+  const lines = objectiveCandidates(prompt).map(cleanLine).filter(Boolean);
+  if (lines.some(line => revocation.test(line) || operationRestriction.test(line))) return false;
+  return lines.some(line => continuation.test(line) || explicitApproval.test(line) || explicitAgain.test(line)
+    || /^(?:please\s+)?(?:continue|resume) (?:the |this )?(?:implementation|task|work)\b/i.test(line)
+    || ((direct.test(line) || conditionalAction.test(line)) && !/\b(?:list|show|review)\b/i.test(line)));
+}
+
 type Classification = { decision: ConsentDecision; basis?: ConsentBasis; objectiveLines: string[]; objectiveOriginalText?: string; targetBranch?: string };
 function classify(input: UserRequestInput, candidates: string[], history: UserRequestReceipt[]): Classification {
   const meaningful = candidates.map(cleanLine).filter(Boolean);
@@ -168,7 +178,7 @@ function classify(input: UserRequestInput, candidates: string[], history: UserRe
       return { decision: "expressed", basis: approval ? "explicit_approval" : "continuation", ...inherited };
     return { decision: "unclear", ...inherited };
   }
-  const instruction = meaningful.some(line => !discussion.test(line) && (direct.test(line) || conditionalAction.test(line)));
+  const instruction = Boolean(shortImplementationScope(input.prompt)) || meaningful.some(line => !discussion.test(line) && (direct.test(line) || conditionalAction.test(line)));
   const goal = input.requestKind === "goal" && meaningful.length > 0 && meaningful.every(line =>
     !discussion.test(line) && !/[?]\s*$/.test(line));
   if (instruction || goal) {

@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -11,6 +10,7 @@ import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLease, re
 import { cleanupRegisteredWorktrees, readWorktreeCleanupCompletion } from "../src/worktree-cleanup.js";
 import { readWorktreeRegistration, storageRegistrationId } from "../src/worktree-storage.js";
 import { ensureWorktree } from "../src/workspace.js";
+import { stoppedOwnerPid } from "./fixtures/stopped-owner.js";
 const exec = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await exec("git", args, { cwd, windowsHide: true })).stdout.trim();
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -32,6 +32,26 @@ async function fixture(t: TestContext, report = false) {
   const candidate = { registration, head, evidencePaths: report ? ["Artifacts/report.json"] : [] }, id = hash(`${storageRegistrationId(created.commonGitDir, source)}\0${head}`);
   return { container, target, data, source, registration, head, candidate, id, archive: path.join(data, "worktree-evidence", id, "Artifacts/report.json"), completion: path.join(data, "worktree-cleanup-completions", id + ".json") };
 }
+
+test("Core retirement refuses executable metadata attributes without calling the configured filter", async t => {
+  const f = await fixture(t, true);
+  const marker = path.join(f.container, "configured-core-filter-ran.txt"), script = path.join(f.container, "sentinel.mjs");
+  await writeFile(script, 'import { writeFileSync } from "node:fs"; writeFileSync(' + JSON.stringify(marker) + ', "ran"); process.exit(23);\n');
+  const quote = (value: string) => "'" + value.replaceAll("\\", "/").replaceAll("'", "'\\''") + "'";
+  await git(f.target, "config", "--local", "filter.fixture-sentinel.clean", quote(process.execPath) + " " + quote(script));
+  const info = path.join(f.registration.common_git_dir, "info", "attributes");
+  await writeFile(info, "source.txt filter=fixture-sentinel\n");
+  await utimes(path.join(f.source, "source.txt"), new Date(1000), new Date(1000));
+  const index = path.join(f.registration.git_dir, "index"), before = await readFile(index);
+  const result = await cleanupRegisteredWorktrees(f.data, f.target, [f.candidate]);
+  assert.deepEqual(result.removed_worktrees, []);
+  assert.match(result.retained_worktrees[0]?.reason ?? "", /attributes.*(?:clean filters|unsupported|executable)|unsupported Git clean filter/i);
+  assert.equal(await exists(marker), false);
+  assert.equal(await exists(f.completion), false);
+  assert.deepEqual(await readFile(index), before);
+  assert.equal(await readFile(path.join(f.source, "source.txt"), "utf8"), "base\n");
+  assert.equal(await readFile(path.join(f.source, "Artifacts/report.json"), "utf8"), '{"passed":true}\n');
+});
 
 for (const kind of ["tracked", "untracked"] as const) test(`cleanup preserves ${kind} dirty work`, async t => {
   const f = await fixture(t), file = path.join(f.source, kind === "tracked" ? "source.txt" : "untracked.txt");
@@ -146,12 +166,8 @@ test("missing-checkout retry completes only after authenticating its retained ar
   assert.equal(await exists(f.completion), false, "an invalid archive cannot publish a terminal receipt");
 });
 
-async function stoppedPid() {
-  const child = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore", windowsHide: true });
-  const pid = child.pid!; await once(child, "exit"); return pid;
-}
 for (const live of [false, true]) test(`cleanup ${live ? "preserves an active" : "recovers its positively stopped"} exact journal-owned lease`, async t => {
-  const f = await fixture(t), pid = live ? process.pid : await stoppedPid();
+  const f = await fixture(t), pid = live ? process.pid : await stoppedOwnerPid(t);
   const leaseId = hash(`${path.resolve(f.registration.common_git_dir)}\0refs/heads/${f.registration.branch}`.toLowerCase());
   await putAuthorizedOnceExact(f.data, "worktree-cleanup-attempts", f.id, { schema_version: 1, cleanup_id: f.id, registration: f.registration, head: f.head });
   await acquireAuthorizedLease(f.data, leaseId, { intentId: f.id, leaseToken: "interrupted-generation", operation: "worktree-cleanup", ownerPid: pid, ownerHost: hostname() });
@@ -175,7 +191,7 @@ for (const ownership of ["reserved", "attempt"] as const) test(`cleanup preserve
 });
 
 test("retry cannot manufacture the missing cleanup journal needed to recover a stopped lease", async t => {
-  const f = await fixture(t), pid = await stoppedPid(), leaseId = hash(`${path.resolve(f.registration.common_git_dir)}\0refs/heads/${f.registration.branch}`.toLowerCase());
+  const f = await fixture(t), pid = await stoppedOwnerPid(t), leaseId = hash(`${path.resolve(f.registration.common_git_dir)}\0refs/heads/${f.registration.branch}`.toLowerCase());
   await acquireAuthorizedLease(f.data, leaseId, { intentId: f.id, leaseToken: "without-original-journal", operation: "worktree-cleanup", ownerPid: pid, ownerHost: hostname() });
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await cleanupRegisteredWorktrees(f.data, f.target, [f.candidate]);
