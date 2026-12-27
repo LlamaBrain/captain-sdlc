@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Exercise locked dependency preparation and operator recovery in the local fixtures and allow two minutes for the signed checkpoint test (v0.25.1).
 - Exercise supervisor ownership, dependency refresh and durable coordination (v0.15.3).
 
 ### Fixed
