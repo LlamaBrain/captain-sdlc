@@ -7,12 +7,12 @@ import path from "node:path";
 import { LifecycleStore, type SourceState, type Run } from "../src/lifecycle.js";
 import { ensureAuthorizedLease, readAuthorized, readAuthorizedLease, releaseAuthorizedLease, writeAuthorized } from "../src/authority.js";
 
-async function fixture() {
+async function fixture(ticket = "ticket") {
   const root = await mkdtemp(path.join(tmpdir(), "captain-proof-repair-"));
   const data = await mkdtemp(path.join(tmpdir(), "captain-proof-repair-authority-"));
   const worktree = path.join(root, ".captain-sdlc", "worktrees", "repair");
   await mkdir(worktree, { recursive: true });
-  const policy = { profile: "feature" as const, visualRequired: false, commands: { ticket: "ticket", build: "build", "feature-smoke": "smoke", "affected-regression": "affected" }, artifactPaths: { build: "build.zip", smoke: "smoke.json" }, redGate: { expectedExitCodes: [1], outputPattern: "ticket" } };
+  const policy = { profile: "feature" as const, visualRequired: false, commands: { ticket, build: "build", "feature-smoke": "smoke", "affected-regression": "affected" }, artifactPaths: { build: "build.zip", smoke: "smoke.json" }, redGate: { expectedExitCodes: [1], outputPattern: "ticket" } };
   const binding = { branch: "captain/repair", commonGitDir: path.join(root, ".git"), gitDir: path.join(root, ".git", "worktrees", "repair") };
   const state: SourceState = { ...binding, head: "a".repeat(40), branchHead: "a".repeat(40), tree: "c".repeat(40), status: "", manifest: "manifest-before", topLevel: worktree };
   const commands: string[] = [];
@@ -21,7 +21,7 @@ async function fixture() {
   const store = new LifecycleStore(data, async command => {
     commands.push(command);
     await controls.onCommand?.(command);
-    if (command === "ticket" && red) { red = false; return { exitCode: 1, stdout: "ticket fails", stderr: "" }; }
+    if (command === ticket && red) { red = false; return { exitCode: 1, stdout: "ticket fails", stderr: "" }; }
     if (command === "build" && controls.failBuild) return { exitCode: 1, stdout: "build fails", stderr: "" };
     if (command === "build") await writeFile(path.join(worktree, "build.zip"), `build-${++sequence}`);
     if (command === "smoke") await writeFile(path.join(worktree, "smoke.json"), `smoke-${++sequence}`);
@@ -29,7 +29,7 @@ async function fixture() {
   }, async () => { await controls.onProbe?.(); return { ...state }; });
   await store.markIntent({ intentId: "repair", sessionId: "owner", turnId: "turn-1", projectRoot: root, prompt: "repair proof source" });
   await store.begin({ intentId: "repair", objective: "repair proof source", projectRoot: root, worktreePath: worktree, baseHead: state.head, ...binding, policy });
-  await store.recordRed("repair", "ticket");
+  await store.recordRed("repair", ticket);
   async function commit(head: string) {
     const previousPhaseHead = state.head;
     state.head = state.branchHead = head;
@@ -39,6 +39,117 @@ async function fixture() {
   commands.length = 0;
   return { root, data, worktree, policy, state, commands, controls, store, committed, commit };
 }
+
+async function interruptedProofFixture(ticket?: string) {
+  const f = await fixture(ticket);
+  if (ticket) {
+    f.controls.onCommand = async command => { if (command === ticket) throw new Error("transport interrupted"); };
+    await assert.rejects(f.store.prove("repair"), /transport interrupted/);
+    f.controls.onCommand = undefined;
+    f.commands.length = 0;
+  }
+  const { hostname } = await import("node:os");
+  const { readAuthorizedLeaseSnapshotReadOnly } = await import("../src/authority.js");
+  const { observeProofProducer, recoverProofProducer } = await import("../src/proof-producer-recovery.js");
+  const id = createHash("sha256").update("worktree-mutation\0" + f.committed.runId).digest("hex");
+  const owner = { operation: "output-producer", intentId: "repair", runId: f.committed.runId,
+    ownerHost: hostname(), ownerPid: 12345, leaseToken: "fixture-producer" };
+  await ensureAuthorizedLease(f.data, id, owner);
+  const snapshot = () => readAuthorizedLeaseSnapshotReadOnly(f.data, id);
+  const host = { machine: "fixture-machine", boot: "boot-one", producer: "stopped" as "stopped" | "live" | "unknown" };
+  const environment = async () => ({ ...host });
+  const observe = () => observeProofProducer(f.data, "repair", environment);
+  const attempt = await observe();
+  const recover = () => recoverProofProducer(f.data, "repair", attempt.generation, environment);
+  return { ...f, id, owner, host, observe, attempt, recover, snapshot };
+}
+
+test("interrupted proof requires a child termination barrier and never grants a passing gate", async () => {
+  const f = await interruptedProofFixture();
+  const held = await f.snapshot();
+  await assert.rejects(f.recover, /boot|child|termination/i);
+  assert.deepEqual(await f.snapshot(), held);
+  f.host.boot = "boot-two";
+  const result = await f.recover();
+  assert.equal(result.generation, f.attempt.generation);
+  assert.equal(result.outcome, "interrupted");
+  assert.deepEqual(await f.recover(), result);
+  assert.equal((await f.snapshot())?.state, "released");
+  assert.deepEqual(await readAuthorized(f.data, "proof-interruptions", result.generation), result);
+  const beforeProof = await f.store.readRuntimeCompatibleRun("repair");
+  assert.deepEqual(beforeProof.evidence, f.committed.evidence);
+  assert.equal((await f.store.prove("repair")).status, "green");
+  assert.deepEqual(f.commands, ["build", "ticket", "smoke", "affected"]);
+});
+
+test("interrupted proof replays a signed receipt left before exact generation release", async () => {
+  const f = await interruptedProofFixture();
+  f.host.boot = "boot-two";
+  const receipt = { ...f.attempt, outcome: "interrupted", subsequentBoot: f.host.boot };
+  await writeAuthorized(f.data, "proof-interruptions", f.attempt.generation, receipt);
+  assert.equal((await f.snapshot())?.state, "held");
+  assert.deepEqual(await f.recover(), receipt);
+  assert.equal((await f.snapshot())?.state, "released");
+  assert.deepEqual(await f.recover(), receipt);
+});
+
+test("interrupted ticket retains partial TAP separately and reuses only the unchanged build", async () => {
+  const ticket = "npm --prefix plugins/captain-sdlc test";
+  const f = await interruptedProofFixture(ticket);
+  const scratch = path.join(f.worktree, "plugins/captain-sdlc/Temp/automation-scratch");
+  await mkdir(scratch, { recursive: true });
+  const bytes = Buffer.from("TAP version 13\nok 1 - partial\n");
+  await writeFile(path.join(scratch, "package-test.tap"), bytes);
+  f.host.boot = "boot-two";
+  const receipt = await f.recover();
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  assert.equal(receipt.partialReport, sha256);
+  assert.deepEqual(await readAuthorized(f.data, "proof-incomplete-output", receipt.generation), {
+    schemaVersion: 1, generation: receipt.generation, sha256, content: bytes.toString("base64"), complete: false,
+  });
+  assert.equal((await f.store.prove("repair")).status, "green");
+  assert.deepEqual(f.commands, [ticket, "smoke", "affected"]);
+});
+
+test("proof recovery finishes only its exact interrupted release watermark", async () => {
+  const f = await interruptedProofFixture();
+  f.host.boot = "boot-two";
+  const receipt = await f.recover();
+  // Recreate a process exit between publishing the final lease revision and its watermark.
+  await unlink(path.join(f.data, "lease-watermarks", f.id + "-" + (receipt.revision + 1) + ".json"));
+  await assert.rejects(f.snapshot);
+  assert.deepEqual(await f.recover(), receipt);
+  assert.equal((await f.snapshot())?.state, "released");
+});
+
+test("proof recovery refuses a damaged observation and preserves ownership", async () => {
+  const f = await interruptedProofFixture();
+  f.host.boot = "boot-two";
+  const held = await f.snapshot();
+  await writeFile(path.join(f.data, "proof-producer-observations", f.attempt.generation + ".json"), "{}");
+  await assert.rejects(f.recover);
+  assert.deepEqual(await f.snapshot(), held);
+});
+
+test("proof recovery refuses live, ambiguous, foreign and superseded ownership", async () => {
+  const f = await interruptedProofFixture();
+  const held = await f.snapshot();
+  f.host.boot = "boot-two";
+  for (const producer of ["live", "unknown"] as const) {
+    f.host.producer = producer;
+    await assert.rejects(f.recover, /owner|producer/i);
+  }
+  f.host.producer = "stopped";
+  f.host.machine = "other-machine";
+  await assert.rejects(f.recover, /machine|host/i);
+  assert.deepEqual(await f.snapshot(), held);
+  f.host.machine = "fixture-machine";
+  await releaseAuthorizedLease(f.data, f.id, f.owner.intentId, f.owner.leaseToken);
+  await ensureAuthorizedLease(f.data, f.id, f.owner);
+  const replacement = await f.snapshot();
+  await assert.rejects(f.recover, /generation|superseded/i);
+  assert.deepEqual(await f.snapshot(), replacement);
+});
 
 for (const timing of ["before", "during"] as const) test(`red proof after a repair commit returns to implementation on ${timing} build source divergence`, async () => {
   const f = await fixture();

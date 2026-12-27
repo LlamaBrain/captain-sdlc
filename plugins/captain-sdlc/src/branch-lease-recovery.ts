@@ -6,7 +6,7 @@ import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnap
 import { git } from "./workspace.js";
 import { intentBranchDisambiguator } from "./intent-display.js";
 import { LifecycleStore, type Run } from "./lifecycle.js";
-import { assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
+import { assertOwnershipRunTail, assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
 import { BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { createBeginDiagnosticAdapter } from "./begin-diagnostic-adapter.js";
 import { verifiedFailedBeginCancellationMarker } from "./failed-begin-cancellation.js";
@@ -627,7 +627,11 @@ async function inventory(root: string, buckets = signedBuckets, validateRunRevis
         if (revision < numbers.length - 1) obsolete.add(entry);
         previous = current;
       }
-      if (kind === "run") { const projection = byBucket.get("runs")?.get(id); if (projection) obsolete.add(projection); }
+      if (kind === "run") {
+        assertOwnershipRunTail(previous as Run);
+        const projection = byBucket.get("runs")?.get(id);
+        if (projection) obsolete.add(projection);
+      }
     }
   }
   // Historical records still protect their exact old intent. Only ownership checks use latest revisions.

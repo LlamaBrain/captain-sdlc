@@ -40,6 +40,7 @@ export type AuthorizationReceipt = UserAuthorization & {
     sessionId: string;
     turnId: string;
     instructionIndex: number;
+    supplementId?: string;
     intentId?: string;
     taskId?: string;
     projectRoot: string;
@@ -54,6 +55,7 @@ type RecordInput = {
     prompt: string;
     intentId?: string;
     taskId?: string;
+    supplementId?: string;
     source: AuthorizationReceipt["source"];
 };
 export type AuthorizationQuery = {
