@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Exercise supervisor ownership, dependency refresh and durable coordination (v0.15.3).
+
+### Changed
+
 - Retain the signed merge changelog for temporary stray-file preservation (v0.12.1).
 
 ### Fixed

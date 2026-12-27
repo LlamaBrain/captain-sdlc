@@ -1,0 +1,135 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { putAuthorizedOnceExact } from "../src/authority.js";
+import { createHash } from "node:crypto";
+
+const modulePath = "../skills/captain-supervisor/scripts/supervisor.mjs";
+const api = async () => {
+  assert.ok(await readFile(new URL(modulePath, import.meta.url), "utf8").catch(() => ""),
+    "The installed Captain skill must include the supervisor implementation");
+  return import(modulePath);
+};
+const project = path.resolve("project"), other = path.resolve("other");
+const scope = { id:"demo", supervisor:"captain", repositories:[project,other], recipients:["worker-a"] };
+function run(id:string, extra = {}) {
+  return { schemaVersion:1, evidence:[], policy:{}, intentId:id, runId:"run-"+id, taskId:"task-"+id, sessionId:"worker-"+id,
+    projectRoot: project, commonGitDir:path.join(project,".git"), worktreePath:path.join(project,id),
+    branch:"topic/"+id, revision:3, phase:"implement", status:"running", ...extra };
+}
+const a = run("a"), b = run("b"), c = run("c", {projectRoot:other,commonGitDir:path.join(other,".git"),worktreePath:path.join(other,"c")});
+const done = { ...b, status:"green", phase:"complete", revision:4 };
+const link = { schemaVersion:1, projectRoot:project, blockedIntentId:"a", blockedRunId:a.runId, blockerIntentId:"b", blockerRunId:b.runId };
+const snapshot = async (runs:any[], extra={}) => (await api()).inventory(scope,{ runs, ...extra });
+const byId = (report:any,id:string) => report.workers.find((r:any)=>r.intentId===id);
+
+test("discovery projects authorized records and never guesses interruption from age", async () => {
+  const report = await snapshot([{...a,startedAt:"1990-01-01",sessionLeaseToken:"SECRET"},done,c,
+    run("foreign",{projectRoot:project+"-lookalike",commonGitDir:project+"-lookalike/.git"})]);
+  assert.equal(report.workers.length,3);
+  assert.equal(byId(report,"a").state,"active");
+  assert.equal(byId(report,"b").state,"completed");
+  assert.equal(byId(report,"c").sessionId,"worker-c");
+  assert.ok(!JSON.stringify(report).includes("SECRET"));
+  assert.equal(byId(await snapshot([{...a,status:"unexpected"}]),"a").state,"unknown");
+  assert.equal(byId(await snapshot([{...a,phase:"hitl"}]),"a").state,"waiting");
+  assert.equal(byId(await snapshot([{...a,status:"paused"}]),"a").state,"paused");
+});
+
+test("only exact signed interruption selectors justify operator recovery assessment",async()=>{
+  const diagnostics = [{intentId:"a",runId:a.runId,sessionId:a.sessionId,canRecover:true,
+    owner:{state:"stopped"}, selectors:{intentId:"a",sessionId:a.sessionId,expectedRunRevision:3,expectedSessionLeaseRevision:2,resourceGeneration:"f".repeat(64)}}];
+  const report = await snapshot([a],{diagnostics});
+  assert.equal(byId(report,"a").state,"interrupted");
+  assert.match(byId(report,"a").decision,/operator/i);
+  assert.notEqual(byId(await snapshot([{...a,revision:4}],{diagnostics}),"a").state,"interrupted");
+  assert.ok(!JSON.stringify(report).includes("leaseToken"));
+});
+
+test("refresh notices changed dependencies at unchanged parent revision, rejects stale or mismatched evidence",async()=>{
+  const previous=await snapshot([a,b,c],{links:[link]});
+  assert.equal(byId(previous,"a").state,"waiting");
+  const updated=await snapshot([a,done,c],{links:[link],previous});
+  assert.equal(byId(updated,"a").state,"active");
+  assert.deepEqual(updated.changed.sort(),["a","b"]);
+  assert.equal(byId(await snapshot([a,b,c],{previous:updated}),"b").state,"unknown");
+  const missing=await snapshot([a],{links:[link]});
+  assert.equal(byId(missing,"a").state,"waiting");
+  const wrong=await snapshot([a,done],{links:[{...link,blockerRunId:"other"}]});
+  assert.equal(byId(wrong,"a").state,"waiting");
+});
+
+test("only the current pause handoff applies, with no cross-project task collision",async()=>{
+  const paused={...a,status:"paused"};
+  const handoff={...paused,summary:"retain",nextSteps:["verify"],blockers:["needs review"]};
+  assert.deepEqual(byId(await snapshot([paused],{handoffs:[handoff]}),"a").blockers,["needs review"]);
+  assert.deepEqual(byId(await snapshot([{...a,revision:4}],{handoffs:[handoff]}),"a").blockers,[]);
+  const r=await snapshot([a,{...b,taskId:a.taskId},{...c,taskId:a.taskId}]);
+  assert.equal(r.conflicts.length,1);
+  assert.deepEqual(r.parallel,["c"]);
+  assert.equal((await snapshot([a,{...b,branch:a.branch}])).conflicts.length,1);
+  assert.equal((await snapshot([a,{...b,worktreePath:a.worktreePath}])).conflicts.length,1);
+});
+
+test("signed receipts reconstruct messages and prevent repeated dispatch across restarts",async t=>{
+  const {coordinate,receipts}=await api();
+  const data=await mkdtemp(path.join(tmpdir(),"captain-supervisor-"));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const report=await snapshot([a,b,c]);
+  const request={sender:"captain",recipient:a.sessionId,intentId:"a",runId:a.runId,revision:3,
+    instruction:"Confirm the existing blocker.",action:"drafted"};
+  const apply=(update={},current=report)=>coordinate(data,scope,current,{...request,...update});
+  await assert.rejects(apply({sender:"other"}));
+  await assert.rejects(apply({recipient:b.sessionId}));
+  await assert.rejects(apply({revision:2}));
+  await assert.rejects(apply({intentId:"b",runId:b.runId,recipient:b.sessionId}));
+  const draft=await apply();
+  assert.equal((await apply()).id,draft.id);
+  await assert.rejects(apply({action:"acknowledged",evidence:"reply"}));
+  const claims=await Promise.allSettled([apply({action:"dispatching"}),apply({action:"dispatching"})]);
+  assert.equal(claims.filter(x=>x.status==="fulfilled").length,1);
+  await apply({action:"denied",evidence:"permit_missing"});
+  await assert.rejects(apply({action:"sent",evidence:"incorrect"}));
+  await assert.rejects(apply({action:"dispatching"}));
+  const log=await receipts(data,scope);
+  assert.equal(log.length,1);
+  assert.equal(log[0].action,"denied");
+  assert.match(log[0].relay,/Confirm the existing blocker/);
+  const second={instruction:"Check the existing proof."};
+  await apply(second);
+  await apply({...second,action:"dispatching"});
+  await assert.rejects(apply({...second,action:"sent"}));
+  await apply({...second,action:"sent",evidence:"transport-2"});
+  await apply({...second,action:"acknowledged",evidence:"reply-2"});
+  assert.deepEqual((await receipts(data,scope)).map((m:any)=>m.action).sort(),["acknowledged","denied"]);
+  await assert.rejects(apply({instruction:"reassign",action:"assigned"}));
+  await assert.rejects(apply({instruction:"replacement"},await snapshot([a,{...b,branch:a.branch}])));
+});
+
+test("installed reader authenticates scoped revisions, catches stale observations and reconstructs refresh",async t=>{
+  const {refresh}=await api();
+  const data=await mkdtemp(path.join(tmpdir(),"captain-inventory-"));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const write=async (row:any)=>{
+    const key=row.intentId+"-"+row.revision;
+    await putAuthorizedOnceExact(data,"run-revisions",key,row);
+    await putAuthorizedOnceExact(data,"run-watermarks",key,{intentId:row.intentId,runId:row.runId,revision:row.revision,
+      runSha256:createHash("sha256").update(JSON.stringify(row)).digest("hex"),previousRevisionSha256:row.previousRevisionSha256});
+  };
+  await write({...a,revision:0});
+  await write({...b,revision:0});
+  const first=await refresh(data,scope);
+  assert.deepEqual(first.changed.sort(),["a","b"]);
+  const second=await refresh(data,scope);
+  assert.deepEqual(second.changed,[]);
+  await putAuthorizedOnceExact(data,"blocker-links","a-b",link);
+  const next=await refresh(data,scope);
+  assert.deepEqual(next.changed,["a"]);
+  assert.equal(byId(next,"a").state,"waiting");
+  await putAuthorizedOnceExact(data,"run-watermarks","a-1",{intentId:"a",revision:1});
+  const stale=await refresh(data,scope);
+  assert.equal(byId(stale,"a").state,"unknown");
+  assert.equal((await readFile(path.join(data,"run-revisions","a-0.json"),"utf8")).includes("supervisor"),false);
+});
