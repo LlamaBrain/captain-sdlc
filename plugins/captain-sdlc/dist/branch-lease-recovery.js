@@ -6,7 +6,7 @@ import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnap
 import { git } from "./workspace.js";
 import { intentBranchDisambiguator } from "./intent-display.js";
 import { LifecycleStore } from "./lifecycle.js";
-import { assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
+import { assertOwnershipRunTail, assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema } from "./run-validation.js";
 import { BookkeepingFinalizationStore } from "./bookkeeping-finalization.js";
 import { createBeginDiagnosticAdapter } from "./begin-diagnostic-adapter.js";
 import { verifiedFailedBeginCancellationMarker } from "./failed-begin-cancellation.js";
@@ -807,6 +807,7 @@ async function inventory(root, buckets = signedBuckets, validateRunRevision = as
                 previous = current;
             }
             if (kind === "run") {
+                assertOwnershipRunTail(previous);
                 const projection = byBucket.get("runs")?.get(id);
                 if (projection)
                     obsolete.add(projection);

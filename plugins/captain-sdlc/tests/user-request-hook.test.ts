@@ -367,6 +367,46 @@ test("same-turn hook replay after Begin preserves the consumed origin and origin
   assert.equal((await f.store.status(run.intentId)).intentId, intent.intentId);
 });
 
+test("mid-turn steering preserves the original authorization and records signed supplements without new grants", async t => {
+  const f = await fixture(t);
+  const input = { cwd: f.projectRoot, session_id: "s", turn_id: "first",
+    prompt: "Fix source replay\ncommit it\n[Captain plan: CONSENT]" };
+  const first = await hook(f.data, input);
+  assert.equal(first.code, 0, first.stderr);
+  const [intent] = await records(f.data, "intents");
+  await begin(f, intent.intentId);
+  const immutable = () => Promise.all(["user-request-sources", "user-requests", "turns", "intents", "user-authorizations"]
+    .map(bucket => records(f.data, bucket)));
+  const before = await immutable();
+  const [source] = before[0];
+  assert.equal(before[4][0].decision, "approve");
+  const ask = (prompt: string) => hook(f.data, { ...input, cwd: f.worktreePath, prompt });
+  const question = "What is still running?";
+  for (const prompt of [question, question, "merge into main", "/goal fix it"]) {
+    const result = await ask(prompt);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.context, /CAPTAIN SUPPLEMENTAL INSTRUCTION/);
+    assert.doesNotMatch(result.context, /captain_begin_implementation/);
+  }
+  assert.deepEqual(await immutable(), before);
+  const notes = await records(f.data, "user-request-supplements");
+  assert.deepEqual(notes.map(note => note.originalText).sort(), [question, "merge into main", "/goal fix it"].sort());
+  for (const note of notes) {
+    assert.equal(note.sourceId, source.id);
+    assert.equal(note.sessionId, input.session_id);
+    assert.equal(note.turnId, input.turn_id);
+    assert.equal(note.commonGitDir, source.commonGitDir);
+  }
+  const stop = await ask("do not commit");
+  assert.equal(stop.code, 0, stop.stderr);
+  const { userAuthorizationStatus } = await import("../src/user-authorization.js");
+  const auth = await userAuthorizationStatus(f.data, { projectRoot: f.projectRoot, intentId: intent.intentId, operation: "commit" });
+  assert.deepEqual(auth.receipts.map(r => r.decision), ["approve", "revoke"]);
+  const file = path.join(f.data, "user-request-supplements", notes.find(n => n.originalText === question).id + ".json");
+  await writeFile(file, (await readFile(file, "utf8")).replace(question, "tampered"));
+  assert.notEqual((await ask(question)).code, 0);
+});
+
 test("same-turn active continuation replay reuses its newly issued resume source", async t => {
   const f = await fixture(t);
   await hook(f.data, { cwd: f.projectRoot, session_id: "s", turn_id: "first",

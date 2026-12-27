@@ -26,6 +26,17 @@ export declare function readAuthorizedLeaseSnapshotReadOnly<T extends LeasePaylo
     revision: number | null;
     legacy: boolean;
 } | undefined>;
+/** Only the final held-to-released transition may lack its checkpoint. The
+ * caller must verify the signed interruption receipt before publishing it. */
+export declare function inspectInterruptedRelease(root: string, id: string): Promise<{
+    lease: {
+        state: "held" | "released";
+        payload: LeasePayload;
+        revision: number | null;
+        legacy: boolean;
+    } | undefined;
+    finish: (() => Promise<void>) | undefined;
+}>;
 /** Preserve the existing public read-only lease result shape. */
 export declare function readAuthorizedLeaseStateReadOnly<T extends LeasePayload>(root: string, id: string): Promise<{
     state: "held" | "released";
