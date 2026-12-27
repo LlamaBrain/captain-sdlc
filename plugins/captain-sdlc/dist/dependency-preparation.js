@@ -44,6 +44,10 @@ async function checkLockSources(run, packageRoot, packages) {
     }
     const prefix = packageRoot === "." ? "" : packageRoot + "/";
     for (const [location, input] of Object.entries(packages)) {
+        if (location && (location.includes("\\") || location.includes(":") ||
+            location.split("/").some(segment => !segment || segment === "." || segment === ".."))) {
+            throw new Error("Invalid npm lockfile package location");
+        }
         if (!input || typeof input !== "object" || Array.isArray(input))
             throw new Error("Invalid locked npm package entry");
         const entry = input;
@@ -73,6 +77,17 @@ export async function dependencyPreparationInput(run, selection) {
     }
     const binding = await assertWorktreeBinding(run.worktreePath, run.branch, run.commonGitDir, run.baseHead, false, run.gitDir);
     const directory = await assertRegularPath(run.worktreePath, packageRoot, false);
+    for (const name of ["npm-shrinkwrap.json", ".npmrc"]) {
+        try {
+            await lstat(path.join(directory, name));
+        }
+        catch (error) {
+            if (missing(error))
+                continue;
+            throw error;
+        }
+        throw new Error("Dependency preparation refuses npm input override " + name);
+    }
     const prefix = packageRoot === "." ? "" : packageRoot + "/";
     const manifest = prefix + "package.json", lock = prefix + "package-lock.json", modules = prefix + "node_modules";
     await assertSafeGitAttributesInWorktree(run.worktreePath, [manifest, lock]);
@@ -127,7 +142,7 @@ async function npm(input, args) {
     const cli = await findNpm();
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
-        if (/^(?:npm_config_|node_options$|node_path$)/i.test(key)
+        if (/^(?:npm_config_|node_options$|node_path$|node_env$)/i.test(key)
             || key === "PLUGIN_DATA" || key === "CAPTAIN_PLUGIN_DATA")
             delete env[key];
     }
@@ -141,7 +156,36 @@ export function matchesDependencyInput(receipt, input) {
 }
 export async function verifyPreparedDependencies(input) {
     try {
-        await npm(input, ["ls", "--all", "--json", "--offline", "--ignore-scripts"]);
+        const lock = await readFile(path.join(input.directory, "package-lock.json"), "utf8");
+        if (digest(normalizeEol(lock)) !== input.lockfile_sha256)
+            throw new Error("Lockfile changed");
+        const packages = JSON.parse(lock).packages;
+        for (const location of Object.keys(packages)) {
+            if (!location.startsWith("node_modules/"))
+                continue;
+            const entry = packages[location];
+            const expected = entry.link ? packages[entry.resolved] : entry;
+            let installed;
+            try {
+                if (entry.link) {
+                    const target = await realpath(path.join(input.directory, location));
+                    if (pathKey(target) !== pathKey(path.join(input.directory, entry.resolved)))
+                        throw new Error("Unexpected link");
+                    installed = await assertRegularPath(target, "package.json", true);
+                }
+                else {
+                    installed = await assertRegularPath(input.directory, location + "/package.json", true);
+                }
+            }
+            catch (error) {
+                if (missing(error) && (entry.optional || entry.devOptional))
+                    continue;
+                throw error;
+            }
+            if (!expected?.version || JSON.parse(await readFile(installed, "utf8")).version !== expected.version)
+                throw new Error("Installed package version differs from lockfile");
+        }
+        await npm(input, ["ls", "--all", "--include=dev", "--json", "--offline", "--ignore-scripts"]);
     }
     catch {
         throw new Error("Dependency infrastructure unavailable: installed npm dependencies failed verification");
@@ -154,7 +198,7 @@ export async function prepareLockedDependencies(run, input) {
         gitRaw(["status", "--porcelain", "--untracked-files=all"], run.worktreePath),
     ]));
     const before = await snapshot();
-    const flags = ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=0", "--fetch-timeout=30000"];
+    const flags = ["ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=0", "--fetch-timeout=30000"];
     let cache = "offline";
     try {
         try {

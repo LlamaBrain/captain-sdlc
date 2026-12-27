@@ -1,3 +1,4 @@
+import type { CheckpointGate } from "./metrics/checkpoint-observer.js";
 import { type ReleaseIntentChecker } from "./release-intent.js";
 import { type SessionOwner, type SessionOwnerProbe } from "./session-interruption.js";
 import type { BeginDiagnosticArgs } from "./begin-diagnostics.js";
@@ -7,15 +8,24 @@ import { recordUserAuthorizations, type AuthorizationQuery } from "./user-author
 import { type UserRequestInput, type UserRequestQuery, type UserRequestStatus } from "./user-request.js";
 import { type UserRequestSourceQuery } from "./user-request-source.js";
 import { type OutputRetention } from "./output-retention.js";
+import { type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport } from "./lifecycle-storage.js";
 import { type DocumentationScope } from "./documentation-scope.js";
+import type { RepositoryNativePolicy } from "./repository-native-policy.js";
 import { type DependencyPreparationPolicy, type DependencyReceipt } from "./dependency-preparation.js";
 export type Profile = "low" | "feature" | "pre-release";
+export declare function scopedTaskIntentId(commonGitDir: string, taskId: string, targetBranch?: string): string;
 export type GateResult = {
     exitCode: number;
     stdout: string;
     stderr: string;
 };
 export type GateRunner = (command: string, cwd: string) => Promise<GateResult>;
+type ProofArtifact = {
+    path: string;
+    sha256: string;
+    priorSha256: string | null;
+    producedBy: string;
+};
 export type SourceState = {
     head: string;
     tree: string;
@@ -87,6 +97,7 @@ export type ProjectPolicy = {
     commands: Record<string, string>;
     artifactPaths?: Record<string, string>;
     outputRetention?: OutputRetention;
+    retainedStorage?: RetainedStoragePolicy;
     redGate?: {
         expectedExitCodes: number[];
         outputPattern: string;
@@ -97,6 +108,15 @@ export type ProjectPolicy = {
     commit?: CommitPolicy;
     sourceManifestExcludes?: string[];
     sourceManifestRootFileExcludes?: string[];
+    repositoryNative?: RepositoryNativePolicy;
+};
+export type PlanReference = {
+    label: string;
+    sha256: string;
+};
+export type ExternalTaskReference = {
+    provider: string;
+    key: string;
 };
 export type Intent = {
     issuedAt?: string;
@@ -115,6 +135,10 @@ export type Intent = {
     resumeOf?: string;
     targetBranch?: string;
     targetOid?: string;
+    hostedRef?: string;
+    commonGitDir?: string;
+    planReference?: PlanReference;
+    externalTaskReference?: ExternalTaskReference;
 };
 export type BeginOperation = {
     schemaVersion: 1;
@@ -187,7 +211,9 @@ export type ResumeOperation = {
     turnId: string;
 };
 export type PauseHandoff = {
+    storage_compaction?: RetainedStorageReport;
     user_request?: UserRequestStatus;
+    checkpoint?: CheckpointStatus;
     schemaVersion: 1;
     intentId: string;
     runId: string;
@@ -239,7 +265,7 @@ export type CommitOperation = {
 export type WorktreeMutationOperation = {
     leaseId: string;
     leaseToken: string;
-    kind: "commit" | "merge" | "abort" | "recovery" | "dependencies" | "dependency-red";
+    kind: "commit" | "merge" | "abort" | "recovery";
     requestSha256: string;
     stage: "reserved" | "authorized";
 };
@@ -278,7 +304,9 @@ export type TaskTicket = {
     policyCommandSha256: string;
 };
 export type Run = {
+    storage_compaction?: RetainedStorageReport;
     user_request?: UserRequestStatus;
+    checkpoint?: CheckpointStatus;
     schemaVersion: 1 | 2;
     revision: number;
     previousRevisionSha256?: string;
@@ -319,7 +347,7 @@ export type Run = {
     continuityState?: SourceState;
     evidence: Array<Record<string, unknown>>;
 };
-export type BeginInput = Omit<Run, "documentationScope" | "user_request" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
+export type BeginInput = Omit<Run, "storage_compaction" | "documentationScope" | "user_request" | "checkpoint" | "schemaVersion" | "revision" | "runId" | "operationToken" | "sessionId" | "turnId" | "sessionLeaseId" | "sessionLeaseToken" | "startedAt" | "phase" | "status" | "committedState" | "accountedCommit" | "continuityState" | "mutationOperation" | "commitOperation" | "taskTicket" | "evidence" | "profile" | "visualRequired">;
 export type CommitEvidence = {
     head: string;
     tree?: string;
@@ -359,6 +387,12 @@ export type SessionOwnerBinding = {
     owner: SessionOwner;
 };
 export type LifecycleHooks = {
+    metrics?: {
+        gate(event: CheckpointGate & {
+            run: Run;
+        }): Promise<void>;
+    };
+    retainedStorage?: RetainedLifecycleStorage;
     sessionOwner?: (sessionId: string) => Promise<SessionOwner | undefined>;
     probeSessionOwner?: (owner: SessionOwner) => Promise<SessionOwnerProbe>;
     afterTerminalCommit?: (run: Run) => Promise<void>;
@@ -406,12 +440,58 @@ export declare function effectiveGateDisclosure(run: Run): {
     };
     phaseAcceptance: string;
 };
+export declare const checkpointScopes: readonly ["ticket", "feature-smoke", "affected-regression"];
+type CheckpointScope = typeof checkpointScopes[number];
+type CheckpointKind = "phase" | "final_candidate";
+type ObservedCheckpointSource = Pick<SourceState, "head" | "tree" | "status">;
+export type CheckpointVerification = {
+    kind: "checkpoint_verification";
+    checkpointKind: CheckpointKind;
+    head: string;
+    tree: string;
+    scope: CheckpointScope;
+    commandSha256: string;
+    exitCode: number;
+    sourceManifest?: string;
+    ticketFilter?: string;
+    policyCommandSha256?: string;
+    recordedAt?: string;
+    productManifest?: string;
+    artifact?: ProofArtifact;
+    inputArtifacts?: Record<string, string | null>;
+    producerGeneration?: string;
+};
+export type CheckpointStatus = {
+    kind: CheckpointKind | "none";
+    head?: string;
+    tree?: string;
+    verification: "unverified" | "failed" | "passed";
+    full_proof: boolean;
+    worktree: "unobserved" | "clean" | "dirty" | "different";
+    observed_head?: string;
+    observed_tree?: string;
+    operation_pending: boolean;
+    verification_receipt?: CheckpointVerification;
+    next_action: string;
+};
+export declare function checkpointStatus(run: Run, source?: ObservedCheckpointSource): CheckpointStatus;
 export declare class LifecycleStore {
     private readonly dataRoot;
     private readonly runner;
     private readonly probe?;
     private readonly hooks?;
     constructor(dataRoot: string, runner: GateRunner, probe?: StateProbe | undefined, hooks?: LifecycleHooks | undefined);
+    resumeRepositoryCompactions(commonGitDir: string): Promise<{
+        intentId: string;
+        report: RetainedStorageReport;
+    }[]>;
+    private storageBlocker;
+    private compactRetainedStorage;
+    private retainedStorageResult;
+    private withRetainedStorageLease;
+    private runOutputScope;
+    private withOutputProducer;
+    private releaseSettledProofProducer;
     withSerializedBeginAttempt<T>(intentId: string, action: () => Promise<T>): Promise<T>;
     withBeginAttemptGate<T>(intentId: string, action: () => Promise<T>): Promise<T>;
     diagnoseBegin(args: BeginDiagnosticArgs): Promise<{
@@ -495,7 +575,7 @@ export declare class LifecycleStore {
         stage: string;
         target_lease: {
             state: "held" | "released" | "absent";
-            owner: "legacy" | "live" | "stopped" | "foreign_host" | "unknown" | "other";
+            owner: "legacy" | "unknown" | "live" | "stopped" | "foreign_host" | "other";
             bindings_match: boolean;
             generation_revisioned: boolean;
             revision: number | null;
@@ -535,6 +615,7 @@ export declare class LifecycleStore {
     releaseBeginTargetLeaseAtGeneration(leaseId: string, intentId: string, leaseToken: string, expectedRevision: number, resourceGeneration: string): Promise<void>;
     private assertBeginNotCancelled;
     markIntent(intent: Intent): Promise<void>;
+    claimScopedTaskIntent(candidate: Intent): Promise<Intent>;
     issueIdempotentIntent(request: {
         sessionId: string;
         turnId: string;
@@ -545,15 +626,22 @@ export declare class LifecycleStore {
         milestone?: string;
         resumeOf?: string;
         targetBranch?: string;
+        hostedBase?: {
+            ref: string;
+            expected_oid: string;
+        };
         action?: string;
         requestKind?: "instruction" | "goal";
         sourceRequestId?: string;
+        planReference?: PlanReference;
+        externalTaskReference?: ExternalTaskReference;
     }, factory: () => Promise<Intent>): Promise<Intent>;
     recordUserAuthorization(input: Parameters<typeof recordUserAuthorizations>[1]): Promise<import("./user-authorization.js").AuthorizationReceipt[]>;
     userAuthorizations(query: AuthorizationQuery): Promise<{
         receipts: import("./user-authorization.js").AuthorizationReceipt[];
         guidance: string;
     }>;
+    draftPublicationRun(intentId: string, sessionId: string): Promise<Run>;
     recordUserRequest(input: UserRequestInput): Promise<import("./user-request.js").UserRequestReceipt>;
     userRequests(query: UserRequestQuery): Promise<UserRequestStatus>;
     userRequestSource(query: UserRequestSourceQuery): Promise<import("./user-request-source.js").UserRequestSourceReceipt | undefined>;
@@ -602,7 +690,7 @@ export declare class LifecycleStore {
         runId: string;
         sessionId: string;
         status: "paused" | "green";
-        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
         owner: {
             pid?: number | undefined;
             host?: string | undefined;
@@ -617,7 +705,7 @@ export declare class LifecycleStore {
         runId: string;
         sessionId: string;
         status: "running" | "red";
-        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
         owner: {
             pid?: number | undefined;
             host?: string | undefined;
@@ -653,9 +741,24 @@ export declare class LifecycleStore {
     private pauseWithSessionFence;
     handoffs(): Promise<PauseHandoff[]>;
     linkBlocker(blockedIntentId: string, blockerIntentId: string, sessionId?: string): Promise<BlockerLink>;
-    doctor(commonGitDir?: string): Promise<{
+    doctor(commonGitDir?: string, mode?: "strict" | "diagnostic"): Promise<{
         pausedHandoffs: PauseHandoff[];
-        activeRuns: Array<Pick<Run, "intentId" | "sessionId" | "turnId" | "status" | "phase" | "worktreePath" | "branch" | "projectRoot" | "taskId">>;
+        activeRuns: {
+            taskId?: string | undefined;
+            intentId: string;
+            sessionId: string;
+            turnId: string;
+            status: "paused" | "running" | "green" | "red";
+            phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+            worktreePath: string;
+            branch: string;
+            projectRoot: string;
+        }[];
+        coverage_gaps?: {
+            intent_id: string;
+            code: string;
+            next_action: string;
+        }[] | undefined;
     }>;
     migratePlanState(intentId: string, planPaths: string[]): Promise<string[]>;
     prepareDocumentation(intentId: string, paths: string[], reason: string, expectedHead: string): Promise<Run>;
@@ -691,8 +794,17 @@ export declare class LifecycleStore {
     completedCommitFor(intentId: string, request: CommitOperationRequest): Promise<Run | undefined>;
     finishTerminalCommit(intentId: string, requestSha256: string): Promise<Run>;
     runCheck(intentId: string, scope: string, ticketFilter?: string): Promise<Run>;
+    verifyCheckpoint(intentId: string, expectedHead: string, scope: string, ticketFilter?: string): Promise<Run>;
     prove(intentId: string): Promise<Run>;
-    private proveAttempt;
+    private resumeFailedProof;
+    private failedProofGate;
+    private proofInputs;
+    private proofInputsMatch;
+    private legacyTicketBuildsItsInputs;
+    private reusableProofScope;
+    private runProofScope;
+    private withProofStep;
+    private observeCheckpointMetrics;
     private nativeReleaseIntent;
     adjudicateCompatibility(intentId: string, input: CompatibilityFeedbackInput): Promise<Run>;
     private isFrozenPlan;
@@ -702,6 +814,7 @@ export declare class LifecycleStore {
         humanFeedback: string;
     }): Promise<Run>;
     recordHitlFeedback(intentId: string, input: HitlFeedbackInput): Promise<Run>;
+    checkpointProjection(run: Run): Promise<CheckpointStatus>;
     status(intentId: string): Promise<Run>;
     acquireTargetLease(intentId: string, commonGitDir: string, targetBranch: string, targetOid: string): Promise<{
         leaseId: string;
@@ -733,6 +846,8 @@ export declare class LifecycleStore {
     private interruptionSelectorId;
     private completePendingSessionInterruption;
     private interruptionResult;
+    readRuntimeCompatibleRun(intentId: string): Promise<Run>;
+    readHistoricalRun(intentId: string): Promise<Run>;
     private interruptionRunReadOnly;
     private assertSessionLease;
     private finalizeCompletion;

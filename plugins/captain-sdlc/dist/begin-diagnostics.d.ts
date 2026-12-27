@@ -96,7 +96,7 @@ export declare function diagnoseBeginTargetLease(args: BeginDiagnosticArgs, deps
     stage: string;
     target_lease: {
         state: "held" | "released" | "absent";
-        owner: "legacy" | "live" | "stopped" | "foreign_host" | "unknown" | "other";
+        owner: "legacy" | "unknown" | "live" | "stopped" | "foreign_host" | "other";
         bindings_match: boolean;
         generation_revisioned: boolean;
         revision: number | null;

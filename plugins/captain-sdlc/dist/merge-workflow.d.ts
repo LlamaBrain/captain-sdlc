@@ -1,12 +1,14 @@
 import { type FinalizationArgs, type FinalizationReceipt } from "./bookkeeping-finalization.js";
 import { type GateRunner, type ProjectPolicy, type Run } from "./lifecycle.js";
 import { assertWorktreeBinding, sourceState, type PreparedCommitCore, type PreparedMerge } from "./workspace.js";
-import { type WorktreeCleanupResult } from "./worktree-cleanup.js";
+import { type EvidenceFile, type WorktreeCleanupResult } from "./worktree-cleanup.js";
 import { type TemporaryMergeStash } from "./merge-strays.js";
 import { type GitHubHostTransport, type GitHubRequiredCheck, type VerifiedGitHubCheck } from "./github-host-transport.js";
 import { type HostedMergeAttempt, type HostedMergeReceipt, type HostedRepository, type HostedSquashProof, type HostedSquashRequest } from "./hosted-squash.js";
 import { type TopicRefRetirementResult } from "./topic-ref-retirement.js";
 import { type ReferenceArchiveRequest, type ReferenceArchiveResult } from "./reference-archive.js";
+import { type PrepSupersessionArgs, type SupersedingIntegration } from "./merge-prep-supersession.js";
+import { type TaskEvidenceIntegrationSelection } from "./task-evidence-integration.js";
 export type MergeCommitInput = {
     paths: string[];
     subject: string;
@@ -53,12 +55,16 @@ export type MergeLeaseRecoveryArgs = MergeBackArgs & {
     expected_lease_token: string;
     confirm_owner_stopped?: boolean;
 };
-export type MergeState = "preparing" | "needs_resolution" | "needs_commit" | "verifying" | "failed" | "ready" | "integrating" | "merged";
+export type MergeState = "preparing" | "needs_resolution" | "needs_commit" | "verifying" | "failed" | "ready" | "integrating" | "merged" | "superseded";
 type Binding = Awaited<ReturnType<typeof assertWorktreeBinding>>;
 type Inputs = {
     source: Awaited<ReturnType<typeof sourceState>>;
     metadata: string;
     dependencies: Array<Record<string, unknown>>;
+    lfs_objects?: Array<{
+        oid: string;
+        size: number;
+    }>;
 };
 type GateEvidence = {
     scope: string;
@@ -66,6 +72,22 @@ type GateEvidence = {
     exitCode: number;
     stdoutSha256: string;
     stderrSha256: string;
+};
+type HistoricalPrepSupersession = SupersedingIntegration & {
+    schema_version: 1;
+    merge_revision: number;
+    merge_sha256: string;
+    request_sha256: string;
+    operator_session_id: string;
+    authorization_id: string;
+    integrated_head: string;
+    integration_branch: string;
+    retained_worktree: string;
+    reason: string;
+    released_operation: {
+        revision: number;
+        generation: string;
+    };
 };
 type RetirementAuthorization = {
     schema_version: 1;
@@ -149,7 +171,16 @@ export type MergeRecord = {
     ready_inputs?: Inputs;
     failure?: string;
     integrated_head?: string;
+    lfs_fast_forward?: {
+        id: string;
+        sha256: string;
+    };
+    lfs_merge?: {
+        id: string;
+        sha256: string;
+    };
     cleanup?: WorktreeCleanupResult;
+    supersession?: HistoricalPrepSupersession;
 };
 export type MergeLeaseOwner = {
     pid?: number;
@@ -207,6 +238,10 @@ export declare class MergeWorkflowStore {
     private readonly host;
     private readonly activeOperations;
     constructor(dataRoot: string, runner?: GateRunner, host?: GitHubHostTransport);
+    readTaskEvidenceIntegration(selection: TaskEvidenceIntegrationSelection): Promise<import("./task-evidence-integration.js").TaskEvidenceIntegrationResult>;
+    private fastForwardCheckpoint;
+    private lfsMergeCheckpoint;
+    assertExternalSourceAvailable(source: Binding, approvedEvidence: EvidenceFile[]): Promise<void>;
     diagnose(args: MergeDiagnosticArgs): Promise<MergeDiagnostic>;
     prep(args: MergePrepArgs): Promise<MergeStatus>;
     /** Recover an older signed Prep candidate without trusting caller-supplied source evidence. */
@@ -231,6 +266,9 @@ export declare class MergeWorkflowStore {
     private assertHostedTopicUnencumbered;
     private hostedApproval;
     status(args: MergeBackArgs): Promise<MergeStatus>;
+    supersedeHistoricalPrep(args: PrepSupersessionArgs, authority: {
+        operator: boolean;
+    }): Promise<MergeStatus>;
     private assertHistoricalMerge;
     private historicalRepository;
     private cleanedHead;
@@ -241,7 +279,7 @@ export declare class MergeWorkflowStore {
     private pruneHostedRefs;
     private closeCompletedActivity;
     private operationLeaseStatus;
-    recoverStaleLease(args: MergeLeaseRecoveryArgs): Promise<{
+    recoverStaleLease(args: MergeLeaseRecoveryArgs, retirementOnly?: boolean): Promise<{
         merge_id: string;
         released: boolean;
         released_resource_leases: number;
@@ -265,6 +303,11 @@ export declare class MergeWorkflowStore {
     private match;
     private output;
     private bindings;
+    private inspectLfsBack;
+    private validateLfsFastForwardInputs;
+    private lfsTargetManifestPolicy;
+    private resumeLfsMerge;
+    private assertTargetLfsCompatibility;
     private assertInputs;
     private assertReady;
     private deliveryInputs;

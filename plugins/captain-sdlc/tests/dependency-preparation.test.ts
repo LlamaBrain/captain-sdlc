@@ -13,6 +13,7 @@ import { LifecycleStore } from "../src/lifecycle.js";
 import { mutationDecision } from "../src/policy.js";
 import * as server from "../src/server.js";
 import { gateRunner, git } from "../src/workspace.js";
+import { recordUserRequestSource } from "../src/user-request-source.js";
 
 async function freshTask(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), "captain-dependency-prep-"));
@@ -132,6 +133,12 @@ test("a fresh owned worktree can prepare locked dependencies and retry Red at th
   await assert.rejects(access(path.join(base, "node_modules")), { code: "ENOENT" });
   await writeFile(lockfile, lock);
 
+  for (const name of ["npm-shrinkwrap.json", ".npmrc"]) {
+    const override = path.join(base, name);
+    await writeFile(override, name === ".npmrc" ? "omit=dev" : lock);
+    await assert.rejects(() => prepare(store, request), /override|shrinkwrap|npmrc/i);
+    await rm(override);
+  }
   const receipt = await prepare(store, request);
   assert.equal(receipt.status, "verified");
   assert.equal(receipt.lockfile_sha256, lockDigest);
@@ -142,6 +149,12 @@ test("a fresh owned worktree can prepare locked dependencies and retry Red at th
   await assert.rejects(access(path.join(base, vendor, "install-script-ran")), { code: "ENOENT" });
   assert.deepEqual(await prepare(store, request), receipt);
 
+  const testFile = path.join(base, "behavior.test.cjs");
+  const original = await readFile(testFile, "utf8");
+  await writeFile(testFile, "require('not-installed-in-this-fixture');");
+  await assert.rejects(() => store.recordRed(run.intentId), /infrastructure/);
+  assert.equal((await store.status(run.intentId)).phase, "tdd_red");
+  await writeFile(testFile, original);
   const red = await store.recordRed(run.intentId);
   assert.equal(red.phase, "implement");
   assert.equal(await git(["rev-parse", "HEAD"], run.worktreePath), run.baseHead);
@@ -192,10 +205,10 @@ test("installed hook and MCP enforce prepare and blocker-link boundaries", async
   const { store, run, data, base, packageRoot } = await freshTask(t);
   const plugin = fileURLToPath(new URL("../", import.meta.url));
   const env = { ...process.env, CAPTAIN_PLUGIN_DATA: data, PLUGIN_DATA: data };
-  const hook = (name: string, args: Record<string, unknown>, sessionId: string, turnId: string) => {
+  const hook = (name: string, args: Record<string, unknown>, sessionId: string, turnId: string, cwd = run.worktreePath) => {
     const output = spawnSync(process.execPath, [path.join(plugin, "scripts", "mutation-gate.mjs")], {
       input: JSON.stringify({
-        cwd: run.worktreePath, session_id: sessionId, turn_id: turnId,
+        cwd, session_id: sessionId, turn_id: turnId,
         tool_name: name, tool_input: args,
       }),
       encoding: "utf8", windowsHide: true, env,
@@ -222,6 +235,16 @@ test("installed hook and MCP enforce prepare and blocker-link boundaries", async
   assert.equal(hook("mcp__captain_sdlc__captain_prepare_dependencies", request, "foreign", "no-permit"), "deny");
   assert.equal(hook("mcp__lookalike__captain_prepare_dependencies", request, "owner", "no-permit"), "deny");
   assert.equal(hook("mcp__captain_sdlc__captain_prepare_dependencies", request, "owner", "no-permit"), "allow");
+  assert.equal(hook("mcp__captain_sdlc__captain_prepare_dependencies", request, "owner", "no-permit", plugin), "deny");
+  const control = path.join(plugin, "scripts/hook-control.mjs").replaceAll("\\", "/");
+  const emergency = { cmd: 'node "' + control + '" off' };
+  assert.equal(hook("exec_command", emergency, "owner", "first"), "deny");
+  await recordUserRequestSource(data, { source: "UserPromptSubmit", projectRoot:run.worktreePath,
+    sessionId:"owner", turnId:"recover", prompt:"Temporarily disable Captain enforcement for emergency recovery." });
+  assert.equal(hook("exec_command", emergency, "owner", "recover"), "allow");
+  assert.equal(hook("exec_command", emergency, "foreign", "recover"), "deny");
+  assert.equal(hook("exec_command", {cmd: emergency.cmd + " && echo extra"}, "owner", "recover"), "deny");
+  assert.equal(hook("exec_command", {cmd: 'node "' + control + '" on'}, "owner", "no-permit"), "allow");
   const foreign = await client.callTool({ name: "captain_prepare_dependencies", arguments: { ...request, session_id: "foreign" } });
   assert.equal(foreign.isError, true);
   await assert.rejects(access(path.join(base, "node_modules")), { code: "ENOENT" });

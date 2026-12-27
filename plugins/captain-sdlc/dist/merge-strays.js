@@ -1,10 +1,11 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
-import { assertSafeGitAttributesInWorktree, git, gitRaw } from "./workspace.js";
+import { assertSafeGitAttributesInWorktree, git, gitRaw, readOnlyWorktreeStatus } from "./workspace.js";
 const records = (output) => output.split("\0").filter(Boolean);
 const stashConfig = ["-c", "core.autocrlf=false", "-c", "user.name=Captain SDLC", "-c", "user.email=captain@localhost.invalid"];
 export async function snapshotMergeStrays(worktree) {
-    const status = records(await gitRaw(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"], worktree));
+    const { status: porcelain } = await readOnlyWorktreeStatus(worktree, false, "none");
+    const status = records(porcelain);
     const tracked = status.find(entry => !entry.startsWith("?? "));
     if (tracked)
         throw new Error("Merge Prep needs a clean tracked index and worktree. Resolve " + JSON.stringify(tracked.slice(3)) + " in " + worktree);

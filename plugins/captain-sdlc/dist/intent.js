@@ -1,4 +1,12 @@
-export function classifyImplementationIntent(prompt) { return extractCaptainPlanTask(prompt) !== undefined || extractCaptainResumeIntent(prompt) !== undefined; }
+export function shortImplementationScope(prompt) {
+    const text = prompt.trim();
+    if (text.length > 180 || /[\x00-\x1f?/\\]/.test(text) || /\b(?:for discussion|without (?:editing|making changes)|do not|don['’]t|no changes)\b/i.test(text))
+        return undefined;
+    return /^let['’]s\s+((?:work on|tweak|adjust|improve|fix|build|implement)\s+[^.!?]+)[.!]?$/i.exec(text)?.[1].replace(/\s+/g, " ").trim();
+}
+export function classifyImplementationIntent(prompt) {
+    return extractCaptainPlanTask(prompt) !== undefined || extractCaptainResumeIntent(prompt) !== undefined || shortImplementationScope(prompt) !== undefined;
+}
 export function extractCaptainPlanTask(prompt) {
     const directives = prompt.split(/\r?\n/).filter(line => /^\s*\[Captain plan:/i.test(line));
     if (directives.length > 1)

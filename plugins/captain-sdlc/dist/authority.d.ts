@@ -18,7 +18,7 @@ export declare function releaseAuthorizedLease(root: string, id: string, intentI
 /** Release one inspected generation without following a replacement lease. */
 export declare function releaseAuthorizedLeaseAtGeneration(root: string, id: string, intentId: string, leaseToken: string, expectedRevision: number, resourceGeneration: string): Promise<void>;
 /** Authenticate existing evidence without bootstrapping keys or checkpoints. */
-export declare function readAuthorizedReadOnly<T>(root: string, bucket: string, id: string): Promise<T>;
+export declare function readAuthorizedReadOnly<T>(root: string, bucket: string, id: string, readText?: (file: string, kind: "key" | "envelope") => Promise<string>): Promise<T>;
 /** Inspect signed lease ownership without migration, watermark publication or recovery. */
 export declare function readAuthorizedLeaseSnapshotReadOnly<T extends LeasePayload>(root: string, id: string): Promise<{
     state: "held" | "released";

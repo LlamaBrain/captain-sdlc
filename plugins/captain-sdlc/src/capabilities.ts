@@ -45,8 +45,8 @@ register(session("recovery", ["intent_id", "target_branch", "target_worktree", "
 register(session("recovery", ["intent_id", "resource_generation"]), ["recover_interrupted_session"]);
 register(session("recovery", ["intent_id", "merge_id"]), ["reconcile_merge_implementation"]);
 register(session("bookkeeping", ["worktree", "task_id"]), ["finalize_bookkeeping"]);
-register(permit(["implement", "prove", "hitl"], "recovery"), ["verify_checkpoint"]);
-register(permit(["implement", "prove"], "recovery"), ["reconcile_authorized_commit", "adjudicate_compatibility"]);
+register(permit(["implement", "prove"], "recovery"), ["verify_checkpoint", "adjudicate_compatibility"]);
+register(permit(["implement"], "recovery"), ["reconcile_authorized_commit"]);
 register({
   category: "coordination", route: "permit", phases: allActive, intentKey: "blocker_intent_id", callerSession: true,
 }, ["link_blocker"]);

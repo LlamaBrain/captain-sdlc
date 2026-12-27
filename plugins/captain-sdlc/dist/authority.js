@@ -251,9 +251,9 @@ export async function releaseAuthorizedLeaseAtGeneration(root, id, intentId, lea
 const safe = (id) => { if (!/^[a-zA-Z0-9_-]+$/.test(id))
     throw new Error("unsafe id"); return id; };
 /** Authenticate existing evidence without bootstrapping keys or checkpoints. */
-export async function readAuthorizedReadOnly(root, bucket, id) {
-    const secret = decodeKey(await readFile(path.join(root, "authority.key"), "utf8"));
-    const envelope = JSON.parse(await readFile(path.join(root, bucket, `${safe(id)}.json`), "utf8"));
+export async function readAuthorizedReadOnly(root, bucket, id, readText = file => readFile(file, "utf8")) {
+    const secret = decodeKey(await readText(path.join(root, "authority.key"), "key"));
+    const envelope = JSON.parse(await readText(path.join(root, bucket, safe(id) + ".json"), "envelope"));
     if (typeof envelope.tag !== "string" || !/^[0-9a-f]{64}$/i.test(envelope.tag))
         throw new Error("Captain authority tag is invalid");
     const expected = Buffer.from(tag(envelope.payload, secret), "hex"), actual = Buffer.from(envelope.tag, "hex");

@@ -1,6 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as server from "../src/server.js";
+test("DF-009 doctor pages handoffs without copying signed request histories into the MCP response", async () => {
+  const pausedHandoffs = Array.from({ length: 60 }, (_, revision) => ({
+    revision, projectRoot: "/work", intentId: "intent-" + revision, evidence: [],
+    user_request: { status: "expressed", originalText: "x".repeat(120000) },
+    summary: "retained", resumeDirective: "[Captain resume: intent-" + revision + "]",
+  }));
+  const source = { pausedHandoffs, activeRuns: [{ intentId: "active" }] };
+  const store = { doctor: async () => source };
+  const seen = [];
+  let offset = 0;
+  do {
+    const result = await (server.captainDoctor as any)(store, offset);
+    const wire = JSON.stringify({ structuredContent: result, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] });
+    assert.ok(Buffer.byteLength(wire) < 10 * 1024 * 1024, "must fit the default MCP client buffer");
+    assert.equal(result.activeRuns[0].intentId, "active");
+    assert.ok(result.pausedHandoffs.length > 0 && result.pausedHandoffs.length < pausedHandoffs.length);
+    for (const item of result.pausedHandoffs) {
+      assert.equal(item.user_request, undefined);
+      assert.equal(item.user_request_status, "expressed");
+      assert.equal(item.summary, "retained");
+      seen.push(item.intentId);
+    }
+    if (result.next_handoff_offset === undefined) break;
+    assert.ok(result.next_handoff_offset > offset);
+    offset = result.next_handoff_offset;
+  } while (offset < pausedHandoffs.length);
+  assert.deepEqual(seen, pausedHandoffs.map(row => row.intentId));
+  assert.equal(pausedHandoffs[0].user_request.originalText.length, 120000);
+});
+
 
 test("public recovery discovery stays compact and retains the full signed handoff separately", async () => {
   const handoff = { schemaVersion: 1, intentId: "retained", runId: "same-run", revision: 2,

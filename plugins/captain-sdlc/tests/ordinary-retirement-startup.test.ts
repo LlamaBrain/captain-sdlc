@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +9,7 @@ import { finishOrdinaryActivity, markOrdinaryActive } from "../src/storage-activ
 import { runStorageCommand } from "../src/storage-cli.js";
 import { readWorktreeRegistration, storageRegistrationId } from "../src/worktree-storage.js";
 import { git, assertWorktreeBinding } from "../src/workspace.js";
+import { stoppedOwnerPid } from "./fixtures/stopped-owner.js";
 
 for (const scenario of ["released", "active", "replacement", "same task", "pending same task"] as const) {
 test(`ordinary startup protects ownership and resumes signed retirement: ${scenario}`, async t => {
@@ -171,9 +170,7 @@ test("ordinary startup releases its positively stopped pruning lease after the s
   assert.deepEqual(receipt, first.ref_retirement);
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
   const leaseId = hash(`${path.resolve(f.binding.commonGitDir)}\0${f.ref}`.toLowerCase());
-  const child = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore", windowsHide: true });
-  const ownerPid = child.pid;
-  await once(child, "exit");
+  const ownerPid = await stoppedOwnerPid(t);
   assert.ok(ownerPid);
   const payload = { intentId: "ordinary-" + registration_id, leaseToken: randomUUID(),
     operation: "ordinary-topic-retirement", registration_id, worktree_path: f.source,
@@ -181,6 +178,7 @@ test("ordinary startup releases its positively stopped pruning lease after the s
   await acquireAuthorizedLease(f.dataRoot, leaseId, payload);
   const unrelated = await runStorageCommand(["create", "--project", f.root, "--task", "unrelated"]);
   await access(String(unrelated.worktree_path));
-  assert.equal((await readAuthorizedLeaseSnapshotReadOnly(f.dataRoot, leaseId))?.state, "released");
+  assert.equal((await readAuthorizedLeaseSnapshotReadOnly(f.dataRoot, leaseId))?.state, "released",
+    JSON.stringify(unrelated.retirement_recovery));
   assert.deepEqual(await readAuthorizedReadOnly(f.dataRoot, "ordinary-worktree-completions", registration_id), record);
 });

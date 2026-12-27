@@ -18,6 +18,14 @@ run and worktree. Explicit cancellation/replacement is a human decision recorded
 
 ## Starting
 
+At intake, plan entry, Begin, Resume or a material scope change, pin the
+intended target and review relevant ownership, existing implementation,
+configuration, tests and evidence. Use the existing bounded
+[pending-work workflow](plugins/captain-sdlc/skills/pending-work/SKILL.md)
+when ownership or prior results need checking. Incomplete coverage leaves the
+answer unknown. Identify what remains in implementation, integration,
+qualification or documentation, and keep independently owned work in parallel.
+
 Pass selected committed plan files as `plan_paths` to Captain begin. The run binds their
 contents at its base revision, together with mandatory policy `approvedPlanPaths`. Keep
 the immutable specification separate from mutable progress and closure evidence. Inspect
@@ -61,8 +69,14 @@ can report proof complete/green while plan state remains HITL; it becomes comple
 after the declared human checks are accepted. HITL remains an active, discoverable phase
 with the same worktree and ownership. Rejection returns that same run to implementation
 for repair of its original criteria, followed by fresh proof and the declared review.
-The frozen plan and earlier evidence are retained. Accepted plans are terminal; new
-requirements still need separate human authorization.
+The frozen plan and earlier evidence are retained. An accepted criterion remains
+part of the baseline. Put new behavior or new criteria in the next appropriate
+owning scope with separate authorization and explicit dependencies. If current
+behavior regresses against an accepted criterion, make a narrow repair in the
+authorized corrective task and retain regression proof tied to that criterion.
+If the original acceptance was never satisfied, keep the unresolved obligation
+under its original criterion. Record extant work in the owning record with its
+actual implementation, integration, installation, proof and acceptance status.
 
 Use a **Follow-ups for human review** section for new discoveries: finding, evidence,
 impact, proposed next action. These are non-blocking. Once agreed work is complete, Michael

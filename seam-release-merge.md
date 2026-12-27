@@ -30,6 +30,13 @@ ADR-0017: squash to main; dev/main long-lived; feature/* ephemeral; no rebase or
 
 Footer aggregation is the load-bearing edge: a squash-merge collapses N dev commits into ONE commit on main, so the release commit must aggregate the Seam-7 footers from the squashed range or task<->commit linking breaks at exactly the release boundary. Tag the main squash commit (a new SHA), not the dev-side commit that the squash discards; rollback is reverting the squash commit via a new PR, never a force-push to main. Failure handling: gates red, operator lacks merge rights, or the ruleset rejects the merge -> leave dev intact, hand back, stay idempotent/re-runnable, and never leave main half-landed. Small/direct-to-main repos without a dev branch degrade gracefully. When the operator lacks rights, the offer becomes 'here is the PR, ask a reviewer.'
 
+## Captain release closeout
+
+Record source integration, protected production promotion, isolated package
+qualification, designated-profile installation and connected-runtime verification.
+Use the [Captain release activation runbook](plugins/captain-sdlc/docs/release-activation.md)
+to retain the operational acceptance receipt after those stages pass.
+
 ## Cross-References
 
 - [Captain SDLC — Candidates](./candidates.md)
