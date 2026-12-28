@@ -224,6 +224,9 @@ const sourceIntentId = requestSource ? hookIntentId(requestSource.id) : undefine
 const prior = requestSource?.parentSourceId && await previousInstruction(data, requestSource, (await repositoryContext(promptRoot)).projectRoot);
 const predecessor = activeRun || pendingBegin || prior;
 const actionable = directInstructionLines(prompt).join("\n");
+const hostedBranches = text => [...new Set(text.split(/[\s,;:()"']+/).map(word => word.replace(/[.!?]$/, ""))
+  .filter(word => /^origin\/[a-z0-9][a-z0-9._/-]*$/i.test(word)))];
+const hosted = hostedBranches(actionable);
 const target = extractAuthorizedTargetBranch(prompt);
 const independent = predecessor && implementationRequest && !explicitResumeOf && (
   (plannedTaskId && plannedTaskId !== predecessor.taskId) ||
@@ -239,14 +242,30 @@ if (!predecessor && requestSource?.parentSourceId && !explicitResumeOf) {
     const original = await readUserRequestSource(data, { projectRoot:promptRoot, sessionId:input.session_id,
       turnId:input.turn_id, sourceId:waiting.awaitingSource });
     if (!original) throw new Error("Missing pending hosted instruction");
-    const context = await captureUserContext(undefined);
+    const originalHosted = hostedBranches(directInstructionLines(original.originalText).join("\n"));
+    const competing = plannedTaskId || target || hosted.some(branch => !originalHosted.includes(branch)) ||
+      /\b(?:independent|separate|new) (?:task|project|change)\b/i.test(actionable);
+    const selectors = { source_request_id:requestSource.id, session_id:input.session_id, turn_id:input.turn_id };
+    const context = "CAPTAIN USER REQUEST SOURCE: " + JSON.stringify(selectors);
     if (requestsTaskCancellation(prompt)) {
       await putAuthorizedOnceExact(data, "instruction-cancellations", original.id, { sourceId:original.id, cancellation:requestSource.id });
       await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired:false });
-      emitContext("Hosted instruction cancelled before Begin. Preserve its signed evidence.\\n" + context);
+      emitContext("Hosted instruction cancelled before Begin. Preserve its signed evidence.\n" + context);
+    } else if (competing) {
+      emitContext("Keep this separate task or target distinct from the pending hosted request. Resolve its scope before dispatch.\n" + context);
     } else {
-      emitContext("Retain the current instruction and continue the pending hosted captain_issue_intent for source_request_id="
-        + original.id + " with its verified base. Preserve both statements.\\n" + context);
+      // Bind to the exact signed parent before a named intent exists. Do not
+      // create a session-wide grant while hosted-base verification is pending.
+      await putAuthorizedOnceExact(data, "hosted-amendments", requestSource.id,
+        { sourceId:requestSource.id, after:original.id });
+      const root = (await repositoryContext(promptRoot)).projectRoot;
+      const issued = await previousInstruction(data,requestSource,root);
+      if (issued?.sourceRequestId === original.id) {
+        emitContext(await captureUserContext({ ...issued, sourceIntentId }));
+      } else {
+        emitContext("Continue the pending hosted captain_issue_intent for source_request_id="
+          + original.id + " with its verified base. Apply the linked instruction on issuance.\n" + context);
+      }
     }
     process.exit(0);
   }
@@ -276,8 +295,7 @@ if (requestSource?.parentSourceId && predecessor && !queuedBehind && !explicitRe
   process.exit(0);
 }
 // Leave remote verification and pin selection to the supported hosted-base MCP transaction.
-const hosted = [...new Set(actionable.split(/[\s,;:()"']+/).map(word => word.replace(/[.!?]$/, ""))
-  .filter(word => /^origin\/[a-z0-9][a-z0-9._/-]*$/i.test(word)))];
+
 if (requestSource && hosted.length && implementationRequest && !predecessor && !explicitResumeOf) {
   const selectors = { source_request_id: requestSource.id, session_id: input.session_id, turn_id: input.turn_id,
     project_root: (await repositoryContext(promptRoot)).projectRoot, action: "start" };

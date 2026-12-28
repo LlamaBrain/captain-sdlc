@@ -585,3 +585,38 @@ test("concise signed task context retains selectors, restrictions and amendments
   assert.equal(status.receipts.length,4);
   assert.equal(status.receipts[1].originalText,expansion);
 });
+
+test("hosted intake gap binds scope and withdrawal arriving before issuance to the exact task", async t => {
+  const f = await fixture(t);
+  const ask = async (prompt: string) => {
+    const result = await hook(f.data,{ cwd:f.projectRoot,session_id:"owner",turn_id:"live",prompt });
+    assert.equal(result.code,0,result.stderr);
+    return result.context;
+  };
+  await ask("What are we waiting on?");
+  const original = "Implement both P0 corrections against origin/dev.";
+  await ask(original);
+  const [event] = await records(f.data,"user-request-supplements");
+  const amendment = "Implement the third correction against origin/dev in the same implementation.";
+  await ask(amendment);
+  const conflict = await ask("Implement a separate change against origin/main");
+  await ask("Do not commit");
+  await f.git("branch", "dev", "HEAD");
+  await f.git("remote", "add", "origin", f.projectRoot);
+  const { captainIssueIntent } = await import("../src/server.js");
+  const issue = { session_id:"owner", turn_id:"live", project_root:f.projectRoot, source_request_id:event.id,
+    action:"start" as const, task_id:"CAP-P0", prompt:original, hosted_base:{ref:"refs/heads/dev", expected_oid:(await f.git("rev-parse","HEAD")).stdout.trim()} };
+  const {intent_id} = await captainIssueIntent(f.store,issue,f.data,"mcp");
+  assert.equal((await captainIssueIntent(f.store,issue,f.data,"mcp")).intent_id,intent_id);
+  await begin(f,intent_id,"CAP-P0");
+  await f.store.recordRed(intent_id,"ticket");
+  await assert.rejects(f.store.acquireWorktreeMutation(intent_id,"commit",{}),/commit authorization revoked/);
+  assert.match(conflict, /distinct|conflict/);
+  const request = await f.store.userRequests({projectRoot:f.projectRoot,intentId:intent_id});
+  assert.deepEqual(request.receipts.map(row=>row.originalText),[original,amendment,"Do not commit"]);
+  const auth = await f.store.userAuthorizations({projectRoot:f.projectRoot,intentId:intent_id,operation:"commit"});
+  assert.deepEqual(auth.receipts.map(row=>row.decision),["revoke"]);
+  const source = (await records(f.data,"user-request-supplements")).find(row=>row.originalText===amendment);
+  await assert.rejects(captainIssueIntent(f.store,{ session_id:"owner",turn_id:"live",project_root:f.projectRoot,
+    source_request_id:source.id,action:"start",hosted_base:issue.hosted_base,prompt:amendment },f.data,"mcp"), /already extends/);
+});

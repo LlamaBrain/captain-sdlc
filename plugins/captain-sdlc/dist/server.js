@@ -3158,6 +3158,18 @@ function scopedTaskIntentId(commonGitDir, taskId, targetBranch) {
   const repository = path18.resolve(commonGitDir);
   return deterministicIntentId([process.platform === "win32" ? repository.toLowerCase() : repository, taskId, targetBranch ?? null]);
 }
+function signedWindowsProducer(run) {
+  const progress = process.env.CAPTAIN_SIGNED_WINDOWS_PROGRESS;
+  if (progress === void 0) return;
+  const producerId = process.env.CAPTAIN_QUALIFICATION_PRODUCER ?? "";
+  const { commands, artifactPaths } = run.policy;
+  const prefix = "npm --prefix plugins/captain-sdlc ";
+  const folder = path18.dirname(progress);
+  const scratch = path18.resolve(run.worktreePath, "plugins/captain-sdlc/Temp/automation-scratch");
+  if (process.platform !== "win32" || run.profile !== "feature" || run.policy.profile !== "feature" || run.visualRequired || run.policy.commit?.mode === "branch_driven" || commands.build !== prefix + "run build" || commands.ticket !== prefix + "test" || commands["feature-smoke"] !== prefix + "run smoke" || commands["affected-regression"] !== prefix + "run typecheck" || artifactPaths?.build !== "plugins/captain-sdlc/dist" || artifactPaths.smoke !== "plugins/captain-sdlc/.captain-proof/smoke.json" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(producerId) || !path18.isAbsolute(progress) || path18.relative(scratch, path18.dirname(folder)) || !/^qualification-[a-zA-Z0-9-]+$/.test(path18.basename(folder)) || path18.basename(progress) !== "progress.json")
+    throw new Error("Signed Windows qualification requires the exact Captain feature policy and owned scratch directory");
+  return { progress, producerId };
+}
 function approvedPlanDigest(content) {
   return digest6(content.replaceAll("\r\n", "\n"));
 }
@@ -3797,6 +3809,7 @@ var init_lifecycle = __esm({
         }
       }
       async issueIdempotentIntent(request2, factory) {
+        if (request2.sourceRequestId && await this.hostedAmendment(request2.sourceRequestId)) throw new Error("This instruction already extends a hosted task. Continue the original binding.");
         const normalized3 = JSON.parse(JSON.stringify({ ...request2, projectRoot: path18.resolve(request2.projectRoot) }));
         const key9 = [normalized3.projectRoot, request2.sessionId, request2.turnId];
         const legacyId = digest6(JSON.stringify(key9));
@@ -3853,7 +3866,58 @@ var init_lifecycle = __esm({
         return run;
       }
       async recordUserRequest(input) {
-        return recordUserRequest(this.dataRoot, input);
+        const request2 = await recordUserRequest(this.dataRoot, input);
+        if (input.source === "UserPromptSubmit" && input.sourceIntentId === input.intentId) {
+          const issued = await this.intentRecord(input.intentId);
+          if (issued?.hostedRef && issued.sourceRequestId) await this.applyHostedAmendments(issued);
+        }
+        return request2;
+      }
+      // Rebuild from signed instruction selectors, never from adapter-provided prose.
+      // Begin repeats this after interrupted issuance. Both writes are idempotent.
+      async applyHostedAmendments(intent) {
+        const { sessionId, turnId, projectRoot, intentId, taskId } = intent;
+        const query = { sessionId, turnId, projectRoot };
+        const parent = await this.userRequestSource({ ...query, sourceId: intent.sourceRequestId });
+        if (!parent || parent.originalText !== intent.prompt) throw new Error("Missing original hosted instruction");
+        const root = parent.parentSourceId ?? parent.id;
+        for (let index = (parent.instructionSequence ?? 0) + 1; ; index++) {
+          const slot = await readAuthorizedReadOnly(
+            this.dataRoot,
+            "instruction-order",
+            root + "-" + index
+          ).catch((error2) => {
+            if (error2.code !== "ENOENT") throw error2;
+          });
+          if (!slot) break;
+          if (slot.parent !== root || slot.instructionSequence !== index) throw new Error("Instruction order mismatch");
+          const link9 = await this.hostedAmendment(slot.id);
+          if (!link9 || link9.after !== parent.id) continue;
+          const source = await this.userRequestSource({ ...query, sourceId: slot.id });
+          if (!source || source.parentSourceId !== root || source.instructionSequence !== index)
+            throw new Error("Invalid signed hosted amendment");
+          const binding3 = { ...query, intentId, taskId, source: source.source, prompt: source.originalText };
+          await recordUserRequest(this.dataRoot, {
+            ...binding3,
+            sourceIntentId: hookIntentId(source.id),
+            sourceRecordedAt: source.recordedAt,
+            requestKind: source.requestKind
+          });
+          await recordUserAuthorizations(this.dataRoot, {
+            ...binding3,
+            sourceRequestId: source.id,
+            supplementId: source.id,
+            instructionSequence: index,
+            recordedAt: source.recordedAt
+          });
+        }
+      }
+      async hostedAmendment(id6) {
+        const link9 = await readAuthorizedReadOnly(this.dataRoot, "hosted-amendments", id6).catch((error2) => {
+          if (error2.code !== "ENOENT") throw error2;
+        });
+        if (link9 && link9.sourceId !== id6) throw new Error("Hosted instruction binding mismatch");
+        return link9;
       }
       async userRequests(query) {
         return userRequestStatus(this.dataRoot, query);
@@ -3902,6 +3966,7 @@ var init_lifecycle = __esm({
         const query = { projectRoot: intent.projectRoot, sessionId: intent.sessionId, turnId: intent.turnId, sourceId: intent.sourceRequestId };
         const source = await this.userRequestSource(query);
         if (!source || source.originalText !== intent.prompt) throw new Error("Signed instruction source does not match the recorded intent");
+        if (intent.hostedRef) await this.applyHostedAmendments(intent);
         await assertInstructionEligible(this.dataRoot, { ...query, intentId: intent.resumeOf ?? intent.intentId });
       }
       async reserveBegin(input) {
@@ -5375,9 +5440,18 @@ ${result.stderr}`;
         const relative2 = role && run.policy.artifactPaths[role];
         const priorSha256 = relative2 ? await optionalHash(run.worktreePath, relative2) : null;
         await assertOwner();
-        const startedAt = invocationId ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
-        const started = invocationId ? performance.now() : 0;
-        const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent" ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker, run.worktreePath, [run.worktreePath, run.projectRoot]) : this.runner(command, run.worktreePath), producerAuthority);
+        const producer = signedWindowsProducer(run);
+        let signedTicket;
+        if (producer && scope === "ticket") {
+          const build = run.evidence.filter((item) => item.proofReceiptVersion === 1 && item.scope === "build").at(-1);
+          const artifact2 = build?.artifact;
+          if (!build || build.exitCode !== 0 || build.head !== source.head || build.tree !== source.tree || build.commandSha256 !== digest6(run.policy.commands.build) || !artifact2 || artifact2.producedBy !== "build" || artifact2.path !== run.policy.artifactPaths?.build || !inputArtifacts.build || artifact2.sha256 !== inputArtifacts.build)
+            throw new Error("The signed Windows package ticket needs a verified build for this exact candidate");
+          signedTicket = { ...producer, buildSha256: inputArtifacts.build };
+        }
+        const startedAt = invocationId || producer ? (/* @__PURE__ */ new Date()).toISOString() : void 0;
+        const started = startedAt ? performance.now() : 0;
+        const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent" ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker, run.worktreePath, [run.worktreePath, run.projectRoot]) : this.runner(command, run.worktreePath, signedTicket), producerAuthority);
         const { result } = gate;
         const measurement = startedAt ? {
           stage: "proof",
@@ -5409,6 +5483,12 @@ ${result.stderr}`;
           head: source.head,
           tree: source.tree,
           inputArtifacts,
+          ...producer && measurement ? { timing: {
+            producerId: producer.producerId,
+            startedAt: measurement.startedAt,
+            endedAt: measurement.endedAt,
+            durationMs: Math.ceil(measurement.elapsedMs)
+          } } : {},
           ...source.manifest ? { sourceManifest: source.manifest } : {},
           ...source.productManifest ? { productManifest: source.productManifest } : {},
           ...run.policy.repositoryNative ? { recordedAt: (/* @__PURE__ */ new Date()).toISOString() } : {},
@@ -5425,7 +5505,7 @@ ${result.stderr}`;
           ...result.exitCode === 0 ? {} : { phase: "implement", status: "red" },
           evidence: [...run.evidence, receipt]
         });
-        if (measurement) await this.observeCheckpointMetrics({ run: next, ...measurement });
+        if (measurement && invocationId) await this.observeCheckpointMetrics({ run: next, ...measurement });
         return { run: next, artifact, storageIssue: gate.storageIssue };
       }
       async withProofStep(run, action3) {
@@ -8101,7 +8181,7 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { promisify as promisify5 } from "node:util";
 function scrubbedEnvironment() {
   const env = { ...process.env };
-  for (const name2 of Object.keys(env)) if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name2) || name2 === "PLUGIN_DATA" || name2 === "CAPTAIN_PLUGIN_DATA") delete env[name2];
+  for (const name2 of Object.keys(env)) if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name2) || /^(?:PLUGIN_DATA|CAPTAIN_PLUGIN_DATA|CODEX_PLUGIN_DATA|CAPTAIN_SIGNED_WINDOWS_PROGRESS|CAPTAIN_SIGNED_WINDOWS_BUILD)$/i.test(name2)) delete env[name2];
   return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" };
 }
 async function createGitControls() {
@@ -9498,9 +9578,14 @@ var init_workspace = __esm({
     ]);
     approvedGeneratedRootFilePatterns = /* @__PURE__ */ new Set(["*.csproj", "*.unityproj", "*.sln", "*.suo", "*.tmp", "*.user", "*.userprefs", "*.pidb", "*.booproj", "*.svd", "*.pdb", "*.mdb", "*.opendb", "*.vc.db", "*.dotsettings", "*.dotsettings.user", "sysinfo.txt", "crashlytics-build.properties", "doxygen_warnings.log"]);
     readOnlyGit = new AsyncLocalStorage();
-    gateRunner = async (command, cwd) => {
+    gateRunner = async (command, cwd, signedTicket) => {
       const env = scrubbedEnvironment();
       delete env.NODE_TEST_CONTEXT;
+      if (signedTicket) {
+        env.CAPTAIN_SIGNED_WINDOWS_PROGRESS = signedTicket.progress;
+        env.CAPTAIN_QUALIFICATION_PRODUCER = signedTicket.producerId;
+        env.CAPTAIN_SIGNED_WINDOWS_BUILD = signedTicket.buildSha256;
+      }
       try {
         const result = await exec3(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
         return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
@@ -47520,7 +47605,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.6" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.25.7" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

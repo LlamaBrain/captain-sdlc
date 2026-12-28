@@ -17,7 +17,7 @@ import { bookkeepingCaptured, bookkeepingSubjectAllowed, type BookkeepingPolicy 
 import { recordUserAuthorizations, userAuthorizationStatus, type AuthorizationQuery } from "./user-authorization.js";
 import { recordUserRequest, userRequestStatus, type UserRequestInput, type UserRequestQuery, type UserRequestStatus } from "./user-request.js";
 import { assertInstructionEligible } from "./instruction-queue.js";
-import { readUserRequestSource, type UserRequestSourceQuery } from "./user-request-source.js";
+import { hookIntentId, readUserRequestSource, type UserRequestSourceQuery } from "./user-request-source.js";
 import { prepareScopeOutputs, type OutputRetention } from "./output-retention.js";
 import { captureProducerOutputs, retainedStorageOptions, type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport, type StorageCheckpoint } from "./lifecycle-storage.js";
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
@@ -39,7 +39,32 @@ export function scopedTaskIntentId(commonGitDir: string, taskId: string, targetB
   return deterministicIntentId([process.platform === "win32" ? repository.toLowerCase() : repository, taskId, targetBranch ?? null]);
 }
 export type GateResult = { exitCode: number; stdout: string; stderr: string };
-export type GateRunner = (command: string, cwd: string) => Promise<GateResult>;
+type SignedWindowsTicket = { progress: string; producerId: string; buildSha256: string };
+export type GateRunner = (command: string, cwd: string, signedTicket?: SignedWindowsTicket) => Promise<GateResult>;
+
+// This opt-in applies only to the self-host feature contract. A current signed
+// scope supplies the preceding build. An environment request alone cannot
+// substitute for that artifact, change the policy or supply a passing verdict.
+function signedWindowsProducer(run: Run) {
+  const progress = process.env.CAPTAIN_SIGNED_WINDOWS_PROGRESS;
+  if (progress === undefined) return;
+  const producerId = process.env.CAPTAIN_QUALIFICATION_PRODUCER ?? "";
+  const { commands, artifactPaths } = run.policy;
+  const prefix = "npm --prefix plugins/captain-sdlc ";
+  const folder = path.dirname(progress);
+  const scratch = path.resolve(run.worktreePath, "plugins/captain-sdlc/Temp/automation-scratch");
+  if (process.platform !== "win32" || run.profile !== "feature" || run.policy.profile !== "feature" ||
+      run.visualRequired || run.policy.commit?.mode === "branch_driven" ||
+      commands.build !== prefix + "run build" || commands.ticket !== prefix + "test" ||
+      commands["feature-smoke"] !== prefix + "run smoke" || commands["affected-regression"] !== prefix + "run typecheck" ||
+      artifactPaths?.build !== "plugins/captain-sdlc/dist" || artifactPaths.smoke !== "plugins/captain-sdlc/.captain-proof/smoke.json" ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(producerId) ||
+      !path.isAbsolute(progress) || path.relative(scratch, path.dirname(folder)) ||
+      !/^qualification-[a-zA-Z0-9-]+$/.test(path.basename(folder)) || path.basename(progress) !== "progress.json")
+    throw new Error("Signed Windows qualification requires the exact Captain feature policy and owned scratch directory");
+  return { progress, producerId };
+}
+
 type StorageProducerAuthority = { registration: WorktreeRegistration; assertOwner: () => Promise<void> };
 type ProofArtifact = { path: string; sha256: string; priorSha256: string | null; producedBy: string };
 type ProofStepResult = { run: Run; artifact?: ProofArtifact; reuse?: Record<string, unknown>; storageIssue?: RetainedStorageReport };
@@ -635,6 +660,7 @@ export class LifecycleStore {
     }
   }
   async issueIdempotentIntent(request: { sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; resumeOf?: string; targetBranch?: string; hostedBase?: { ref: string; expected_oid: string }; action?: string; requestKind?: "instruction" | "goal"; sourceRequestId?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference }, factory: () => Promise<Intent>): Promise<Intent> {
+    if (request.sourceRequestId && await this.hostedAmendment(request.sourceRequestId)) throw new Error("This instruction already extends a hosted task. Continue the original binding.");
     const normalized = JSON.parse(JSON.stringify({ ...request, projectRoot: path.resolve(request.projectRoot) }));
     const key = [normalized.projectRoot, request.sessionId, request.turnId];
     const legacyId = digest(JSON.stringify(key));
@@ -669,7 +695,47 @@ export class LifecycleStore {
     if (run.status !== "green" && run.status !== "paused") await this.assertSessionLease(run);
     return run;
   }
-  async recordUserRequest(input: UserRequestInput) { return recordUserRequest(this.dataRoot, input); }
+  async recordUserRequest(input: UserRequestInput) {
+    const request = await recordUserRequest(this.dataRoot, input);
+    if (input.source === "UserPromptSubmit" && input.sourceIntentId === input.intentId) {
+      const issued = await this.intentRecord(input.intentId);
+      if (issued?.hostedRef && issued.sourceRequestId) await this.applyHostedAmendments(issued);
+    }
+    return request;
+  }
+
+  // Rebuild from signed instruction selectors, never from adapter-provided prose.
+  // Begin repeats this after interrupted issuance. Both writes are idempotent.
+  private async applyHostedAmendments(intent: Intent) {
+    const {sessionId,turnId,projectRoot,intentId,taskId} = intent;
+    const query = {sessionId,turnId,projectRoot};
+    const parent = await this.userRequestSource({...query,sourceId:intent.sourceRequestId});
+    if (!parent || parent.originalText !== intent.prompt) throw new Error("Missing original hosted instruction");
+    const root = parent.parentSourceId ?? parent.id;
+    for (let index=(parent.instructionSequence ?? 0)+1;;index++) {
+      const slot = await readAuthorizedReadOnly<{id:string;parent:string;instructionSequence:number}>(
+        this.dataRoot,"instruction-order",root+"-"+index).catch(error=>{if(error.code!=="ENOENT") throw error;});
+      if (!slot) break;
+      if (slot.parent !== root || slot.instructionSequence !== index) throw new Error("Instruction order mismatch");
+      const link = await this.hostedAmendment(slot.id);
+      if (!link || link.after !== parent.id) continue;
+      const source = await this.userRequestSource({...query,sourceId:slot.id});
+      if (!source || source.parentSourceId !== root || source.instructionSequence !== index)
+        throw new Error("Invalid signed hosted amendment");
+      const binding = {...query,intentId,taskId,source:source.source,prompt:source.originalText};
+      await recordUserRequest(this.dataRoot, {...binding, sourceIntentId:hookIntentId(source.id),
+        sourceRecordedAt:source.recordedAt, requestKind:source.requestKind });
+      await recordUserAuthorizations(this.dataRoot, {...binding, sourceRequestId:source.id, supplementId:source.id,
+        instructionSequence:index, recordedAt:source.recordedAt});
+    }
+  }
+
+  private async hostedAmendment(id:string) {
+    const link = await readAuthorizedReadOnly<{sourceId:string;after:string}>(this.dataRoot,"hosted-amendments",id)
+      .catch(error=>{if(error.code!=="ENOENT") throw error;});
+    if (link && link.sourceId !== id) throw new Error("Hosted instruction binding mismatch");
+    return link;
+  }
   async userRequests(query: UserRequestQuery) { return userRequestStatus(this.dataRoot, query); }
   async userRequestSource(query: UserRequestSourceQuery) { return readUserRequestSource(this.dataRoot, query); }
   async validateIntent(intentId: string, projectRoot: string): Promise<Intent> { await this.assertBeginNotCancelled(intentId); const intent = await this.load<Intent>("intents", intentId); if (intent.consumed || intent.resumeOf) throw new Error("implementation intent is invalid or consumed"); if (path.resolve(intent.projectRoot) !== path.resolve(projectRoot)) throw new Error("intent project root mismatch"); return intent; }
@@ -689,6 +755,7 @@ export class LifecycleStore {
     const query = { projectRoot: intent.projectRoot, sessionId: intent.sessionId, turnId: intent.turnId, sourceId: intent.sourceRequestId };
     const source = await this.userRequestSource(query);
     if (!source || source.originalText !== intent.prompt) throw new Error("Signed instruction source does not match the recorded intent");
+    if (intent.hostedRef) await this.applyHostedAmendments(intent);
     await assertInstructionEligible(this.dataRoot, { ...query, intentId: intent.resumeOf ?? intent.intentId });
   }
   async reserveBegin(input: { intentId: string; objective: string; projectRoot: string; taskId?: string; leaseToken?: string }): Promise<BeginOperation> {
@@ -1827,11 +1894,22 @@ export class LifecycleStore {
     const relative = role && run.policy.artifactPaths![role];
     const priorSha256 = relative ? await optionalHash(run.worktreePath, relative) : null;
     await assertOwner();
-    const startedAt = invocationId ? new Date().toISOString() : undefined;
-    const started = invocationId ? performance.now() : 0;
+    const producer = signedWindowsProducer(run);
+    let signedTicket: SignedWindowsTicket | undefined;
+    if (producer && scope === "ticket") {
+      const build = run.evidence.filter(item => item.proofReceiptVersion === 1 && item.scope === "build").at(-1);
+      const artifact = build?.artifact as ProofArtifact | undefined;
+      if (!build || build.exitCode !== 0 || build.head !== source.head || build.tree !== source.tree ||
+          build.commandSha256 !== digest(run.policy.commands.build) || !artifact || artifact.producedBy !== "build" ||
+          artifact.path !== run.policy.artifactPaths?.build || !inputArtifacts.build || artifact.sha256 !== inputArtifacts.build)
+        throw new Error("The signed Windows package ticket needs a verified build for this exact candidate");
+      signedTicket = { ...producer, buildSha256: inputArtifacts.build };
+    }
+    const startedAt = invocationId || producer ? new Date().toISOString() : undefined;
+    const started = startedAt ? performance.now() : 0;
     const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent"
       ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker!, run.worktreePath, [run.worktreePath, run.projectRoot])
-      : this.runner(command, run.worktreePath), producerAuthority);
+      : this.runner(command, run.worktreePath, signedTicket), producerAuthority);
     const { result } = gate;
     const measurement = startedAt ? {
       stage: "proof" as const, scope, invocationId, startedAt, endedAt: new Date().toISOString(),
@@ -1851,6 +1929,8 @@ export class LifecycleStore {
     await assertOwner();
     const receipt = { scope, commandSha256: digest(command), exitCode: result.exitCode,
       proofReceiptVersion: 1, head: source.head, tree: source.tree, inputArtifacts,
+      ...(producer && measurement ? { timing: { producerId: producer.producerId, startedAt: measurement.startedAt,
+        endedAt: measurement.endedAt, durationMs: Math.ceil(measurement.elapsedMs) } } : {}),
       ...(source.manifest ? { sourceManifest: source.manifest } : {}),
       ...(source.productManifest ? { productManifest: source.productManifest } : {}),
       ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),
@@ -1862,7 +1942,7 @@ export class LifecycleStore {
     const next = await this.update({ ...run,
       ...(result.exitCode === 0 ? {} : { phase: "implement" as const, status: "red" as const }),
       evidence: [...run.evidence, receipt] });
-    if (measurement) await this.observeCheckpointMetrics({ run: next, ...measurement });
+    if (measurement && invocationId) await this.observeCheckpointMetrics({ run: next, ...measurement });
     return { run: next, artifact, storageIssue: gate.storageIssue };
   }
 

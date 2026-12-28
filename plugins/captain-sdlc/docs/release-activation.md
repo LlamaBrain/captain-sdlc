@@ -230,3 +230,11 @@ format or an explicitly governed migration. Continue through the ordinary
 signed resume and current ownership checks. Ticket-specific recovery and
 decisions about evidence reuse remain with the signed lifecycle operation. Keep
 the existing task, worktree, frozen commands, receipts and leases.
+
+## One signed Windows qualification
+
+For an isolated Captain feature task already in proof, stage the exact built package in the disposable profile that owns the task. Set CODEX_HOME to that profile and CAPTAIN_QUALIFICATION_RECEIPT to an unused absolute output file outside the checkout. Leave other plugin data overrides unset. From the owned package directory use `npm.cmd run qualify:windows -- --signed-intent <intent-id>`. This invokes the installed server. It never adopts a task from another profile.
+
+The controller runs the existing signed commands once. Build establishes the artifact for the package ticket. The signed ticket runs all test files unfiltered. The launcher and merge smoke start after build, with separate logs. Feature smoke and typecheck remain signed gates. The controller reads back the signed completed state, verifies producer, head, tree, command hashes, timings and coverage, then checks the package bytes again. Keep the report, signed proof log, standalone logs and activation receipt together.
+
+The 25-minute diagnostic and 30-minute deadline include signed closeout. On an independent gate failure use the authenticated failed report and `--retry` with a new output file. Leave interrupted signed operations for Captain's normal recovery. The controller never restarts them. Historical and pre-release contracts cannot be converted into feature evidence. Use standalone qualification when the exact feature contract is unavailable.

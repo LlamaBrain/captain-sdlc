@@ -41,6 +41,18 @@ export async function qualifyWindows(execute, previous, retain) {
   return statuses.find(status => status !== 0) ?? 0;
 }
 
+// Signed feature proof owns build, package, feature smoke and typecheck.
+// Progress creation is the barrier after the signed build. Keep the launcher
+// and merge smoke off the critical path without compiling the package again.
+export async function qualifySigned(execute, started) {
+  let settled = false;
+  const proof = execute("signed-proof").finally(() => { settled = true; });
+  while (!settled && !started()) await new Promise(resolve => setTimeout(resolve, 200));
+  if (!started()) return (await proof) || 1;
+  const results = await Promise.all([proof, execute("test:windows"), execute("smoke:merge")]);
+  return results.find(code => code !== 0) ?? 0;
+}
+
 export function assertPackageCoverage(progress, files) {
   const counts = progress?.counts;
   const actual = progress?.completed?.map(item => path.normalize(item.file)).sort();
@@ -91,7 +103,7 @@ const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2)
 export async function runWindowsQualification(args = process.argv.slice(2)) {
   const began = performance.now();
   const setupMs = elapsedBeforeLaunch(process.env.CAPTAIN_QUALIFICATION_STARTED_MS);
-  const { values: { retry } } = parseArgs({ args, options: { retry: { type: "string" } } });
+  const { values: { retry, "signed-intent": signed } } = parseArgs({ args, options: { retry: { type: "string" }, "signed-intent": {type:"string"} } });
   const npm = process.env.npm_execpath;
   if (!npm) throw new Error("Run Windows qualification through npm run qualify:windows.");
   const id = randomUUID();
@@ -101,6 +113,8 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
   if (receiptPath && (!path.isAbsolute(receiptPath) || process.platform !== "win32" || existsSync(receiptPath))) {
     throw new Error("Use an unused absolute CAPTAIN_QUALIFICATION_RECEIPT path on Windows");
   }
+  if (signed !== undefined && (!receiptPath || retry || !/^intent-[a-f0-9-]{36}$/.test(signed)))
+    throw new Error("Use --signed-intent for one existing signed feature task. Retry a failed independent gate separately.");
   if (retry !== undefined && (!receiptPath || !path.isAbsolute(retry))) {
     throw new Error("Use --retry with an absolute report path and CAPTAIN_QUALIFICATION_RECEIPT");
   }
@@ -123,7 +137,8 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
       platform: process.platform, arch: process.arch,
       lock: sha256(await readFile("package-lock.json")), files: sha256(JSON.stringify([...files].sort())),
     });
-    let identity = retry ? await identityOf() : undefined;
+    const tree = signed ? (await exec("git", ["rev-parse","HEAD^{tree}"], {windowsHide:true})).stdout.trim() : undefined;
+    let identity = retry || signed ? await identityOf() : undefined;
     const previous = retry ? await loadRetry(retry, identity, id) : undefined;
     if (previous?.checks[packageGate] === 0) assertPackageCoverage(previous.progress, files);
     const checks = {};
@@ -153,11 +168,11 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
       try { diagnostic(reason); }
       finally {
         for (const [scope, { child }] of running) {
-          if (scope === packageGate) {
+          if (scope === packageGate || scope === "signed-proof") {
             try { save(progressFile + ".cancel", { reason }); }
             catch (error) { console.error(error.message); }
           }
-          stopOwnedTree(child, scope === packageGate);
+          stopOwnedTree(child, scope === packageGate || scope === "signed-proof");
         }
       }
     }
@@ -177,8 +192,10 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
       let descriptor, logSha256, status = 1;
       try {
         descriptor = openSync(log, "wx");
-        const child = spawn(process.execPath, [npm, "run", scope], {
-          env: scope === packageGate ? { ...env, CAPTAIN_TEST_PROGRESS: progressFile } : env,
+        const joined = scope === "signed-proof";
+        const args = joined ? [path.join(import.meta.dirname, "signed-windows-proof.mjs"),signed,head,tree] : [npm,"run",scope];
+        const child = spawn(process.execPath, args, {
+          env: joined ? {...env, CAPTAIN_SIGNED_WINDOWS_PROGRESS:progressFile} : scope === packageGate ? { ...env, CAPTAIN_TEST_PROGRESS: progressFile } : env,
           windowsHide: true, detached: process.platform !== "win32",
           stdio: ["ignore", descriptor, descriptor],
         });
@@ -186,6 +203,20 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
         const [code] = await once(child, "close");
         if (code === 0) {
           logSha256 = sha256(await readFile(log));
+          if (joined) {
+            assertPackageCoverage(progress(), files);
+            const raw = await readFile(log,"utf8");
+            const proof = JSON.parse(raw.trim().split(/\\r?\\n/).at(-1));
+            if (proof.producerId !== id || proof.intentId !== signed) throw new Error("Unexpected signed proof producer");
+            for (const key of ["build","test:package","smoke","typecheck"]) {
+              const gate = proof.gates[key];
+              if (gate.head !== head || gate.tree !== tree || gate.exitCode !== 0 || gate.timing.producerId !== id)
+                throw new Error("Signed gate mismatch for "+key);
+              stages[key] = {durationMs:gate.timing.durationMs, status:gate.exitCode, log, logSha256, signedIntent:signed,
+                revision:proof.revision, commandSha256:gate.commandSha256};
+              checks[key] = gate.exitCode;
+            }
+          }
           if (scope === "build" && receiptPath) identity = await identityOf();
           if (scope === packageGate && process.platform === "win32") assertPackageCoverage(progress(), files);
         }
@@ -199,11 +230,12 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
       if (halted) status = 1;
       stages[scope] = { durationMs: Math.ceil(performance.now() - started), status, log, logSha256 };
       console.log(JSON.stringify({ qualification_stage: scope, duration_ms: stages[scope].durationMs, exit_code: status, log }));
+      if (scope === "signed-proof") return status;
       return checks[scope] = status;
     }
     try {
       console.log(JSON.stringify({ qualificationReport: reportFile, workers: env.CAPTAIN_TEST_WORKERS, limitMs }));
-      const result = await qualifyWindows(run, previous, scope => {
+      const result = signed ? await qualifySigned(run, () => existsSync(progressFile)) : await qualifyWindows(run, previous, scope => {
         stages[scope] = { ...previous.stages[scope], retainedFrom: previous.id };
         checks[scope] = 0;
       });
