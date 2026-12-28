@@ -1,3 +1,4 @@
+import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -39,6 +40,9 @@ const client=new Client({name:'captain-failed-begin-smoke',version:'1'});
 const transport=new StdioClientTransport({command:process.execPath,args:[path.join(root,'dist/server.js')],cwd:root,
  env:{...process.env, CAPTAIN_DIAGNOSTIC_SCOPE: "operator",CAPTAIN_PLUGIN_DATA:dataRoot,CODEX_PLUGIN_ROOT:root,PLUGIN_ROOT:root},stderr:'pipe'});
 async function call(name,args,expectError=false){
+  if (name === "captain_issue_intent") await recordUserRequestSource(dataRoot, {
+    projectRoot: args.project_root, sessionId: args.session_id, turnId: args.turn_id,
+    prompt: args.prompt, requestKind: args.request_kind, source: "UserPromptSubmit" });
  const response=await client.callTool({name,arguments:args},undefined,{timeout:600000});
  if(expectError){assert.equal(response.isError,true);return response;}
  assert.notEqual(response.isError,true,JSON.stringify(response));return response.structuredContent??JSON.parse(response.content.find(item=>item.type==='text').text);
@@ -60,13 +64,13 @@ try{
  assert.equal(dormant.finalizations.length,3);
  registry=await git(target,'worktree','list','--porcelain');
 
- const issued=await call('captain_issue_intent',{project_root:source,target_branch:'main',session_id:'old-fixture-owner',turn_id:'old-turn',prompt:'Repair the fixture product',action:'start',task_id:'old-fixture-task'});
+ const issued=await call('captain_issue_intent',{project_root:source,target_branch:'main',session_id:'old-fixture-owner',turn_id:'old-turn',prompt:'Repair the fixture product on main',action:'start',task_id:'old-fixture-task'});
  const oldRequest={project_root:source,intent_id:issued.intent_id,objective:'Repair the fixture product',task_id:'old-fixture-task'};
  const failed=await call('captain_begin_implementation',oldRequest,true);
  assert.match(JSON.stringify(failed),/outside the canonical worktree container/);
  assert.equal(await git(target,'worktree','list','--porcelain'),registry);
  await git(target,'branch','unrelated-base');
- const unrelated=await call('captain_issue_intent',{project_root:target,target_branch:'unrelated-base',session_id:'old-fixture-owner',turn_id:'unrelated-paused-turn',prompt:'Retain an unrelated fixture task for a later human continuation',action:'start',task_id:'unrelated-paused-fixture'});
+ const unrelated=await call('captain_issue_intent',{project_root:target,target_branch:'unrelated-base',session_id:'old-fixture-owner',turn_id:'unrelated-paused-turn',prompt:'Create an unrelated fixture task for a later human continuation on unrelated-base',action:'start',task_id:'unrelated-paused-fixture'});
  const unrelatedRun=await call('captain_begin_implementation',{project_root:target,intent_id:unrelated.intent_id,objective:'Retain an unrelated fixture task for a later human continuation',task_id:'unrelated-paused-fixture'});
  await call('captain_pause_implementation',{intent_id:unrelated.intent_id,summary:'Fixture operator explicitly pauses this separate task while another request is recovered',next_steps:['Wait for fixture operator continuation'],context:'This retained paused task must not be changed by failed-Begin lease recovery'});
  const unrelatedState=await call('captain_status',{intent_id:unrelated.intent_id});

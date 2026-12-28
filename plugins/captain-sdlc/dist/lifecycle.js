@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { runReleaseIntentChecker } from "./release-intent.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir, writeFile } from "node:fs/promises";
@@ -10,6 +11,7 @@ import { compileSafeRegex, subjectVersion } from "./validation.js";
 import { bookkeepingCaptured, bookkeepingSubjectAllowed } from "./bookkeeping.js";
 import { recordUserAuthorizations, userAuthorizationStatus } from "./user-authorization.js";
 import { recordUserRequest, userRequestStatus } from "./user-request.js";
+import { assertInstructionEligible } from "./instruction-queue.js";
 import { readUserRequestSource } from "./user-request-source.js";
 import { prepareScopeOutputs } from "./output-retention.js";
 import { captureProducerOutputs, retainedStorageOptions } from "./lifecycle-storage.js";
@@ -667,13 +669,15 @@ export class LifecycleStore {
                 throw error;
             verify(competing);
             if (await cancelled(competing))
-                throw new Error("The new task selection was cancelled concurrently; select it in a new turn");
+                throw new Error("The new task selection was cancelled concurrently; resolve the signed cancellation before selecting a successor");
             return competing;
         }
     }
     async issueIdempotentIntent(request, factory) {
         const normalized = JSON.parse(JSON.stringify({ ...request, projectRoot: path.resolve(request.projectRoot) }));
-        const id = digest(JSON.stringify([normalized.projectRoot, request.sessionId, request.turnId]));
+        const key = [normalized.projectRoot, request.sessionId, request.turnId];
+        const legacyId = digest(JSON.stringify(key));
+        const id = request.sourceRequestId ? digest(JSON.stringify([...key, request.sourceRequestId])) : legacyId;
         let receipt;
         try {
             receipt = await this.load("intent-issuance", id);
@@ -681,6 +685,20 @@ export class LifecycleStore {
         catch (error) {
             if (error.code !== "ENOENT")
                 throw error;
+        }
+        // Old receipts were keyed by turn. Use one only for its original source. Never rewrite it.
+        if (!receipt && id !== legacyId) {
+            let legacy;
+            try {
+                legacy = await this.load("intent-issuance", legacyId);
+            }
+            catch (error) {
+                if (error.code !== "ENOENT")
+                    throw error;
+            }
+            if (legacy && (legacy.request.sourceRequestId === request.sourceRequestId ||
+                (!legacy.request.sourceRequestId && legacy.request.prompt === request.prompt && legacy.request.adapterPrompt !== undefined)))
+                receipt = legacy;
         }
         if (!receipt) {
             const candidate = { request: normalized, intent: await factory() };
@@ -696,8 +714,9 @@ export class LifecycleStore {
                 }
             }
         }
-        if (JSON.stringify(receipt.request) !== JSON.stringify(normalized))
-            throw new Error("intent issuance request changed within the same turn; use a new turn for a different request");
+        const recorded = request.sourceRequestId ? { ...receipt.request, adapterPrompt: undefined, sourceRequestId: request.sourceRequestId } : receipt.request;
+        if (!isDeepStrictEqual(recorded, request.sourceRequestId ? { ...normalized, adapterPrompt: undefined } : normalized))
+            throw new Error("Signed instruction scope changed. Use its recorded task and branch, or select the applicable authenticated instruction.");
         try {
             const existing = await this.load("intents", receipt.intent.intentId);
             if (JSON.stringify({ ...existing, consumed: undefined }) !== JSON.stringify({ ...receipt.intent, consumed: undefined }))
@@ -756,11 +775,21 @@ export class LifecycleStore {
             return undefined;
         throw error;
     } }
+    async assertIntentSource(intent) {
+        if (!intent.sourceRequestId)
+            return; // Authenticated legacy intent or direct trusted adapter.
+        const query = { projectRoot: intent.projectRoot, sessionId: intent.sessionId, turnId: intent.turnId, sourceId: intent.sourceRequestId };
+        const source = await this.userRequestSource(query);
+        if (!source || source.originalText !== intent.prompt)
+            throw new Error("Signed instruction source does not match the recorded intent");
+        await assertInstructionEligible(this.dataRoot, { ...query, intentId: intent.resumeOf ?? intent.intentId });
+    }
     async reserveBegin(input) {
         await this.assertBeginNotCancelled(input.intentId);
         const intent = await this.load("intents", safeId(input.intentId));
         if (intent.resumeOf)
             throw new Error("resume intent cannot reserve a new implementation");
+        await this.assertIntentSource(intent);
         let existing;
         try {
             existing = await this.beginOperationFor(input.intentId);
@@ -1038,6 +1067,7 @@ export class LifecycleStore {
         const intent = await this.load("intents", safeId(resumeIntentId));
         if (!intent.resumeOf)
             throw new Error("resume intent is invalid or consumed");
+        await this.assertIntentSource(intent);
         await this.assertFrozenScope(intent.resumeOf);
         let priorRun = await this.run(intent.resumeOf);
         if (priorRun.status === "paused") {
@@ -1495,8 +1525,10 @@ export class LifecycleStore {
         return this.update({ ...run, preparedMerges: values.slice(0, -1), evidence: [...run.evidence, { kind: "merge_aborted", ...prepared }] });
     }
     async acquireWorktreeMutation(intentId, kind, request) {
-        await this.assertFrozenScope(intentId);
-        let run = await this.run(intentId);
+        const current = await this.run(intentId);
+        await this.assertPlans(current);
+        await this.assertMutationInstruction(current, kind);
+        let run = current;
         this.phase(run, "implement");
         if (run.documentationScope && kind === "merge")
             throw new Error("documentation scope must complete commit and proof before standalone Merge Prep imports upstream code");
@@ -1550,21 +1582,41 @@ export class LifecycleStore {
             throw new Error("another Captain commit operation or worktree mutation is already active for this run");
         if (!pinnedMergeStarted)
             throw new Error("the signed merge execution still owns the worktree fence; retry the exact prepare request from clean pre-merge state");
-        await this.assertWorktreeMutation(intentId, existing);
+        await this.assertMutationLease(run, existing);
         const taken = { ...existing, kind: "abort", requestSha256 };
         const updated = await this.update({ ...run, mutationOperation: taken, evidence: [...run.evidence, { kind: "worktree_mutation_taken_over", from: "merge", to: "abort", leaseId: existing.leaseId }] });
         return updated.mutationOperation;
     }
-    async assertWorktreeMutation(intentId, operation) { const run = await this.run(intentId); if (!run.mutationOperation || JSON.stringify(run.mutationOperation) !== JSON.stringify(operation) || operation.stage !== "authorized")
-        throw new Error("Captain worktree mutation authority changed before Git mutation"); const lease = await readAuthorizedLease(this.dataRoot, operation.leaseId); if (lease.intentId !== intentId || lease.leaseToken !== operation.leaseToken || lease.runId !== run.runId || lease.operation !== "worktree-mutation")
-        throw new Error("Captain worktree mutation lease ownership is invalid"); }
+    async assertMutationInstruction(run, kind) {
+        if (kind === "abort")
+            return; // Recovery never authorizes a new edit or commit.
+        await assertInstructionEligible(this.dataRoot, run);
+        if (kind === "commit" || kind === "merge") {
+            const { receipts } = await this.userAuthorizations({ projectRoot: run.projectRoot, intentId: run.intentId,
+                operation: kind, sourceBranch: run.branch, targetBranch: kind === "merge" ? run.branch : undefined });
+            if (receipts.at(-1)?.decision === "revoke")
+                throw new Error(kind + " authorization revoked. Preserve the current worktree and evidence.");
+        }
+    }
+    async assertMutationLease(run, operation) {
+        if (!run.mutationOperation || JSON.stringify(run.mutationOperation) !== JSON.stringify(operation) || operation.stage !== "authorized")
+            throw new Error("Captain worktree mutation authority changed before Git mutation");
+        const lease = await readAuthorizedLease(this.dataRoot, operation.leaseId);
+        if (lease.intentId !== run.intentId || lease.leaseToken !== operation.leaseToken || lease.runId !== run.runId || lease.operation !== "worktree-mutation")
+            throw new Error("Captain worktree mutation lease ownership is invalid");
+    }
+    async assertWorktreeMutation(intentId, operation) {
+        const run = await this.run(intentId);
+        await this.assertMutationInstruction(run, operation.kind);
+        await this.assertMutationLease(run, operation);
+    }
     async releaseWorktreeMutation(intentId, operation) { const run = await this.run(intentId); if (!run.mutationOperation) {
         try {
             await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken);
         }
         catch { }
         return run;
-    } await this.assertWorktreeMutation(intentId, operation); const released = await this.update({ ...run, mutationOperation: undefined, evidence: [...run.evidence, { kind: "worktree_mutation_released", mutationKind: operation.kind, leaseId: operation.leaseId }] }); await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); return released; }
+    } await this.assertMutationLease(run, operation); const released = await this.update({ ...run, mutationOperation: undefined, evidence: [...run.evidence, { kind: "worktree_mutation_released", mutationKind: operation.kind, leaseId: operation.leaseId }] }); await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); return released; }
     async assertPreparedMergeAuthority(intentId, prepared, operation, expectedKind = "merge") { const run = await this.run(intentId); if (!run.preparedMerges?.some(value => JSON.stringify(value) === JSON.stringify(prepared)) || (expectedKind === "merge" && prepared.operationToken !== operation.leaseToken) || operation.kind !== expectedKind)
         throw new Error("signed prepared merge authority changed before Git mutation"); await this.assertWorktreeMutation(intentId, operation); }
     async acquireCommitOperation(intentId, request) {
@@ -1719,6 +1771,7 @@ export class LifecycleStore {
     }
     async resumeTarget(resumeIntentId) {
         const intent = await this.load("intents", safeId(resumeIntentId));
+        await this.assertIntentSource(intent);
         if (!intent.resumeOf)
             throw new Error("resume intent is invalid or consumed");
         const run = await this.run(intent.resumeOf);
@@ -2423,6 +2476,10 @@ export class LifecycleStore {
     isFrozenPlan(run, relative) { return (run.policy.approvedPlans ?? []).some(plan => plan.path.toLowerCase() === relative.replaceAll("\\", "/").toLowerCase()); }
     async assertFrozenScope(intentId) {
         const run = await this.run(intentId);
+        await assertInstructionEligible(this.dataRoot, run);
+        await this.assertPlans(run);
+    }
+    async assertPlans(run) {
         for (const plan of run.policy.approvedPlans ?? []) {
             try {
                 const file = await safeArtifact(run.worktreePath, plan.path);

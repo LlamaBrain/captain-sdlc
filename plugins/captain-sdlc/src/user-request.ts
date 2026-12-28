@@ -1,3 +1,4 @@
+import { directInstructionLines } from "./user-authorization.js";
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
@@ -101,33 +102,8 @@ async function repositoryScope(projectRoot: string) {
 }
 
 /** Remove examples and quoted material before classifying the user's own instruction. */
-function objectiveCandidates(prompt: string): string[] {
-  const lines: string[] = [];
-  let fence: { character: string; length: number } | undefined, quoteBlock: string | undefined, example = false;
-  for (const raw of prompt.split(/\r?\n/)) {
-    const trimmed = raw.trim();
-    if (quoteBlock) { if (trimmed.endsWith(quoteBlock)) quoteBlock = undefined; continue; }
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
-    if (fence) {
-      if (marker && marker[1][0] === fence.character && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
-      continue;
-    }
-    if (marker) {
-      if (marker[1][0] === "~" || !marker[2].includes("`")) fence = { character: marker[1][0], length: marker[1].length };
-      continue;
-    }
-    if (/^(?: {4}| {0,3}\t)/.test(raw) || /^[>`]/.test(trimmed)) continue;
-    const quoted = /^(["']{1,3})/.exec(trimmed);
-    if (quoted) {
-      if (!trimmed.slice(quoted[1].length).endsWith(quoted[1])) quoteBlock = quoted[1];
-      continue;
-    }
-    if (/^(?:(?:for )?example\b|e\.g\.|sample\b|(?:do not|don't) execute this example\b|consider (?:this|the) example\b)/i.test(trimmed)) { example = true; continue; }
-    if (!trimmed) { example = false; lines.push(raw); continue; }
-    if (example || /^\[Captain (?:plan|resume|target):/i.test(trimmed)) continue;
-    lines.push(raw);
-  }
-  return lines;
+export function objectiveCandidates(prompt: string): string[] {
+  return directInstructionLines(prompt).filter(line => !/^\[Captain (?:plan|resume|target):/i.test(line.trim()));
 }
 
 const action = "(?:do|fix|repair|implement|add|build|run|verify|test|review|record|make|create|update|change|refactor|migrate|remove|delete|commit|merge|push|publish|deploy|list|show|capture|start|finish|complete|perform|execute)";
@@ -135,7 +111,7 @@ const direct = new RegExp("^(?:(?:please|then|finally|now)\\s+|go ahead and\\s+)
 const conditionalAction = new RegExp("^when (?:the|this|that) .+? (?:is|are) (?:done|complete|finished)\\s*[-,:]\\s*" + action + "\\b", "i");
 const continuation = /^(?:please\s+)?(?:do it|do that|go ahead|continue|resume(?: (?:it|this|the same task|this task|the task))?|keep going|carry on)[.!]*$/i;
 const explicitApproval = /^(?:(?:i\s+)?(?:approve|authorize)(?:\s+(?:it|this|this task|the task|that|again))*(?:[.!]\s*(?:do it|continue|go ahead))?|approved)[.!]*$/i;
-const revocation = /^(?:(?:please\s+)?(?:stop|cancel)\s+(?:it|this|that|the task|this task|the work|working|implementation)\b|(?:i\s+)?revoke\s+(?:the\s+)?(?:approval|consent|authorization)\b|(?:do not|don't)\s+(?:(?:continue|resume|proceed)\b|do\s+(?:it|that|this task|the task|the same task)\b))/i;
+const revocation = /^(?:(?:please\s+)?(?:stop|cancel)\s+(?:it|this|that|working|(?:(?:all|the|this) )?(?:task|work|implementation))\b|(?:i\s+)?revoke\s+(?:the\s+)?(?:approval|consent|authorization)\b|(?:do not|don't)\s+(?:(?:continue|resume|proceed)\b|do\s+(?:it|that|this task|the task|the same task)\b))/i;
 const operationRestriction = /^(?:please\s+)?(?:(?:do not|don't|stop|cancel)\s+(?:(?:do|perform)\s+(?:a|the)\s+)?|(?:i\s+)?revoke\s+(?:the\s+)?)(commit(?:ting)?|merg(?:e|ing)|push(?:ing)?|publish(?:ing)?)\b/i;
 const explicitAgain = /^(?:(?:please\s+)?(?:do|perform|execute|resume)\s+(?:it|this task|the task|the same task)\s+again)[.!]*$/i;
 
@@ -147,6 +123,10 @@ function soleOperation(lines: string[]): string | undefined {
 const baseOperation = (value: string) => value.toLowerCase().replace(/committing$/, "commit").replace(/merging$/, "merge").replace(/pushing$/, "push").replace(/publishing$/, "publish");
 const discussion = /^(?:if\b|when i (?:say|ask)\b|one idea\b|it (?:would|could|might)\b|explain\b|what\b|why\b|should\b|for discussion\b|hypothetically\b)/i;
 const cleanLine = (line: string) => line.trim().replace(/^(?:[-*+]\s+|[0-9]+[.)]\s+)/, "");
+
+export function requestsTaskCancellation(prompt: string): boolean {
+  return objectiveCandidates(prompt).map(cleanLine).some(line => revocation.test(line) || /^(?:please\\s+)?(?:stop|cancel)[.!]*$/i.test(line));
+}
 
 // A held session is context, not a request to resume on every conversational turn.
 export function requestsTaskContinuation(prompt: string): boolean {
@@ -320,4 +300,17 @@ export async function userRequestStatus(data: string, query: UserRequestQuery): 
     return { ...result, status: "stale", reason: "The requested scope or target differs from the recorded objective" };
   if (current.decision === "unclear") result.reason = "The source wording does not establish clear expressed consent for this objective";
   return result;
+}
+
+/** A supplement attached to an existing task cannot be replayed as a second Begin. */
+export async function boundInstructionIntent(data: string, query: {sessionId: string; turnId: string; sourceIntentId: string}): Promise<string | undefined> {
+  const id = hash(sourceIdentity({ ...query, source:"UserPromptSubmit" }));
+  try {
+    const receipt = await readAuthorizedReadOnly<UserRequestReceipt>(data, bucket, id);
+    assertReceipt(receipt, id);
+    return receipt.intentId;
+  } catch (error: any) {
+    if (error.code === "ENOENT" && error.path === path.join(data, bucket, id + ".json")) return;
+    throw error;
+  }
 }

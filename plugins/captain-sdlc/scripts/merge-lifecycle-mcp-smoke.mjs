@@ -1,3 +1,4 @@
+import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -47,6 +48,9 @@ async function connect(root, authority) {
   return {
     client,
     async call(name, args, expectError = false) {
+      if (name === "captain_issue_intent") await recordUserRequestSource(authority, {
+        projectRoot: args.project_root, sessionId: args.session_id, turnId: args.turn_id,
+        prompt: args.prompt, requestKind: args.request_kind, source: "UserPromptSubmit" });
       const reply = await client.callTool({ name, arguments: args }, undefined, { timeout: 600000 });
       if (expectError) { assert.equal(reply.isError, true, "Expected rejection: " + name); return reply; }
       assert.notEqual(reply.isError, true, name + ": " + JSON.stringify(reply));

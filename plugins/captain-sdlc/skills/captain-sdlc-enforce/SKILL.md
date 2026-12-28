@@ -25,12 +25,20 @@ If a prerequisite asks for the permit that operation would establish, stop. Keep
 operation, selectors, revision and denial with the handoff. Retry only after a relevant
 change to the prerequisite. Never broaden shell access to resolve a denial.
 
-Emergency suspension is an operator decision. The exact signed instruction
-`Temporarily disable Captain enforcement for emergency recovery.` authorizes the current
-turn to invoke only `node "<installed absolute path>/scripts/hook-control.mjs" off`.
-Coordinate with active workers, restore with `on` immediately after bootstrap and verify
-`status`. The operator can invoke the installed control directly if hooks malfunction.
+Inspect, diagnose, coordinate and run ordinary project tooling without a Begin.
+A protected source edit needs the live owned worktree. Use Captain's signed Git
+operations. Split mixed commands and use governed checks for indirect execution.
+A denied operation must identify the actual prerequisite.
+
+Maintain a single hook by name with the installed `hook-control.mjs` status, off
+and on operations. Suspension requires explicit operator direction. Keep the
+other hooks active and verify the intended state in the connected client.
 An ordinary implementation permit grants no authority to suspend enforcement.
+
+Act on each authenticated instruction as it arrives. Use the source id for that
+message, retain earlier applicable scope and reconcile queued work on recovery.
+Observe cancellation immediately. A repeated delivery adds no authority. Never
+ask for another turn solely because the user spoke during active work.
 
 The purpose is clean Git hygiene and preserving authorized work. Saying "commit" is explicit
 approval for the current task; "merge to X" approves that integration target. Preserve this

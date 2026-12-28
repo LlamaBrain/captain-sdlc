@@ -19,7 +19,10 @@ import { z } from "zod";
 import { captureClientSessionOwner, probeSessionOwner } from "./session-interruption.js";
 import { LifecycleStore, checkpointScopes, checkpointStatus, commitRequestSha256, effectiveGateDisclosure, executionHead, isPendingPlanReview, preparedRequest, scopedTaskIntentId,
   type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
-import { extractAuthorizedTargetBranch, extractCaptainResumeIntent } from "./intent.js";
+import { directInstructionLines } from "./user-authorization.js";
+import { hookIntentId } from "./user-request-source.js";
+import { boundInstructionIntent } from "./user-request.js";
+import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCaptainResumeIntent } from "./intent.js";
 import { git } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, gateRunner, hasPendingCommitChanges, loadPolicy, prepareMerge, PreparedCommitCleanError, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState } from "./workspace.js";
 import { BranchLeaseRecoveryStore } from "./branch-lease-recovery.js";
@@ -217,23 +220,43 @@ export async function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Part
 }
 
 
-export async function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, hosted_base, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string) {
+export async function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, hosted_base, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string, transport: "trusted-adapter" | "mcp" = "trusted-adapter") {
   if (task_title !== undefined && !safeTaskTitle(task_title)) throw new Error("task_title must be a concise public label without sensitive text or paths");
   if (milestone !== undefined && !safeTaskTitle(milestone)) throw new Error("milestone must be a concise public label");
   const source = await store.userRequestSource({ projectRoot: project_root, sessionId: session_id, turnId: turn_id, sourceId: source_request_id });
   if (source_request_id && !source) throw new Error("Original user request source is unavailable for these exact selectors");
-  const adapterPrompt = prompt;
-  if (source) { prompt = source.originalText; request_kind = source.requestKind ?? request_kind; }
+  // Only process-local adapters may attest to a human message. MCP arguments are model output.
+  if (transport === "mcp" && !source) throw new Error("Select an authenticated UserPromptSubmit instruction. Check hook status and the existing source selectors.");
+  if (source) {
+    prompt = source.originalText; request_kind = source.requestKind; source_request_id = source.id;
+    if (transport === "mcp") {
+      const lines = directInstructionLines(prompt);
+      const start = classifyImplementationIntent(prompt) || lines.some(line => /^(?:(?:please|finally|then)\s+)*(?:initialize|create|start|make|change)\s+[^?]+$/i.test(line.trim()));
+      const continuation = lines.some(line => /^(?:please\s+)?(?:(?:resume|continue|pick up)(?:\s+[^?]+)?|do it|keep going|carry on)[.!]*$/i.test(line.trim()));
+      if (!start && !(continuation && action !== "start" && (resume_of || task_id || external_task_ref)))
+        throw new Error("The selected instruction does not authorize implementation. Select the authenticated task instruction or use status for inspection.");
+      if (!start && action !== "resume" && !external_task_ref) action = "resume";
+    }
+  }
   const directiveTarget = extractAuthorizedTargetBranch(prompt), directiveResume = extractCaptainResumeIntent(prompt);
   if (target_branch !== undefined && (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(target_branch) || extractAuthorizedTargetBranch(`[Captain target: ${target_branch}]`) !== target_branch)) throw new Error("target_branch is invalid");
   if (target_branch && directiveTarget && target_branch !== directiveTarget) throw new Error("target branch selectors conflict");
   if (resume_of && directiveResume && resume_of !== directiveResume) throw new Error("resume selectors conflict");
   target_branch ??= directiveTarget; resume_of ??= directiveResume;
+  if (source && transport === "mcp") {
+    const own = directInstructionLines(prompt);
+    const words = own.join(" ").split(/[\s,;:()"\']+/).map(word => word.replace(/[.!?]$/, ""));
+    const hosted = [...new Set(words.filter(word => /^origin\/[a-z0-9][a-z0-9._/-]*$/i.test(word)))];
+    if (hosted.length && action !== "resume" && !resume_of && (!hosted_base || hosted.length !== 1))
+      throw new Error("The signed instruction names a hosted target. Verify its head and supply the exact hosted_base.");
+    if (target_branch && !directiveTarget && !own.some(line => [...line.matchAll(/\b(?:on|against|target(?:ing)?)\s+(?:branch\s+)?(\S+)/ig)].some(m => m[1].replace(/[.!?,]$/, "") === target_branch)))
+      throw new Error("The signed instruction does not name this target branch. Use the recorded branch or omit target_branch for an isolated task.");
+  }
   if (action === "start" && resume_of) throw new Error("start action conflicts with resume selector");
   if (hosted_base) {
     const branch = hosted_base.ref.replace(/^refs\/heads\//, "");
     if (!source || !source_request_id || action !== "start" || target_branch || resume_of ||
-        !source.originalText.split(/[\s,;:()"']+/).some(word => word.replace(/[.!?]$/, "") === "origin/" + branch))
+        !directInstructionLines(source.originalText).join(" ").split(/[\s,;:()"']+/).some(word => word.replace(/[.!?]$/, "") === "origin/" + branch))
       throw new Error("Hosted bootstrap requires a signed start naming origin/<branch> without a local target or resume");
   }
   let verified: Promise<string> | undefined;
@@ -273,7 +296,25 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
     }
   }
   const references = { ...(plan_reference ? { planReference: plan_reference } : {}), ...(external_task_ref ? { externalTaskReference: external_task_ref } : {}) };
-  const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, ...(hosted_base ? { hostedBase: hosted_base } : {}), action, requestKind: request_kind, sourceRequestId: source_request_id, ...references, ...(source ? { adapterPrompt } : {}) }, async () => {
+  const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, ...(hosted_base ? { hostedBase: hosted_base } : {}), action, requestKind: request_kind, sourceRequestId: source_request_id, ...references }, async () => {
+  if (source) {
+    // A hook-issued intent already owns this event. A retry through MCP must neither fork nor retarget it.
+    const sourceIntentId = hookIntentId(source.id);
+    if (authorityRoot) {
+      const bound = await boundInstructionIntent(authorityRoot, { sessionId: session_id, turnId: turn_id, sourceIntentId });
+      if (bound && bound !== sourceIntentId && bound !== resume_of)
+        throw new Error("This signed instruction already extends task " + bound + ". Continue the existing task.");
+    }
+    const existing = await store.intentRecord(sourceIntentId);
+    if (existing) {
+      if (existing.sourceRequestId !== source.id || existing.prompt !== prompt || existing.sessionId !== session_id || existing.turnId !== turn_id ||
+          path.resolve(existing.projectRoot) !== path.resolve(project_root) || hosted_base || plan_reference || external_task_ref ||
+          (existing.taskId && task_id && existing.taskId !== task_id) || (target_branch && target_branch !== existing.targetBranch) ||
+          (resume_of && resume_of !== existing.resumeOf) || (action === "resume" && !existing.resumeOf) || (action === "start" && existing.resumeOf))
+        throw new Error("The signed hook intent already binds this instruction to another scope. Continue the original binding.");
+      return existing;
+    }
+  }
   if (!resume_of && task_id && action !== "start") {
     const commonGitDir = path.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
     const selected = (await store.doctor(commonGitDir)).activeRuns.filter(run => run.taskId === task_id && path.resolve(run.projectRoot) === path.resolve(project_root));
@@ -326,22 +367,27 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
     await repositoryIdentity(project_root, target_branch, targetOid);
   }
   const commonGitDir = task_id && !resume_of ? path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root)) : undefined;
-  const intentId = commonGitDir && task_id ? scopedTaskIntentId(commonGitDir, task_id, target_branch) : `intent-${randomUUID()}`;
-  const selected = { intentId, issuedAt: source?.recordedAt ?? new Date().toISOString(), sessionId: session_id, turnId: turn_id, projectRoot: path.resolve(project_root), prompt,
+  const intentId = commonGitDir && task_id ? scopedTaskIntentId(commonGitDir, task_id, target_branch) : source ? hookIntentId(source.id) : `intent-${randomUUID()}`;
+  const selected = { intentId, ...(source ? { sourceRequestId: source.id } : {}), issuedAt: source?.recordedAt ?? new Date().toISOString(), sessionId: session_id, turnId: turn_id, projectRoot: path.resolve(project_root), prompt,
     ...(task_id ? { taskId: task_id } : {}), ...(resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId, task_id, task_title, milestone)),
     ...(hosted_base ? { hostedRef: hosted_base.ref, targetOid } : targetOid ? { targetBranch: target_branch, targetOid } : {}), ...references };
   return commonGitDir ? store.claimScopedTaskIntent({ ...selected, commonGitDir }) : selected;
   });
   const intentId = issued.intentId; resume_of = issued.resumeOf;
-  if (!resume_of && (issued.sessionId !== session_id || issued.turnId !== turn_id)) {
+  // Pre-instruction receipts bound the first source through the signed turn receipt and issuance time.
+  const legacySource = source && !source.parentSourceId && issued.sourceRequestId === undefined &&
+    issued.issuedAt === source.recordedAt && issued.prompt === source.originalText;
+  if (!resume_of && (issued.sessionId !== session_id || issued.turnId !== turn_id || (source && !legacySource && issued.sourceRequestId !== source.id))) {
     return { intent_id: intentId, intent: formatIntentDisplay(issued), existing_owner: true,
       next_action: issued.consumed ? "Resume the existing task through its signed handoff when ownership allows." :
         "The initial Begin belongs to the recorded owner. Continue its original request or establish an authorized handoff." };
   }
   const prior = resume_of ? await store.status(resume_of) : undefined;
-  await store.recordUserRequest({ projectRoot: issued.projectRoot, sessionId: issued.sessionId, turnId: issued.turnId, prompt: issued.prompt, source: source ? "UserPromptSubmit" : "client-adapter", sourceRecordedAt: source?.recordedAt ?? issued.issuedAt, sourceIntentId: intentId, intentId: resume_of ?? intentId, taskId: prior?.taskId ?? task_id, targetBranch: prior?.targetBranch ?? issued.targetBranch, requestKind: request_kind });
+  await store.recordUserRequest({ projectRoot: issued.projectRoot, sessionId: issued.sessionId, turnId: issued.turnId, prompt: issued.prompt, source: source ? "UserPromptSubmit" : "client-adapter", sourceRecordedAt: source?.recordedAt ?? issued.issuedAt, sourceIntentId: intentId, intentId: resume_of ?? intentId, taskId: prior?.taskId ?? issued.taskId, targetBranch: prior?.targetBranch ?? issued.targetBranch, requestKind: request_kind });
   const user_request = await store.userRequests({ projectRoot: issued.projectRoot, intentId: resume_of ?? intentId });
-  await store.recordUserAuthorization({ projectRoot: project_root, sessionId: session_id, turnId: turn_id, prompt, intentId: resume_of ?? intentId, taskId: task_id, source: "client-adapter" });
+  if (!legacySource) await store.recordUserAuthorization({ projectRoot: project_root, sessionId: session_id, turnId: turn_id, prompt, intentId: resume_of ?? intentId,
+    taskId: prior?.taskId ?? issued.taskId ?? task_id, ...(source ? { source: source.source, sourceRequestId: source.id, recordedAt: source.recordedAt,
+      instructionSequence: source.instructionSequence } : { source: "client-adapter" }) });
   const displayed = resume_of ? await store.intentRecord?.(resume_of) : issued;
   return { intent_id: intentId, intent: formatIntentDisplay(displayed ?? { intentId: resume_of ?? intentId, projectRoot: issued.projectRoot, taskId: prior?.taskId }), user_request,
     ...(lineagePlanPath && !resume_of ? { plan_paths: [lineagePlanPath] } : {}),
@@ -543,7 +589,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.25.5" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -619,7 +665,7 @@ const externalTaskReferenceSchema = z.object({
 }).strict().refine(({ provider, key }) => provider === "github" && key.includes("/")
   ? /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}#[1-9][0-9]{0,15}$/.test(key)
   : /^[A-Za-z0-9._#-]{1,120}$/.test(key), "Invalid external task selector");
-server.registerTool("captain_issue_intent", { description: "Issue one signed start or resume intent for the supplied client session and turn. Supply a concise public task_title suitable for display and a generated Git ref. Use task_id, a canonical configured GitHub issue or resume_of to resume the existing run.", inputSchema: { session_id: z.string().min(1).max(256), turn_id: z.string().min(1).max(256), project_root: z.string().min(1), prompt: z.string().min(1).max(65_536), plan_reference: z.object({ label: z.string().min(1).max(180), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(), external_task_ref: externalTaskReferenceSchema.optional(), task_id: taskIdSchema.optional(), task_title: z.string().max(72).optional(), milestone: z.string().max(72).optional(), resume_of: z.string().optional(), target_branch: z.string().min(1).optional(), hosted_base: z.object({ ref: z.string().min(1), expected_oid: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) }).strict().optional(), action: z.enum(["start", "resume"]).optional(), request_kind: z.enum(["instruction", "goal"]).optional(), source_request_id: z.string().regex(/^[a-f0-9]{64}$/).optional() } }, async args => guarded(() => captainIssueIntent(store, args, dataRoot)));
+server.registerTool("captain_issue_intent", { description: "Issue or recover an intent for one authenticated instruction. Select source_request_id for a later instruction in the same turn. The signed source supplies the prompt. Supply a concise public task_title suitable for display and a generated Git ref. Use task_id, a canonical configured GitHub issue or resume_of to resume the existing run.", inputSchema: { session_id: z.string().min(1).max(256), turn_id: z.string().min(1).max(256), project_root: z.string().min(1), prompt: z.string().min(1).max(65_536).default("Use signed source"), plan_reference: z.object({ label: z.string().min(1).max(180), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(), external_task_ref: externalTaskReferenceSchema.optional(), task_id: taskIdSchema.optional(), task_title: z.string().max(72).optional(), milestone: z.string().max(72).optional(), resume_of: z.string().optional(), target_branch: z.string().min(1).optional(), hosted_base: z.object({ ref: z.string().min(1), expected_oid: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) }).strict().optional(), action: z.enum(["start", "resume"]).optional(), request_kind: z.enum(["instruction", "goal"]).optional(), source_request_id: z.string().regex(/^[a-f0-9]{64}$/).optional() } }, async args => guarded(() => captainIssueIntent(store, args, dataRoot, "mcp")));
 const interruptionSchema = {
   intent_id: z.string(), session_id: z.string().min(1).max(256),
   expected_run_revision: z.number().int().nonnegative(),
@@ -656,9 +702,9 @@ server.registerTool("captain_record_session_closed", {
 }, async args => guarded(() => store.recordSessionClosed({ ...interruptionArgs(args), ownerToken: args.owner_token, reason: args.reason })));
 
 server.registerTool("captain_user_request_status", { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Recollect signed original human objectives and expressed task consent. Reports ambiguity, withdrawal or scope/target mismatch; ordinary session changes do not expire approval. This evidence does not bypass ownership guards or extend consent to unrelated operations.", inputSchema: { project_root: z.string().min(1), intent_id: z.string().min(1), session_id: z.string().optional(), expected_scope_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(), expected_target_branch: z.string().optional() } }, async args => guarded(() => store.userRequests({ projectRoot: args.project_root, intentId: args.intent_id, sessionId: args.session_id, expectedScopeSha256: args.expected_scope_sha256, expectedTargetBranch: args.expected_target_branch })));
-server.registerTool("captain_user_authorization_status", { description: "Retrieve durable approval and revocation receipts, including original user wording, source turn, repository, task and target. External retirement lookup requires the OS-authorized local operator server.", inputSchema: { project_root: z.string().min(1), session_id: z.string().optional(), intent_id: z.string().optional(), operation: z.enum(["commit", "merge", "supersede-merge-prep", "external-worktree-retirement", "publish-task-issue", "link-task-project", "publish-task-evidence", "publish-issue-progress"]).optional(), target_branch: z.string().optional() } }, async args => guarded(async () => {
+server.registerTool("captain_user_authorization_status", { description: "Retrieve durable approval and revocation receipts, including original user wording, source turn, repository, task and target. External retirement lookup requires the OS-authorized local operator server.", inputSchema: { project_root: z.string().min(1), session_id: z.string().optional(), intent_id: z.string().optional(), operation: z.enum(["implement", "resume", "commit", "merge", "supersede-merge-prep", "external-worktree-retirement", "publish-task-issue", "link-task-project", "publish-task-evidence", "publish-issue-progress"]).optional(), source_branch: z.string().optional(), target_branch: z.string().optional() } }, async args => guarded(async () => {
   if (args.operation === "external-worktree-retirement" && !operatorDiagnostics) throw new Error("External retirement approval lookup requires the OS-authorized local operator server.");
-  const result = await store.userAuthorizations({ projectRoot: args.project_root, sessionId: args.session_id, intentId: args.intent_id, operation: args.operation, targetBranch: args.target_branch });
+  const result = await store.userAuthorizations({ projectRoot: args.project_root, sessionId: args.session_id, intentId: args.intent_id, operation: args.operation, sourceBranch: args.source_branch, targetBranch: args.target_branch });
   return operatorDiagnostics ? result : { ...result, receipts: result.receipts.filter(receipt => receipt.operation !== "external-worktree-retirement") };
 }));
 server.registerTool("captain_prepare_documentation", {

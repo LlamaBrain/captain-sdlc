@@ -1,3 +1,4 @@
+import { recordUserRequestSource } from "../src/user-request-source.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
@@ -23,6 +24,8 @@ test("public MCP documentation preparation authorizes a clean task without fabri
   t.after(() => client.close()); await client.connect(transport);
   assert.ok((await client.listTools()).tools.some(tool => tool.name === "captain_prepare_documentation"));
   const call = async (name: string, args: Record<string, unknown>, expectError = false): Promise<any> => {
+    if (name === "captain_issue_intent") await recordUserRequestSource(data, { projectRoot: String(args.project_root),
+      sessionId: String(args.session_id), turnId: String(args.turn_id), prompt: String(args.prompt), source: "UserPromptSubmit" });
     const result = await client.callTool({ name, arguments: args });
     if (expectError) { assert.equal(result.isError, true); return result; }
     assert.notEqual(result.isError, true, JSON.stringify(result));

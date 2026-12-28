@@ -1,3 +1,4 @@
+import { recordPromptSubmission, hookIntentId } from "../src/user-request-source.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
@@ -13,7 +14,7 @@ async function fixture() {
  const data = await mkdtemp(path.join(tmpdir(), "captain-objective-data-"));
  await git(["init", "-b", "main"], root);
  await mkdir(path.join(root, ".captain-sdlc"));
- await writeFile(path.join(root, ".captain-sdlc/codex-policy.json"), JSON.stringify({profile:"feature",visualRequired:false,commands:{build:"build",ticket:"ticket","feature-smoke":"smoke","affected-regression":"regression"}}));
+ await writeFile(path.join(root, ".captain-sdlc/codex-policy.json"), JSON.stringify({profile:"feature",visualRequired:false,redGate:{expectedExitCodes:[1],outputPattern:"failing regression"},commands:{build:"build",ticket:"ticket","feature-smoke":"smoke","affected-regression":"regression"}}));
  await writeFile(path.join(root, "file.txt"), "base\n");
  await git(["add", "."], root);
  await git(["-c","user.name=Captain Test","-c","user.email=captain@example.invalid","commit","-m","fixture"],root);
@@ -59,4 +60,34 @@ test("public failed-Begin diagnosis includes original request only for verified 
  assert.equal(diagnostic.user_request?.originalText,goal,"failed setup must not lose the user's actual authority");
  const foreign:any=await store.diagnoseBegin({intent_id:issued.intent_id,session_id:"other",project_root:root,target_worktree:root,target_branch:"main"});
  assert.equal(foreign.user_request,undefined);
+});
+
+test("mid-operation cancellation fences Git without stranding the worktree lease or pause", async () => {
+  const { root, data } = await fixture();
+  const store = new LifecycleStore(data, async () => ({ exitCode: 1, stdout: "failing regression", stderr: "" }));
+  const input = { projectRoot: root, sessionId: "worker", turnId: "working", source: "UserPromptSubmit" as const };
+  const instruction = await recordPromptSubmission(data, { ...input, prompt: "Implement the requested correction" });
+  const { intent_id } = await captainIssueIntent(store, {
+    session_id: input.sessionId, turn_id: input.turnId, project_root: root, prompt: "model summary",
+    action: "start", source_request_id: instruction.source.id,
+  }, data, "mcp");
+  await captainBegin(store, { intent_id, project_root: root, objective: "Implement the requested correction" });
+  await store.recordRed(intent_id);
+  const lock = await store.acquireWorktreeMutation(intent_id, "commit", { paths: ["file.txt"] });
+  const deny = await recordPromptSubmission(data, { ...input, prompt: "Do not commit" });
+  await store.recordUserAuthorization({ ...input, intentId: intent_id, prompt: deny.source.originalText, sourceRequestId: deny.source.id });
+  await assert.rejects(store.assertWorktreeMutation(intent_id, lock), /commit.*revoked/i);
+  await store.assertFrozenScope(intent_id);
+  const allow = await recordPromptSubmission(data, { ...input, prompt: "Commit" });
+  await store.recordUserAuthorization({ ...input, intentId: intent_id, prompt: allow.source.originalText, sourceRequestId: allow.source.id });
+  await store.assertWorktreeMutation(intent_id, lock);
+  const stop = await recordPromptSubmission(data, { ...input, prompt: "Cancel" });
+  await store.recordUserRequest({ ...input, prompt: stop.source.originalText, sourceIntentId: hookIntentId(stop.source.id),
+    sourceRecordedAt: stop.source.recordedAt, intentId: intent_id });
+  await assert.rejects(store.assertWorktreeMutation(intent_id, lock), /cancelled/);
+  await assert.rejects(store.releaseWorktreeMutation(intent_id, { ...lock, leaseToken: "foreign" }), /authority|lease/);
+  await store.releaseWorktreeMutation(intent_id, lock);
+  await assert.rejects(store.acquireWorktreeMutation(intent_id, "commit", {}), /cancelled/);
+  const handoff = await store.pause(intent_id, { summary: "Cancelled by operator", nextSteps: ["Hold"] });
+  assert.equal(handoff.user_request?.status, "revoked");
 });

@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 import { MergeWorkflowStore } from "../../src/merge-workflow.js";
 import { ensureWorktree } from "../../src/workspace.js";
+import { emptyRepository } from "./empty-repository.js";
 
 export const exec = promisify(execFile);
 
@@ -15,6 +16,7 @@ const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: proce
 for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_LFS_SKIP_SMUDGE"]) delete env[key];
 
 export const git = async (cwd: string, ...args: string[]) => (await exec("git", args, { cwd, env, windowsHide: true })).stdout.trim();
+const initializeTarget = emptyRepository(git, { lfs: true });
 
 export const oldAsset = Buffer.from(Array.from({ length: 512 }, (_, i) => (i * 11 + 3) % 256));
 
@@ -28,9 +30,7 @@ export async function fixture(t: TestContext, withoutAssets = false, lockable = 
   const container = await mkdtemp(path.join(tmpdir(), "captain-lfs-ff-"));
   t.after(async () => { assert.equal(path.dirname(container), path.resolve(tmpdir())); assert.ok(path.basename(container).startsWith("captain-lfs-ff-")); await rm(container, { recursive: true, force: true }); });
   const target = path.join(container, "target"), data = path.join(container, "authority");
-  await mkdir(target); await git(target, "init", "-b", "main");
-  await git(target, "config", "user.name", "Captain Test"); await git(target, "config", "user.email", "captain@example.invalid");
-  await git(target, "config", "core.autocrlf", "false"); await git(target, "lfs", "install", "--local");
+  await initializeTarget(target);
   await mkdir(path.join(target, ".captain-sdlc")); await mkdir(path.join(target, "assets"));
   await writeFile(path.join(target, ".captain-sdlc", "codex-policy.json"), JSON.stringify({ profile: "low", visualRequired: false,
     commands: { build: "build", ticket: "ticket", "feature-smoke": "smoke", "affected-regression": "regression" },

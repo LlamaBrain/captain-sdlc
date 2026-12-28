@@ -5897,11 +5897,21 @@ var init_workspace = __esm({
   }
 });
 
+// src/user-request-source.ts
+var init_user_request_source = __esm({
+  "src/user-request-source.ts"() {
+    "use strict";
+    init_authority();
+    init_workspace();
+  }
+});
+
 // src/user-authorization.ts
 var init_user_authorization = __esm({
   "src/user-authorization.ts"() {
     "use strict";
     init_authority();
+    init_user_request_source();
     init_workspace();
   }
 });
@@ -5910,6 +5920,7 @@ var init_user_authorization = __esm({
 var init_intent = __esm({
   "src/intent.ts"() {
     "use strict";
+    init_user_authorization();
   }
 });
 
@@ -5918,6 +5929,7 @@ var action, direct, conditionalAction;
 var init_user_request = __esm({
   "src/user-request.ts"() {
     "use strict";
+    init_user_authorization();
     init_intent();
     init_authority();
     init_workspace();
@@ -5927,12 +5939,13 @@ var init_user_request = __esm({
   }
 });
 
-// src/user-request-source.ts
-var init_user_request_source = __esm({
-  "src/user-request-source.ts"() {
+// src/instruction-queue.ts
+var init_instruction_queue = __esm({
+  "src/instruction-queue.ts"() {
     "use strict";
     init_authority();
-    init_workspace();
+    init_user_request_source();
+    init_user_request();
   }
 });
 
@@ -5963,6 +5976,7 @@ var init_lifecycle = __esm({
     init_bookkeeping();
     init_user_authorization();
     init_user_request();
+    init_instruction_queue();
     init_user_request_source();
     init_output_retention();
     init_lifecycle_storage();

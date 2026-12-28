@@ -340,7 +340,7 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
         next_action: string;
     }[] | undefined;
 }>;
-export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, hosted_base, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string): Promise<{
+export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, hosted_base, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string, transport?: "trusted-adapter" | "mcp"): Promise<{
     intent_id: string;
     intent: {
         intent_id: string;

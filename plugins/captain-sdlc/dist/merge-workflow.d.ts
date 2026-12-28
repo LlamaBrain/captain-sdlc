@@ -257,6 +257,7 @@ export declare class MergeWorkflowStore {
     private reconcileOwnedImplementation;
     back(args: MergeBackArgs): Promise<MergeStatus>;
     resumeRepositoryRetirements(commonGitDir: string, invocationWorktree?: string): Promise<RetirementRecovery[]>;
+    private assertLocalBackConsent;
     private performBack;
     private assertRetirementAuthorization;
     private hostedBack;

@@ -1,3 +1,4 @@
+import { type ShellEffect } from "./operation-effects.js";
 export type Permit = {
     sessionId: string;
     turnId?: string;
@@ -14,13 +15,23 @@ export type MutationInput = {
     toolArgs?: Record<string, unknown>;
     command?: string;
     intentId?: string;
+    dataRoot?: string;
     diagnosticsScript?: string;
     codexExecutable?: string;
 };
-export declare function mutationDecision(input: MutationInput): {
+type Decision = {
     allow: boolean;
     reason?: string;
+    requiresPermit?: true;
+    development?: Extract<ShellEffect, {
+        kind: "develop";
+    }>;
 };
+export type Operation = {
+    kind: "client" | "governed-edit" | "captain";
+} | ShellEffect;
+export declare function classifyOperation(input: MutationInput): Operation;
+export declare function mutationDecision(input: MutationInput): Decision;
 export declare function frozenPlanMutationReason(input: MutationInput): string | undefined;
 export declare const repositoryDiagnosticOptions: {
     readonly audit: {
@@ -87,3 +98,4 @@ export declare function repositoryDiagnosticsSelection(command: string, installe
     checkout: string;
     inventoryRoots: string[];
 } | undefined;
+export {};

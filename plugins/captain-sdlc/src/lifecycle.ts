@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { CheckpointGate } from "./metrics/checkpoint-observer.js";
 import { runReleaseIntentChecker, type ReleaseIntentChecker, type NativeCompatibilityDecision } from "./release-intent.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -14,6 +15,7 @@ import { compileSafeRegex, subjectVersion } from "./validation.js";
 import { bookkeepingCaptured, bookkeepingSubjectAllowed, type BookkeepingPolicy } from "./bookkeeping.js";
 import { recordUserAuthorizations, userAuthorizationStatus, type AuthorizationQuery } from "./user-authorization.js";
 import { recordUserRequest, userRequestStatus, type UserRequestInput, type UserRequestQuery, type UserRequestStatus } from "./user-request.js";
+import { assertInstructionEligible } from "./instruction-queue.js";
 import { readUserRequestSource, type UserRequestSourceQuery } from "./user-request-source.js";
 import { prepareScopeOutputs, type OutputRetention } from "./output-retention.js";
 import { captureProducerOutputs, retainedStorageOptions, type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport, type StorageCheckpoint } from "./lifecycle-storage.js";
@@ -58,7 +60,7 @@ export type HitlFeedback = HitlFeedbackInput & { kind: "hitl_feedback"; recorded
 export type ProjectPolicy = { releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; retainedStorage?: RetainedStoragePolicy; redGate?: { expectedExitCodes: number[]; outputPattern: string }; dependencyPreparation?: DependencyPreparationPolicy; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[]; repositoryNative?: RepositoryNativePolicy };
 export type PlanReference = { label: string; sha256: string };
 export type ExternalTaskReference = { provider: string; key: string };
-export type Intent = { issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; generatedBranch?: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string; hostedRef?: string; commonGitDir?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference };
+export type Intent = { sourceRequestId?: string; issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; generatedBranch?: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string; hostedRef?: string; commonGitDir?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference };
 export type BeginOperation = { schemaVersion: 1; intentId: string; operationToken: string; leaseToken: string; runId: string; startedAt: string; sessionId: string; turnId: string; projectRoot: string; objective: string; taskId?: string; generatedBranch?: string; targetBranch?: string; targetOid?: string };
 export type BeginRepository = { schemaVersion: 1; operationToken: string; projectRoot: string; baseHead: string; commonGitDir: string; policySha256: string };
 export type BeginLease = { schemaVersion: 1; operationToken: string; leaseId?: string; leaseToken?: string; leaseRevision?: number; resourceGeneration?: string; commonGitDir?: string; targetBranch?: string; targetOid?: string };
@@ -618,22 +620,33 @@ export class LifecycleStore {
       const competing = await this.intentRecord(nextId);
       if (!competing) throw error;
       verify(competing);
-      if (await cancelled(competing)) throw new Error("The new task selection was cancelled concurrently; select it in a new turn");
+      if (await cancelled(competing)) throw new Error("The new task selection was cancelled concurrently; resolve the signed cancellation before selecting a successor");
       return competing;
     }
   }
   async issueIdempotentIntent(request: { sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; resumeOf?: string; targetBranch?: string; hostedBase?: { ref: string; expected_oid: string }; action?: string; requestKind?: "instruction" | "goal"; sourceRequestId?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference }, factory: () => Promise<Intent>): Promise<Intent> {
     const normalized = JSON.parse(JSON.stringify({ ...request, projectRoot: path.resolve(request.projectRoot) }));
-    const id = digest(JSON.stringify([normalized.projectRoot, request.sessionId, request.turnId]));
+    const key = [normalized.projectRoot, request.sessionId, request.turnId];
+    const legacyId = digest(JSON.stringify(key));
+    const id = request.sourceRequestId ? digest(JSON.stringify([...key, request.sourceRequestId])) : legacyId;
     type Receipt = { request: typeof normalized; intent: Intent };
     let receipt: Receipt | undefined;
     try { receipt = await this.load<Receipt>("intent-issuance", id); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+    // Old receipts were keyed by turn. Use one only for its original source. Never rewrite it.
+    if (!receipt && id !== legacyId) {
+      let legacy: Receipt | undefined;
+      try { legacy = await this.load<Receipt>("intent-issuance", legacyId); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+      if (legacy && (legacy.request.sourceRequestId === request.sourceRequestId ||
+          (!legacy.request.sourceRequestId && legacy.request.prompt === request.prompt && legacy.request.adapterPrompt !== undefined))) receipt = legacy;
+    }
     if (!receipt) {
       const candidate = { request: normalized, intent: await factory() };
       try { receipt = await putAuthorizedOnceExact(this.dataRoot, "intent-issuance", id, candidate); }
       catch (error) { try { receipt = await this.load<Receipt>("intent-issuance", id); } catch { throw error; } }
     }
-    if (JSON.stringify(receipt.request) !== JSON.stringify(normalized)) throw new Error("intent issuance request changed within the same turn; use a new turn for a different request");
+    const recorded = request.sourceRequestId ? { ...receipt.request, adapterPrompt: undefined, sourceRequestId: request.sourceRequestId } : receipt.request;
+    if (!isDeepStrictEqual(recorded, request.sourceRequestId ? { ...normalized, adapterPrompt: undefined } : normalized))
+      throw new Error("Signed instruction scope changed. Use its recorded task and branch, or select the applicable authenticated instruction.");
     try { const existing = await this.load<Intent>("intents", receipt.intent.intentId); if (JSON.stringify({ ...existing, consumed: undefined }) !== JSON.stringify({ ...receipt.intent, consumed: undefined })) throw new Error("issued intent differs from its signed issuance receipt"); }
     catch (error: any) { if (error.code !== "ENOENT") throw error; await putAuthorizedOnceExact(this.dataRoot, "intents", receipt.intent.intentId, receipt.intent); }
     return receipt.intent;
@@ -661,9 +674,17 @@ export class LifecycleStore {
   }
   async beginOperationFor(intentId: string): Promise<BeginOperation> { return this.load("begin-operations", safeId(intentId)); }
   async activatedBeginRun(operation: BeginOperation): Promise<Run | undefined> { await this.assertBeginOperation(operation); try { const activated = await this.load<any>("begin-activated", operation.operationToken); if (activated.intentId !== operation.intentId || activated.runId !== operation.runId) throw new Error("activated begin checkpoint does not match its reservation"); const run = await this.run(operation.intentId); await this.assertSessionLease(run); const active = await this.load<any>("begin-active", operation.operationToken); await this.project("active", operation.sessionId, active); await this.project("runs", operation.intentId, run); await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run)); return run; } catch (error: any) { if (error.code === "ENOENT") return undefined; throw error; } }
+  private async assertIntentSource(intent: Intent) {
+    if (!intent.sourceRequestId) return; // Authenticated legacy intent or direct trusted adapter.
+    const query = { projectRoot: intent.projectRoot, sessionId: intent.sessionId, turnId: intent.turnId, sourceId: intent.sourceRequestId };
+    const source = await this.userRequestSource(query);
+    if (!source || source.originalText !== intent.prompt) throw new Error("Signed instruction source does not match the recorded intent");
+    await assertInstructionEligible(this.dataRoot, { ...query, intentId: intent.resumeOf ?? intent.intentId });
+  }
   async reserveBegin(input: { intentId: string; objective: string; projectRoot: string; taskId?: string; leaseToken?: string }): Promise<BeginOperation> {
     await this.assertBeginNotCancelled(input.intentId);
     const intent = await this.load<Intent>("intents", safeId(input.intentId)); if (intent.resumeOf) throw new Error("resume intent cannot reserve a new implementation");
+    await this.assertIntentSource(intent);
     let existing: BeginOperation | undefined;
     try { existing = await this.beginOperationFor(input.intentId); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
     if (existing) { this.assertBeginReservation(existing, intent, { ...input, taskId: input.taskId ?? existing.taskId }); await putAuthorizedOnceExact(this.dataRoot, "begin-intent-consumed", existing.operationToken, { schemaVersion: 1, operationToken: existing.operationToken, intentId: existing.intentId }); if (!intent.consumed) await this.project("intents", input.intentId, { ...intent, consumed: true }); return existing; }
@@ -835,7 +856,7 @@ export class LifecycleStore {
     return this.pauseWithSessionFence(args.intentId, { summary: args.summary, nextSteps: args.nextSteps }, { args, reason: args.reason, requireStopped: false });
   }
   async resume(resumeIntentId: string): Promise<Run> {
-    const intent = await this.load<Intent>("intents", safeId(resumeIntentId)); if (!intent.resumeOf) throw new Error("resume intent is invalid or consumed"); await this.assertFrozenScope(intent.resumeOf); let priorRun = await this.run(intent.resumeOf);
+    const intent = await this.load<Intent>("intents", safeId(resumeIntentId)); if (!intent.resumeOf) throw new Error("resume intent is invalid or consumed"); await this.assertIntentSource(intent); await this.assertFrozenScope(intent.resumeOf); let priorRun = await this.run(intent.resumeOf);
     if (priorRun.status === "paused") {
       await this.completePendingSessionInterruption(priorRun);
       priorRun = await this.run(intent.resumeOf);
@@ -1178,8 +1199,10 @@ export class LifecycleStore {
     return this.update({ ...run, preparedMerges: values.slice(0, -1), evidence: [...run.evidence, { kind: "merge_aborted", ...prepared }] });
   }
   async acquireWorktreeMutation(intentId: string, kind: WorktreeMutationOperation["kind"], request: unknown): Promise<WorktreeMutationOperation> {
-    await this.assertFrozenScope(intentId);
-    let run = await this.run(intentId); this.phase(run, "implement"); if (run.documentationScope && kind === "merge") throw new Error("documentation scope must complete commit and proof before standalone Merge Prep imports upstream code"); const requestSha256 = digest(JSON.stringify(request)), leaseId = digest(`worktree-mutation\0${run.runId}`);
+    const current = await this.run(intentId);
+    await this.assertPlans(current);
+    await this.assertMutationInstruction(current, kind);
+    let run = current; this.phase(run, "implement"); if (run.documentationScope && kind === "merge") throw new Error("documentation scope must complete commit and proof before standalone Merge Prep imports upstream code"); const requestSha256 = digest(JSON.stringify(request)), leaseId = digest(`worktree-mutation\0${run.runId}`);
     if (run.mutationOperation) {
       if (run.mutationOperation.kind !== kind || run.mutationOperation.requestSha256 !== requestSha256) throw new Error("another Captain commit operation or worktree mutation is already active for this run");
       await ensureAuthorizedLease(this.dataRoot, leaseId, { intentId, leaseToken: run.mutationOperation.leaseToken, runId: run.runId, operation: "worktree-mutation" });
@@ -1199,11 +1222,31 @@ export class LifecycleStore {
     if (!existing) return this.acquireWorktreeMutation(intentId, "abort", { prepared, action: "abort" });
     if (existing.kind === "abort" && existing.requestSha256 === requestSha256) { await this.assertWorktreeMutation(intentId, existing); return existing; }
     if (existing.kind !== "merge" || prepared.operationToken !== existing.leaseToken || !run.preparedMerges?.some(value => JSON.stringify(value) === JSON.stringify(prepared))) throw new Error("another Captain commit operation or worktree mutation is already active for this run"); if (!pinnedMergeStarted) throw new Error("the signed merge execution still owns the worktree fence; retry the exact prepare request from clean pre-merge state");
-    await this.assertWorktreeMutation(intentId, existing); const taken = { ...existing, kind: "abort" as const, requestSha256 };
+    await this.assertMutationLease(run, existing); const taken = { ...existing, kind: "abort" as const, requestSha256 };
     const updated = await this.update({ ...run, mutationOperation: taken, evidence: [...run.evidence, { kind: "worktree_mutation_taken_over", from: "merge", to: "abort", leaseId: existing.leaseId }] }); return updated.mutationOperation!;
   }
-  async assertWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<void> { const run = await this.run(intentId); if (!run.mutationOperation || JSON.stringify(run.mutationOperation) !== JSON.stringify(operation) || operation.stage !== "authorized") throw new Error("Captain worktree mutation authority changed before Git mutation"); const lease = await readAuthorizedLease<any>(this.dataRoot, operation.leaseId); if (lease.intentId !== intentId || lease.leaseToken !== operation.leaseToken || lease.runId !== run.runId || lease.operation !== "worktree-mutation") throw new Error("Captain worktree mutation lease ownership is invalid"); }
-  async releaseWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<Run> { const run = await this.run(intentId); if (!run.mutationOperation) { try { await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); } catch {} return run; } await this.assertWorktreeMutation(intentId, operation); const released = await this.update({ ...run, mutationOperation: undefined, evidence: [...run.evidence, { kind: "worktree_mutation_released", mutationKind: operation.kind, leaseId: operation.leaseId }] }); await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); return released; }
+  private async assertMutationInstruction(run: Run, kind: WorktreeMutationOperation["kind"]) {
+    if (kind === "abort") return; // Recovery never authorizes a new edit or commit.
+    await assertInstructionEligible(this.dataRoot, run);
+    if (kind === "commit" || kind === "merge") {
+      const { receipts } = await this.userAuthorizations({ projectRoot: run.projectRoot, intentId: run.intentId,
+        operation: kind, sourceBranch: run.branch, targetBranch: kind === "merge" ? run.branch : undefined });
+      if (receipts.at(-1)?.decision === "revoke") throw new Error(kind + " authorization revoked. Preserve the current worktree and evidence.");
+    }
+  }
+  private async assertMutationLease(run: Run, operation: WorktreeMutationOperation) {
+    if (!run.mutationOperation || JSON.stringify(run.mutationOperation) !== JSON.stringify(operation) || operation.stage !== "authorized")
+      throw new Error("Captain worktree mutation authority changed before Git mutation");
+    const lease = await readAuthorizedLease<any>(this.dataRoot, operation.leaseId);
+    if (lease.intentId !== run.intentId || lease.leaseToken !== operation.leaseToken || lease.runId !== run.runId || lease.operation !== "worktree-mutation")
+      throw new Error("Captain worktree mutation lease ownership is invalid");
+  }
+  async assertWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<void> {
+    const run = await this.run(intentId);
+    await this.assertMutationInstruction(run, operation.kind);
+    await this.assertMutationLease(run, operation);
+  }
+  async releaseWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<Run> { const run = await this.run(intentId); if (!run.mutationOperation) { try { await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); } catch {} return run; } await this.assertMutationLease(run, operation); const released = await this.update({ ...run, mutationOperation: undefined, evidence: [...run.evidence, { kind: "worktree_mutation_released", mutationKind: operation.kind, leaseId: operation.leaseId }] }); await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); return released; }
   async assertPreparedMergeAuthority(intentId: string, prepared: PreparedMerge, operation: WorktreeMutationOperation, expectedKind: "merge" | "abort" = "merge"): Promise<void> { const run = await this.run(intentId); if (!run.preparedMerges?.some(value => JSON.stringify(value) === JSON.stringify(prepared)) || (expectedKind === "merge" && prepared.operationToken !== operation.leaseToken) || operation.kind !== expectedKind) throw new Error("signed prepared merge authority changed before Git mutation"); await this.assertWorktreeMutation(intentId, operation); }
   async acquireCommitOperation(intentId: string, request: CommitOperationRequest): Promise<CommitOperation> {
     const operation = await this.reserveCommitOperation(intentId, request), run = await this.run(intentId); return this.authorizeCommitOperation(run, operation);
@@ -1309,6 +1352,7 @@ export class LifecycleStore {
   }
   async resumeTarget(resumeIntentId: string): Promise<Run> {
     const intent = await this.load<Intent>("intents", safeId(resumeIntentId));
+    await this.assertIntentSource(intent);
     if (!intent.resumeOf) throw new Error("resume intent is invalid or consumed");
     const run = await this.run(intent.resumeOf);
     if (!samePath(run.projectRoot, intent.projectRoot)) throw new Error("unrelated run cannot be resumed");
@@ -1894,6 +1938,10 @@ export class LifecycleStore {
   private isFrozenPlan(run: Run, relative: string) { return (run.policy.approvedPlans ?? []).some(plan => plan.path.toLowerCase() === relative.replaceAll("\\", "/").toLowerCase()); }
   async assertFrozenScope(intentId: string): Promise<void> {
     const run = await this.run(intentId);
+    await assertInstructionEligible(this.dataRoot, run);
+    await this.assertPlans(run);
+  }
+  private async assertPlans(run: Run) {
     for (const plan of run.policy.approvedPlans ?? []) {
       try {
         const file = await safeArtifact(run.worktreePath, plan.path);

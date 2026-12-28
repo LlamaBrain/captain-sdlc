@@ -5,17 +5,19 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { LifecycleStore } from "../../src/lifecycle.js";
 import { assertWorktreeBinding, ensureWorktree, loadPolicy } from "../../src/workspace.js";
+import { emptyRepository } from "./empty-repository.js";
 
 const exec = promisify(execFile);
 
 export const git = async (cwd: string, ...args: string[]) => (await exec("git", args, { cwd, windowsHide: true })).stdout.trim();
+const initializeTarget = emptyRepository(git);
 
 export const ok = { exitCode: 0, stdout: "pass", stderr: "" };
 
 export async function fixture(strictness = "low", registered = false, hostedRepository?: { id: number; fullName: string }, pruneLocal = false,
   retirement_reference?: { files: string[]; required: boolean }, fixtureTemp = tmpdir(), hostedConfig: Record<string, unknown> = {}) {
   const container = await mkdtemp(path.join(fixtureTemp, "captain-merge-")), target = path.join(container, "target"), source = path.join(target, ".captain-sdlc", "worktrees", "task"), data = path.join(container, "authority");
-  await mkdir(target); await git(target, "init", "-b", "main"); await git(target, "config", "core.autocrlf", "false"); await git(target, "config", "user.name", "Captain Test"); await git(target, "config", "user.email", "captain@example.invalid"); await mkdir(path.join(target, ".captain-sdlc"));
+  await initializeTarget(target); await mkdir(path.join(target, ".captain-sdlc"));
   await writeFile(path.join(target, ".captain-sdlc", "codex-policy.json"), JSON.stringify({ profile: "low", visualRequired: false, commands: { build: "trusted build", ticket: "trusted ticket", "feature-smoke": "trusted smoke", "affected-regression": "trusted affected", "super-smoke": "trusted ritual" }, commit: { conventional: true, require_version_suffix: false, require_task_trailer: false, version_file: "VERSION", version_surfaces: [], changelog_files: ["CHANGELOG.md"] }, sourceManifestExcludes: ["Temp"] }));
   const hosted_squash = hostedRepository ? { ...hostedRepository, allow_captain_merge: true, automation_mode: "solo",
     prune_local_ref: pruneLocal, required_checks: [{ name: "fixture-ci", appId: 4432 }], ...hostedConfig } : undefined;

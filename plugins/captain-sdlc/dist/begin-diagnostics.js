@@ -224,6 +224,7 @@ export async function diagnoseBeginTargetLease(args, deps) {
         }
         const issuanceId = digestText(JSON.stringify([
             path.resolve(intent.projectRoot), intent.sessionId, intent.turnId,
+            ...(intent.sourceRequestId ? [intent.sourceRequestId] : []),
         ]));
         const issuance = await maybeRead(deps, "intent-issuance", issuanceId);
         const operationRead = await maybeRead(deps, "begin-operations", args.intent_id);
@@ -237,6 +238,7 @@ export async function diagnoseBeginTargetLease(args, deps) {
             !!issuanceRequest &&
             issuanceRequest.sessionId === intent.sessionId &&
             issuanceRequest.turnId === intent.turnId &&
+            (!intent.sourceRequestId || issuanceRequest.sourceRequestId === intent.sourceRequestId) &&
             issuanceRequest.prompt === intent.prompt &&
             (issuanceRequest.action === undefined || issuanceRequest.action === "start") &&
             !intent.resumeOf &&

@@ -1,3 +1,4 @@
+import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -79,6 +80,9 @@ try {
   await client.connect(transport);
   assert.equal(client.getServerVersion()?.version, version);
   const call = async (name, args) => {
+    if (name === "captain_issue_intent") await recordUserRequestSource(env.CAPTAIN_PLUGIN_DATA, {
+      projectRoot: args.project_root, sessionId: args.session_id, turnId: args.turn_id,
+      prompt: args.prompt, requestKind: args.request_kind, source: "UserPromptSubmit" });
     const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 120000 });
     assert.notEqual(response.isError, true, `${name}: ${JSON.stringify(response)}`);
     return response.structuredContent ?? JSON.parse(response.content.find(item => item.type === "text").text);

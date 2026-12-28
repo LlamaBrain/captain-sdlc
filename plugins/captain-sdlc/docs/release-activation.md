@@ -120,6 +120,35 @@ rollback-only receipt leaves connected verification and operational acceptance
 pending. Preserve unrelated profiles, configuration, credentials and Captain
 authority directories.
 
+## Inspect individual hooks and recover a malfunctioning gate
+
+First compare the installed CLI identity and the connected `captain_runtime_identity`
+response. Use the exact selected package path, version and authority. These checks
+and inspection of local hook controls do not require an implementation task.
+
+```powershell
+$control = Join-Path $installedPath 'scripts/hook-control.mjs'
+node $control status
+node $control status PreToolUse
+```
+
+The `hooks` map reports the Captain controls for `UserPromptSubmit`, `PreToolUse`
+and `Stop`. The aggregate `enabled` flag requires all three. A named query also
+reports `selected.enabled`. Check Codex `/hooks` separately for registration,
+trust and dispatch. Both layers must allow an event for it to be verified.
+
+During operator-authorized maintenance, coordinate the affected sessions first.
+An operator can suspend just the mutation gate from a trusted terminal in the
+designated profile with `node $control off PreToolUse`. This preserves signed prompt
+capture and the completion check. Keep repository changes on the governed Captain
+path while the gate is suspended. Use `node $control on PreToolUse` only when
+authorized to restore it. The same controls accept the other two event names.
+Omitting the event on a change targets **all three**. Legacy global settings apply
+to every event until changed. Avoid toggling the whole profile to repair one event.
+If the control file itself is damaged, hooks remain active. An explicit global
+`on` can restore valid settings. Preserve the damaged file for diagnosis first.
+After a rollback, inspect controls again. Older releases understand only global settings.
+
 ## Verify a fresh connection and close out
 
 An installed match requires a fresh connection. Preserve active threads and let
@@ -145,6 +174,22 @@ If verification is incomplete, inspect the specific state in the receipt and
 retry after correcting the registration, path, profile, version or trust issue.
 Check an older open session through its connected MCP tool or initialization
 metadata when diagnosing a stale process.
+
+| Receipt state | What the evidence establishes |
+| --- | --- |
+| `reconnect-required` | The package is installed. A matching fresh connection remains unconfirmed. |
+| `mixed-runtime` | The CLI and connected MCP evidence disagree. Check the selected path and authority. |
+| `hook-verification-required` | CLI and MCP match. No required hook has a verified run in this check. |
+| `connected-partial` | CLI and MCP match and some hooks ran successfully. Inspect `hookStatus` and `connection.hookRuns` before relying on a particular hook. |
+| `connected-verified` | All three hooks ran on this connection. Release acceptance remains pending. |
+| `operationally-accepted` | The installation, connection and required release evidence all passed. |
+
+In `hookStatus`, `disabled` means Codex dispatch is off and `suspended` means
+the local Captain control is off. A completed no-op invocation of a suspended
+hook earns no verification credit. If the controls changed during verification,
+check them again before a fresh attempt. An ambiguous, missing, untrusted or
+wrong-source registration needs operator review. Neither a partial connection
+nor an installation receipt qualifies an isolated release.
 
 Acceptance requires the current protected `main` revision, the merged promotion
 PR with the approvals required by the active ruleset, the existing required

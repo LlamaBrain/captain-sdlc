@@ -1,5 +1,6 @@
 // Cross-repository integration smoke. Build Captain Orchestrator and claude-release
 // first, then provide CAPTAIN_ORCHESTRATOR_CLI and CAPTAIN_RELEASE_ENGINE paths.
+import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -70,6 +71,9 @@ try {
   const transport=new StdioClientTransport({command:process.execPath,args:[path.join(plugin,'dist/server.js')],cwd:plugin,stderr:'pipe',env});
   client=new Client({name:'native-core-integration-fixture',version:'1.0.0'});await client.connect(transport);
   const call=async(name,args,expectError=false)=>{
+    if (name === "captain_issue_intent") await recordUserRequestSource(data, {
+      projectRoot: args.project_root, sessionId: args.session_id, turnId: args.turn_id,
+      prompt: args.prompt, requestKind: args.request_kind, source: "UserPromptSubmit" });
     const result=await client.callTool({name,arguments:args},undefined,{timeout:180_000});
     if(Boolean(result.isError)!==expectError)throw new Error(name+': '+JSON.stringify(result));
     const text=result.content.filter(x=>x.type==='text').map(x=>x.text).join('\n');try{return JSON.parse(text);}catch(error){if(expectError)return {error:text};throw error;}

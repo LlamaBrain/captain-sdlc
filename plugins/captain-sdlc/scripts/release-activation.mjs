@@ -1,25 +1,20 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile, realpath, stat, open, unlink, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import { authorityRoot, hookNames, readHookControl } from "./hook-control.mjs";
 import { connectedActivation, inspectActivation, installQualified, packageIdentity, pluginId,
   qualifyPackage, prepareRollback, qualificationForDistribution, readJson, samePath } from "./release-package.mjs";
 
-export { connectedActivation, inspectActivation, installQualified, qualifyPackage };
+export { authorityRoot, connectedActivation, inspectActivation, installQualified, qualifyPackage };
 
 const exec = promisify(execFile);
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const revisionPattern = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
-
-export function authorityRoot(env = process.env) {
-  return path.resolve(env.CAPTAIN_PLUGIN_DATA || env.CODEX_PLUGIN_DATA || env.PLUGIN_DATA ||
-    path.join(env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins/data/captain-sdlc-personal"));
-}
 
 function codexProfile(codex, profile) {
   const env = { ...process.env, CODEX_HOME: profile };
@@ -149,6 +144,23 @@ export function activationHookRuns(events, threadId, turnId, serverName) {
       completed: run.status === "completed" }));
 }
 
+export function hookAvailability(hooks, hookPath, control) {
+  const status = {};
+  for (const name of hookNames) {
+    const event = name[0].toLowerCase() + name.slice(1);
+    const matches = hooks.filter(hook => hook.pluginId === pluginId && hook.eventName === event);
+    const hook = matches[0];
+    if (!hook) status[event] = "missing";
+    else if (matches.length !== 1) status[event] = "ambiguous";
+    else if (!samePath(hook.sourcePath, hookPath)) status[event] = "wrong-source";
+    else if (hook.trustStatus !== "trusted") status[event] = "untrusted";
+    else if (!hook.enabled) status[event] = "disabled";
+    else if (!control.hooks[name]) status[event] = "suspended";
+    else status[event] = "enabled";
+  }
+  return status;
+}
+
 async function captureConnected({ executable, profile, env, workspace, installed, cli }) {
   const authority = path.join(profile, "plugins/data/captain-sdlc-personal");
   if (!samePath(authorityRoot(env), authority) || (env.PLUGIN_DATA && !samePath(env.PLUGIN_DATA, authority))) {
@@ -184,17 +196,19 @@ async function captureConnected({ executable, profile, env, workspace, installed
     } catch {
       return { ...connected, observedAt: new Date().toISOString() };
     }
-    const readHookControl = () => readJson(path.join(authority, "hook-control.json")).catch(error => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    });
-    const hookControl = await readHookControl();
-    if (hookControl?.enabled === false) return { ...connected, observedAt: new Date().toISOString(), hooks: [] };
-    const { data: scopes } = await request("hooks/list", { threadId: thread.id });
-    const hooks = scopes.flatMap(scope => scope.hooks ?? []).filter(hook => hook.pluginId === pluginId);
     const hookPath = path.join(installed.root, "hooks/hooks.json");
-    if (["userPromptSubmit", "preToolUse", "stop"].some(event => !hooks.some(hook =>
-      hook.eventName === event && hook.enabled && hook.trustStatus === "trusted" && samePath(hook.sourcePath, hookPath)))) {
+    const inspectHooks = async () => {
+      const control = await readHookControl(authority);
+      const { data: scopes } = await request("hooks/list", { threadId: thread.id });
+      const status = hookAvailability(scopes.flatMap(scope => scope.hooks ?? []), hookPath, control);
+      return { status, updatedAt: control.updatedAt };
+    };
+    const before = await inspectHooks();
+    connected.hookStatus = before.status;
+    const states = Object.values(before.status);
+    // A suspended event must never get credit for a no-op hook invocation.
+    // Avoid starting any turn with an unexpected or untrusted hook registration.
+    if (!states.includes("enabled") || states.some(state => !["enabled", "disabled", "suspended"].includes(state))) {
       return { ...connected, observedAt: new Date().toISOString(), hooks: [] };
     }
     const prompt = "This is a read-only Captain release verification. Call the connected Captain runtime identity tool once, then finish.";
@@ -203,8 +217,9 @@ async function captureConnected({ executable, profile, env, workspace, installed
     const terminal = row => row.method === "turn/completed" && row.params?.threadId === thread.id && row.params.turn?.id === turn.id;
     const deadline = Date.now() + 90_000;
     while (Date.now() < deadline && !events.some(terminal)) await pause(200);
-    const controlUnchanged = JSON.stringify(hookControl) === JSON.stringify(await readHookControl());
-    connected.hooks = controlUnchanged ? activationHookRuns(events, thread.id, turn.id, server.name) : [];
+    const unchanged = JSON.stringify(before) === JSON.stringify(await inspectHooks());
+    connected.hooks = unchanged ? activationHookRuns(events, thread.id, turn.id, server.name) : [];
+    if (!unchanged) for (const event of Object.keys(connected.hookStatus)) connected.hookStatus[event] = "changed";
     return { ...connected, observedAt: new Date().toISOString() };
   });
 }

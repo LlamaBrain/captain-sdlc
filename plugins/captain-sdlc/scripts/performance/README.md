@@ -7,13 +7,19 @@ The full Windows qualification is `npm.cmd run qualify:windows`. Record its mono
 For a baseline that predates these scripts, use the absolute script path from
 the candidate checkout and keep the working directory in the baseline package.
 
-Windows qualification starts longer test files earlier using the measured file
-durations in `scripts/windows-package-test-order.mjs`. The package test runner
-also accepts `CAPTAIN_TEST_ORDER=duration` on Windows. The test glob and TAP
-report remain the same. Local qualification uses one successful build before
-starting its independent package, launcher, and smoke checks. It defaults to the
-available Windows worker capacity up to sixteen. `CAPTAIN_TEST_WORKERS` sets an
-explicit count. The ordinary `npm test` command keeps its four-worker default.
+Complete Windows package tests and release qualification both schedule longer
+files first and default to available CPU capacity up to sixteen workers.
+`CAPTAIN_TEST_WORKERS` sets an explicit count. Use `CAPTAIN_TEST_ORDER=stock`
+only for local scheduling comparisons. Filtered development runs retain Node
+CLI selection. Non-Windows package tests default to four workers.
+
+The initial weights in `scripts/windows-package-test-order.mjs` sum top-level
+durations from the retained 0.25.4 TAP by file, with generated test names
+matched against their source loops. New files start at the median. Refresh
+weights from the next representative full run's per-file `completed` records.
+Those records include process startup and teardown. Live file progress uses
+actual worker events because TAP output can wait behind a slower file.
+Check the observed elapsed time independently of the remaining-time estimate.
 
 ## Isolated test timing
 

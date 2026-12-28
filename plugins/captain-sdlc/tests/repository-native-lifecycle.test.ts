@@ -1,3 +1,4 @@
+import { recordUserRequestSource } from "../src/user-request-source.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -65,6 +66,7 @@ test("MCP intake accepts a canonical issue and recovers the same owner on a rewo
   try {
     await client.connect(transport);
     const intake = async (session: string, prompt: string) => {
+      await recordUserRequestSource(data, { projectRoot: root, sessionId: session, turnId: "request", prompt, source: "UserPromptSubmit" });
       const result = await client.callTool({ name: "captain_issue_intent", arguments: { session_id: session, turn_id: "request",
         project_root: root, prompt, external_task_ref: { provider: "github", key: `${repository.fullName}#12` } } });
       assert.notEqual(result.isError, true, JSON.stringify(result.content));

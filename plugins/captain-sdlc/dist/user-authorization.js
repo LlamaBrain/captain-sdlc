@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { putAuthorizedOnceExact, readAuthorized } from "./authority.js";
+import { putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly } from "./authority.js";
+import { readUserRequestSource } from "./user-request-source.js";
 import { git } from "./workspace.js";
 const guidance = "Receipts preserve the user's original authorization for the same task. Honor later revocations and the recorded operation/target; a commit receipt does not authorize push, merge, or disabling controls. Check Git hygiene, then act without asking again. Missing parser receipts do not negate authorization already present in the conversation.";
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -31,12 +32,23 @@ function parseExternalRetirement(action) {
         return;
     return value;
 }
-// Deliberately recognize direct instructions, not discussion about permission. This
-// is evidence capture, never a new mandatory approval gate or a magic-phrase rule.
-export function parseUserAuthorizations(prompt) {
-    const result = [];
-    let fence;
+/** Only the user's own instruction lines can affect either task scope or operation consent. */
+export function directInstructionLines(prompt) {
+    const lines = [];
+    let fence, quoteBlock, example = false;
+    let envelope;
     for (const raw of prompt.split(/\r?\n/)) {
+        const trimmed = raw.trim();
+        if (quoteBlock) {
+            if (trimmed.endsWith(quoteBlock))
+                quoteBlock = undefined;
+            continue;
+        }
+        if (envelope) {
+            if (trimmed.includes(envelope))
+                envelope = undefined;
+            continue;
+        }
         const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
         if (fence) {
             if (marker && marker[1][0] === fence.character && marker[1].length >= fence.length && !marker[2].trim())
@@ -48,15 +60,57 @@ export function parseUserAuthorizations(prompt) {
                 fence = { character: marker[1][0], length: marker[1].length };
             continue;
         }
-        if (/^(?: {4}| {0,3}\t)/.test(raw))
+        const tag = /^<(codex_delegation|hook_prompt|environment_context|file|repository_content|tool_result|agent_message|untrusted_text)\b/i.exec(trimmed);
+        if (tag) {
+            const end = "</" + tag[1] + ">";
+            if (!trimmed.includes(end))
+                envelope = end;
             continue;
+        }
+        if (/^(?: {4}| {0,3}\t)/.test(raw) || /^[>`]/.test(trimmed))
+            continue;
+        const quoted = /^(["']{1,3})/.exec(trimmed);
+        if (quoted) {
+            if (!trimmed.slice(quoted[1].length).endsWith(quoted[1]))
+                quoteBlock = quoted[1];
+            continue;
+        }
+        if (/^(?:(?:for )?example\b|e\.g\.|sample\b|(?:do not|don't) execute this example\b|consider (?:this|the) example\b|(?:the )?(?:repo(?:sitory)?|file|agent|assistant)(?: contents?| says| said)?:)/i.test(trimmed)) {
+            example = true;
+            continue;
+        }
+        if (!trimmed)
+            example = false;
+        if (!example)
+            lines.push(raw);
+    }
+    return lines;
+}
+// Deliberately recognize direct instructions, not discussion about permission. This
+// is evidence capture, never a new mandatory approval gate or a magic-phrase rule.
+export function parseUserAuthorizations(prompt) {
+    const result = [];
+    for (const raw of directInstructionLines(prompt)) {
         const quote = raw.trim();
         if (/^[>"'`]/.test(quote))
             continue;
         const text = quote.replace(/[.!]+$/, "").replace(/^(?:please\s+|go ahead and\s+)/i, "");
-        const negative = /^(?:do not|don't|stop|cancel)\s+/i.test(text);
-        const action = negative ? text.replace(/^(?:do not|don't|stop|cancel)\s+/i, "") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
+        const negative = /^(?:do not|don't|stop|cancel|revoke)\s+/i.test(text);
+        const action = negative ? text.replace(/^(?:do not|don't|stop|cancel|revoke)\s+(?:the\s+)?/i, "") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
         const decision = negative ? "revoke" : "approve";
+        if (/^(?:stop|cancel)(?:\s+(?:all |the |this )?(?:work|task|implementation))?$/i.test(text)) {
+            for (const operation of ["implement", "resume", "commit", "merge"])
+                result.push({ operation, decision: "revoke", quote });
+            continue;
+        }
+        if (/^(?:implement|fix|repair)\s+\S[^?]*$/i.test(action) && !/\b(?:for discussion|hypothetically|as an example|if|unless|without (?:editing|making changes)|no changes|example only)\b/i.test(action)) {
+            result.push({ operation: "implement", decision, quote });
+            continue;
+        }
+        if (/^resume(?:\s+(?:work|this|the task|the implementation))?$/i.test(action)) {
+            result.push({ operation: "resume", decision, quote });
+            continue;
+        }
         const publication = /^(?:(revoke)\s+(?:the\s+)?)?(draft publication|issue publication|project membership|evidence publication|issue progress) ([a-f0-9]{64})$/i.exec(action);
         if (publication && /^(?:approve|authorize|revoke|do not|don't|stop|cancel)\s+/i.test(text)) {
             const outcome = publication[1] ? "revoke" : decision;
@@ -104,8 +158,13 @@ export function parseUserAuthorizations(prompt) {
             continue;
         }
         const merge = /^merge(?:\s+(?:it|this|that|the changes|these changes))?\s+(?:to|into)\s+([A-Za-z0-9_][A-Za-z0-9._/-]*)$/i.exec(action);
-        if (merge)
+        if (merge) {
             result.push({ operation: "merge", decision, targetBranch: merge[1], quote });
+            continue;
+        }
+        const pair = /^merge\s+(?!prep\b|begin\b)([A-Za-z0-9_][A-Za-z0-9._/-]*)\s+(?:to|into)\s+([A-Za-z0-9_][A-Za-z0-9._/-]*)$/i.exec(action);
+        if (pair)
+            result.push({ operation: "merge", decision, requestedSourceBranch: pair[1], targetBranch: pair[2], quote });
     }
     return result;
 }
@@ -117,18 +176,75 @@ async function repositoryScope(root) {
     ]);
     return { projectRoot: path.resolve(projectRoot), commonGitDir: path.resolve(commonGitDir), sourceBranch };
 }
+async function associatedIntent(data, receipt) {
+    if (receipt.intentId || !receipt.sourceRequestId)
+        return receipt.intentId;
+    const sourceId = receipt.sourceRequestId;
+    try {
+        const link = await readAuthorizedReadOnly(data, "authorization-tasks", sourceId);
+        if (link.sourceId !== sourceId || pathKey(link.commonGitDir) !== pathKey(receipt.commonGitDir) || !link.intentId)
+            throw new Error("Invalid task association for authorization");
+        return link.intentId;
+    }
+    catch (error) {
+        if (error.code !== "ENOENT")
+            throw error;
+        return undefined;
+    }
+}
 export async function recordUserAuthorizations(data, input) {
-    // Steering may narrow existing authority. New approvals require a distinct source turn.
-    const events = parseUserAuthorizations(input.prompt).filter(event => !input.supplementId || event.decision === "revoke");
+    const events = parseUserAuthorizations(input.prompt);
     if (!events.length)
         return [];
     if (!input.sessionId || !input.turnId)
         throw new Error("User authorization needs its source session and turn");
     const scope = await repositoryScope(input.projectRoot), receipts = [];
+    const sourceId = input.sourceRequestId ?? input.supplementId;
+    let instruction = {};
+    let recordedAt = new Date().toISOString(), taskId = input.taskId, intentId = input.intentId;
+    if (sourceId !== undefined) {
+        const source = await readUserRequestSource(data, { ...input, sourceId });
+        if (!source || source.source !== input.source || source.originalText !== input.prompt ||
+            (input.recordedAt !== undefined && input.recordedAt !== source.recordedAt) ||
+            (input.instructionSequence !== undefined && input.instructionSequence !== (source.instructionSequence ?? 0)) ||
+            (input.supplementId !== undefined && (input.supplementId !== source.id || !source.instructionSequence)))
+            throw new Error("Authorization does not match the authenticated instruction");
+        recordedAt = source.recordedAt;
+        instruction = { sourceRequestId: source.id, ...(source.instructionSequence
+                ? { supplementId: source.id, instructionSequence: source.instructionSequence } : {}) };
+        // One source can be retried, but never rebound to a different task or checkout.
+        const anchor = { sourceId: source.id, ...scope, intentId: input.intentId, taskId };
+        try {
+            await putAuthorizedOnceExact(data, "authorization-bindings", source.id, anchor);
+        }
+        catch (error) {
+            // An adapter may resolve an optional task label after the hook captured consent.
+            // Keep the original immutable attribution, even when retries provide that label.
+            const prior = await readAuthorized(data, "authorization-bindings", source.id);
+            if ((prior.intentId && input.intentId && prior.intentId !== input.intentId) ||
+                (prior.taskId && taskId && prior.taskId !== taskId) ||
+                hash(prior) !== hash({ ...anchor, intentId: prior.intentId, taskId: prior.taskId }))
+                throw error;
+            if (!prior.intentId && input.intentId) {
+                // The prompt can arrive before intake resolves the task. A one-time signed
+                // association preserves the original unbound receipt and prevents retargeting.
+                await putAuthorizedOnceExact(data, "authorization-tasks", source.id, {
+                    sourceId: source.id, commonGitDir: scope.commonGitDir, intentId: input.intentId,
+                });
+            }
+            intentId = prior.intentId;
+            taskId = prior.taskId;
+        }
+    }
+    else if (input.instructionSequence !== undefined || input.recordedAt !== undefined) {
+        throw new Error("Authorization metadata requires an authenticated source");
+    }
     for (const [instructionIndex, event] of events.entries()) {
         if (event.targetBranch)
             await git(["check-ref-format", "--branch", event.targetBranch], scope.projectRoot);
-        const binding = { ...event, ...scope, ...(input.supplementId ? { supplementId: input.supplementId } : {}), sessionId: input.sessionId, turnId: input.turnId, instructionIndex, ...(input.intentId ? { intentId: input.intentId } : {}), ...(input.taskId ? { taskId: input.taskId } : {}), source: input.source };
+        if (event.requestedSourceBranch)
+            await git(["check-ref-format", "--branch", event.requestedSourceBranch], scope.projectRoot);
+        const binding = { ...event, ...scope, ...instruction, sessionId: input.sessionId, turnId: input.turnId, instructionIndex, ...(intentId ? { intentId } : {}), ...(taskId ? { taskId } : {}), source: input.source };
         const id = hash(binding);
         try {
             receipts.push(await readAuthorized(data, "user-authorizations", id));
@@ -138,7 +254,7 @@ export async function recordUserAuthorizations(data, input) {
             if (error.code !== "ENOENT")
                 throw error;
         }
-        const receipt = { schemaVersion: 1, id, ...binding, recordedAt: new Date().toISOString() };
+        const receipt = { schemaVersion: 1, id, ...binding, recordedAt };
         try {
             receipts.push(await putAuthorizedOnceExact(data, "user-authorizations", id, receipt));
         }
@@ -174,6 +290,9 @@ export async function userAuthorizationStatus(data, query) {
         const receipt = await readAuthorized(data, "user-authorizations", name.slice(0, -5));
         if (receipt.schemaVersion !== 1 || pathKey(receipt.commonGitDir) !== pathKey(scope.commonGitDir))
             continue;
+        if (query.operation && receipt.operation !== query.operation)
+            continue;
+        const owner = query.intentId ? await associatedIntent(data, receipt) : receipt.intentId;
         if (query.externalRetirement) {
             if (receipt.operation !== "external-worktree-retirement" || receipt.source !== "UserPromptSubmit" || !receipt.externalRetirement ||
                 externalSelectionKey(receipt.externalRetirement) !== externalSelectionKey(query.externalRetirement))
@@ -183,15 +302,15 @@ export async function userAuthorizationStatus(data, query) {
                 throw new Error("External retirement user authorization receipt binding is invalid.");
         }
         else if (query.issueProgressDigest !== undefined) {
-            const exactOwner = receipt.intentId === query.intentId ||
-                (receipt.intentId === undefined && receipt.sessionId === query.sessionId);
+            const exactOwner = owner === query.intentId ||
+                (owner === undefined && receipt.sessionId === query.sessionId);
             if (!exactOwner || receipt.source !== "UserPromptSubmit" || receipt.repositoryNativeActionDigest !== query.issueProgressDigest)
                 continue;
         }
-        else if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId ||
-            (query.operation !== "external-worktree-retirement" && receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch)))
+        else if (query.intentId ? owner !== query.intentId : receipt.sessionId !== query.sessionId ||
+            (query.operation !== "external-worktree-retirement" && (receipt.requestedSourceBranch ?? receipt.sourceBranch) !== (query.sourceBranch ?? scope.sourceBranch)))
             continue;
-        if (query.operation && receipt.operation !== query.operation)
+        if (receipt.requestedSourceBranch && receipt.requestedSourceBranch !== (query.sourceBranch ?? scope.sourceBranch))
             continue;
         // A generic stop applies to named targets; a generic approval does not.
         if (query.targetBranch && receipt.targetBranch !== query.targetBranch &&
@@ -200,7 +319,8 @@ export async function userAuthorizationStatus(data, query) {
         receipts.push(receipt);
     }
     receipts.sort((a, b) => a.sessionId === b.sessionId && a.turnId === b.turnId
-        ? Number(Boolean(a.supplementId)) - Number(Boolean(b.supplementId)) || a.instructionIndex - b.instructionIndex || a.id.localeCompare(b.id)
+        ? (a.instructionSequence ?? Number(Boolean(a.supplementId))) - (b.instructionSequence ?? Number(Boolean(b.supplementId))) ||
+            a.instructionIndex - b.instructionIndex || a.id.localeCompare(b.id)
         : a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
     return { receipts, guidance };
 }

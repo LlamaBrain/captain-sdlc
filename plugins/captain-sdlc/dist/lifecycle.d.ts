@@ -119,6 +119,7 @@ export type ExternalTaskReference = {
     key: string;
 };
 export type Intent = {
+    sourceRequestId?: string;
     issuedAt?: string;
     intentId: string;
     sessionId: string;
@@ -648,6 +649,7 @@ export declare class LifecycleStore {
     intentRecord(intentId: string): Promise<Intent | undefined>;
     beginOperationFor(intentId: string): Promise<BeginOperation>;
     activatedBeginRun(operation: BeginOperation): Promise<Run | undefined>;
+    private assertIntentSource;
     reserveBegin(input: {
         intentId: string;
         objective: string;
@@ -770,6 +772,8 @@ export declare class LifecycleStore {
     discardPreparedMerge(intentId: string, prepared: PreparedMerge): Promise<Run>;
     acquireWorktreeMutation(intentId: string, kind: WorktreeMutationOperation["kind"], request: unknown): Promise<WorktreeMutationOperation>;
     takeOverPreparedMergeForAbort(intentId: string, prepared: PreparedMerge, pinnedMergeStarted?: boolean): Promise<WorktreeMutationOperation>;
+    private assertMutationInstruction;
+    private assertMutationLease;
     assertWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<void>;
     releaseWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<Run>;
     assertPreparedMergeAuthority(intentId: string, prepared: PreparedMerge, operation: WorktreeMutationOperation, expectedKind?: "merge" | "abort"): Promise<void>;
@@ -810,6 +814,7 @@ export declare class LifecycleStore {
     adjudicateCompatibility(intentId: string, input: CompatibilityFeedbackInput): Promise<Run>;
     private isFrozenPlan;
     assertFrozenScope(intentId: string): Promise<void>;
+    private assertPlans;
     recordPlanReview(intentId: string, input: {
         decision: "accept" | "needs_changes";
         humanFeedback: string;

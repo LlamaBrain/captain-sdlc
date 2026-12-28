@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCaptainPlanTask, extractCaptainResumeIntent } from "../src/intent.js";
 
-test("routes only explicitly declared Captain plans", () => {
-  for (const prompt of ["implement inventory stacking", "fix save/load", "build the settings screen", "add controller support", "refactor the planner", "repair saving", "rename the API", "wire the adapter", "make saves work", "please get controller input working", "how can you fix this today?", "continue the four colony/spike merges", "resume the implementation"])
+test("routes direct repairs alongside explicitly declared Captain plans", () => {
+  for (const prompt of ["Explain the fix", "how can you fix this today?", "continue the four colony/spike merges", "resume the implementation"])
     assert.equal(classifyImplementationIntent(prompt), false, prompt);
+  for (const prompt of ["implement inventory stacking", "fix save/load", "add controller support", "refactor the planner", "repair saving"])
+    assert.equal(classifyImplementationIntent(prompt), true, prompt);
   assert.equal(classifyImplementationIntent("[Captain plan: M5_2_PLAYABLE_LOOP#phase-3]"), true);
   assert.equal(classifyImplementationIntent("implement the quest\n[Captain plan: M5_2_PLAYABLE_LOOP#phase-3]"), true);
   assert.equal(classifyImplementationIntent("[Captain target: spike/colony]"), false);

@@ -107,6 +107,19 @@ test("fresh registered MCP, CLI and completed hooks are required for acceptance"
   };
   const args = { receipt, connected, sourceIntegration: "c".repeat(40), productionPromotion: "d".repeat(40), productionPull: 32 };
   assert.equal(f.api.connectedActivation(args).accepted, true);
+  for (const event of ["userPromptSubmit", "preToolUse", "stop"]) {
+    const hookStatus = Object.fromEntries(hooks.map(h => [h.event, h.event === event ? "disabled" : "enabled"]));
+    const partial = f.api.connectedActivation({ ...args, connected: {
+      ...connected, hooks: hooks.filter(h => h.event !== event), hookStatus
+    } });
+    assert.equal(partial.accepted, false);
+    assert.equal(partial.state, "connected-partial");
+    assert.equal(partial.stages.connectedRuntime, connected.observedAt);
+    assert.equal(partial.stages.operationalAcceptance, null);
+    assert.equal(partial.hookStatus[event], "disabled");
+    assert.equal(partial.connection.hookRuns.length, 2);
+    assert.equal(f.api.connectedActivation({ ...args, connected: { ...connected, hookStatus } }).accepted, false);
+  }
   const sameProfile = await f.api.inspectActivation({ profile: f.profile, installed: f.candidate,
     qualified: { ...f.qualified, isolatedVerification: { profile: f.profile } } });
   assert.equal(sameProfile.stages.isolatedQualification, null);
@@ -127,6 +140,27 @@ test("fresh registered MCP, CLI and completed hooks are required for acceptance"
   assert.equal(f.api.connectedActivation({ ...args, connected: {
     ...connected, fresh: false
   }}).accepted, false);
+});
+
+test("activation distinguishes disabled dispatch, local maintenance and missing trust", async t => {
+  const { api, candidate } = await fixture(t);
+  const sourcePath = path.join(candidate, "hooks/hooks.json");
+  const hooks = ["userPromptSubmit", "preToolUse", "stop"].map(eventName => ({
+    eventName, enabled: true, pluginId: "captain-sdlc@personal", trustStatus: "trusted", sourcePath
+  }));
+  const control = { hooks: { UserPromptSubmit: true, PreToolUse: false, Stop: true } };
+  assert.deepEqual(api.hookAvailability(hooks, sourcePath, control), {
+    userPromptSubmit: "enabled", preToolUse: "suspended", stop: "enabled",
+  });
+  control.hooks.PreToolUse = true;
+  hooks[1].enabled = false;
+  hooks[0].trustStatus = "untrusted";
+  hooks[2].sourcePath = path.join(candidate, "other", "hooks.json");
+  assert.deepEqual(api.hookAvailability(hooks, sourcePath, control), {
+    userPromptSubmit: "untrusted", preToolUse: "disabled", stop: "wrong-source",
+  });
+  assert.equal(api.hookAvailability([], sourcePath, control).preToolUse, "missing");
+  assert.equal(api.hookAvailability([...hooks, hooks[1]], sourcePath, control).preToolUse, "ambiguous");
 });
 
 test("fresh hook events bind to the actual successful MCP tool call and nested terminal turn", async t => {

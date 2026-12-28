@@ -64,3 +64,15 @@ remain refused.
 - Present the handoff's `resumeDirective` verbatim.
 - Treat Captain's canonical worktree and signed run state as authoritative.
 - Keep client-specific conversation memory outside Captain's signed work ledger.
+
+## Instruction identity and operational checks
+
+A client turn can carry multiple signed instructions. Select the exact source request
+and preserve the original session and repository. Reuse authorization only for the
+applicable operation, task and target. Apply revocations before dispatch and on
+resumption. A client may present an existing signed identity. It cannot create a
+human instruction by passing arbitrary prompt text to the public MCP server.
+
+PreToolUse separates client and workspace effects from protected writes. Only the
+latter may need a live implementation permit. Independent controls apply to
+UserPromptSubmit, PreToolUse and Stop. All three must be observed for full acceptance.

@@ -503,6 +503,16 @@ export class MergeWorkflowStore {
         }
         return result;
     }
+    async assertLocalBackConsent(record) {
+        const { receipts } = await userAuthorizationStatus(this.dataRoot, {
+            projectRoot: record.source_worktree, sessionId: record.session_id,
+            sourceBranch: record.source_binding.branch, operation: "merge", targetBranch: record.target_branch,
+        });
+        // Legacy local integrations may lack a parsed grant. A signed withdrawal always wins.
+        if (receipts.at(-1)?.decision === "revoke") {
+            throw new Error("Local Merge Back was revoked for this source and target. Preserve the signed Prep and target.");
+        }
+    }
     async performBack(args, recoveryOnly, invocationWorktree) {
         this.session(args.session_id);
         safeId(args.merge_id);
@@ -541,6 +551,8 @@ export class MergeWorkflowStore {
                 }
                 return this.cleanupMergedChain(record, activity, assertOperation, invocationWorktree);
             }
+            if (record.state === "ready")
+                await this.assertLocalBackConsent(record);
             record = await this.finalizeSelected(record, args.finalization, assertOperation);
             record = await this.resources(record, activity, async (assertResources) => {
                 const assertAuthority = async () => { await assertOperation(); await assertResources(); };
@@ -570,6 +582,7 @@ export class MergeWorkflowStore {
                         const planReference = digest(record.lfs_fast_forward);
                         const authorize = async () => {
                             await assertAuthority();
+                            await this.assertLocalBackConsent(record);
                             const current = await this.read(record.merge_id);
                             if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference ||
                                 digest(this.assertRetirementAuthorization(current)) !== digest(retirement_authorization)) {
@@ -607,7 +620,7 @@ export class MergeWorkflowStore {
                         record = await this.update({ ...record, state: "integrating", retirement_authorization, lfs_fast_forward: { id, sha256: digest(plan) } }, assertAuthority);
                         await this.fastForwardCheckpoint("prepared");
                         const planReference = digest(record.lfs_fast_forward);
-                        const authorize = async () => { await assertAuthority(); const current = await this.read(record.merge_id); if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference)
+                        const authorize = async () => { await assertAuthority(); await this.assertLocalBackConsent(record); const current = await this.read(record.merge_id); if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference)
                             throw new Error("signed Git LFS fast-forward authority changed"); };
                         const validateInputs = async () => this.validateLfsFastForwardInputs(record, plan);
                         await applyLfsFastForward(plan, git, authorize, phase => this.fastForwardCheckpoint(phase), validateInputs);
@@ -617,6 +630,7 @@ export class MergeWorkflowStore {
                     }
                     record = await this.update({ ...record, state: "integrating", retirement_authorization }, assertAuthority);
                     await this.assertReady(record);
+                    await this.assertLocalBackConsent(record);
                     await assertAuthority();
                     // git() isolates hooks, external configuration, filters and ambient Git redirection.
                     await git(["merge", "--ff-only", sourceHead], record.target_worktree);

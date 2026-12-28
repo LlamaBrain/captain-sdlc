@@ -1,102 +1,257 @@
-import { execFile, spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
-import { packageIdentity } from "./release-package.mjs";
-
+import { spawn, execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { closeSync, existsSync, globSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
 import { availableParallelism } from "node:os";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, parseArgs, promisify } from "node:util";
+import { windowsTestWorkers } from "./package-test-runner.mjs";
+import { packageIdentity, qualificationChecks, sha256 } from "./release-package.mjs";
+import { acquireQualificationLock, elapsedBeforeLaunch, limitMs, qualificationSnapshot,
+  startQualificationBudget, stopOwnedTree } from "./windows-qualification-budget.mjs";
+import { loadRetry, retainFailure } from "./windows-qualification-recovery.mjs";
 
-const smokeChecks = ["test:windows", "smoke", "smoke:merge"];
 const exec = promisify(execFile);
+const packageGate = "test:package";
+const scratch = path.resolve("Temp/automation-scratch");
 
 export function windowsQualificationEnvironment(environment, capacity) {
   return {
     ...environment,
-    CAPTAIN_TEST_WORKERS: environment.CAPTAIN_TEST_WORKERS ?? String(Math.min(capacity, 16)),
+    CAPTAIN_TEST_WORKERS: environment.CAPTAIN_TEST_WORKERS ?? String(windowsTestWorkers(capacity)),
     CAPTAIN_TEST_ORDER: environment.CAPTAIN_TEST_ORDER ?? "duration",
   };
 }
 
-export async function qualifyWindows(run) {
+export async function qualifyWindows(execute, previous, retain) {
+  const run = scope => {
+    if (previous?.checks[scope] !== 0) return execute(scope);
+    retain(scope);
+    return 0;
+  };
   for (const prerequisite of ["typecheck", "build"]) {
     const status = await run(prerequisite);
     if (status !== 0) return status;
   }
-  // These commands use separate synthetic fixtures and publish separate evidence.
-  const statuses = await Promise.all(["test:package", ...smokeChecks].map(run));
+  // Separate fixtures and log files. The two smoke chains keep their internal order.
+  const statuses = await Promise.all(qualificationChecks.slice(2).map(run));
   return statuses.find(status => status !== 0) ?? 0;
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+export function assertPackageCoverage(progress, files) {
+  const counts = progress?.counts;
+  const actual = progress?.completed?.map(item => path.normalize(item.file)).sort();
+  if (!files.length || !counts || counts.total < 1 || counts.failed !== 0 || counts.cancelled !== 0 ||
+      counts.total !== counts.passed + counts.skipped + counts.todo ||
+      progress.active?.length !== 0 || progress.pending?.length !== 0 ||
+      !isDeepStrictEqual(actual, files.map(file => path.normalize(file)).sort())) {
+    throw new Error("Incomplete package test coverage. Retain the TAP and inspect failed, filtered or missing files.");
+  }
+}
+
+async function cleanHead(receiptPath) {
+  const git = async (...args) => (await exec("git", ["--no-optional-locks", ...args],
+    { windowsHide: true, timeout: 30_000 })).stdout.trim();
+  const checkout = await git("rev-parse", "--show-toplevel");
+  const output = await realpath(path.dirname(receiptPath));
+  const relative = path.relative(checkout, output);
+  if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep))
+    throw new Error("Retain release receipts outside the qualification checkout");
+  if (await git("status", "--porcelain", "--", ".")) {
+    throw new Error("A release qualification receipt requires a clean committed plugin directory");
+  }
+  return git("rev-parse", "HEAD");
+}
+
+function childEnvironment(id, workers) {
+  const env = process.platform === "win32" ? windowsQualificationEnvironment(process.env, workers) : { ...process.env };
+  for (const key of ["CAPTAIN_QUALIFICATION_STARTED_MS", "CAPTAIN_QUALIFICATION_RECEIPT", "CAPTAIN_QUALIFICATION_RETRY", "CAPTAIN_TEST_PROGRESS"])
+    delete env[key];
+  env.CAPTAIN_QUALIFICATION_PRODUCER = id;
+  if (process.platform === "win32") {
+    // npm prepends its local bin paths again for each run. Keep Node reachable
+    // in nested cmd.exe even when the host's PATH is near its length limit.
+    const key = Object.keys(env).find(k => k.toLowerCase() === "path") ?? "PATH";
+    const inherited = (env[key] ?? "").split(";").filter(p => p && !/[/\\]node_modules[/\\]\.bin$/i.test(p));
+    env[key] = [...new Set([path.dirname(process.execPath), ...inherited])].join(";");
+  }
+  return env;
+}
+
+function readProgress(file) {
+  try { return JSON.parse(readFileSync(file, "utf8")); }
+  catch { return undefined; } // Never accepted for a complete Windows package gate.
+}
+
+const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
+
+export async function runWindowsQualification(args = process.argv.slice(2)) {
+  const began = performance.now();
+  const setupMs = elapsedBeforeLaunch(process.env.CAPTAIN_QUALIFICATION_STARTED_MS);
+  const { values: { retry } } = parseArgs({ args, options: { retry: { type: "string" } } });
   const npm = process.env.npm_execpath;
   if (!npm) throw new Error("Run Windows qualification through npm run qualify:windows.");
-  const env = process.platform === "win32"
-    ? windowsQualificationEnvironment(process.env, availableParallelism()) : process.env;
-  const retainedOutput = new Map();
+  const id = randomUUID();
+  const capacity = availableParallelism();
+  const env = childEnvironment(id, capacity);
   const receiptPath = process.env.CAPTAIN_QUALIFICATION_RECEIPT;
-  async function git(...args) {
-    return (await exec("git", args, { windowsHide: true })).stdout.trim();
+  if (receiptPath && (!path.isAbsolute(receiptPath) || process.platform !== "win32" || existsSync(receiptPath))) {
+    throw new Error("Use an unused absolute CAPTAIN_QUALIFICATION_RECEIPT path on Windows");
   }
-  async function cleanHead() {
-    const status = await git("status", "--porcelain", "--", ".");
-    if (status) throw new Error("A release qualification receipt requires a clean committed plugin directory");
-    return git("rev-parse", "HEAD");
+  if (retry !== undefined && (!receiptPath || !path.isAbsolute(retry))) {
+    throw new Error("Use --retry with an absolute report path and CAPTAIN_QUALIFICATION_RECEIPT");
   }
-  if (receiptPath && (!path.isAbsolute(receiptPath) || process.platform !== "win32")) {
-    throw new Error("Use an absolute CAPTAIN_QUALIFICATION_RECEIPT path on Windows");
+  if (process.platform === "win32" && (env.CAPTAIN_TEST_ORDER !== "duration" ||
+      !/^[1-9]\d*$/.test(env.CAPTAIN_TEST_WORKERS) || Number(env.CAPTAIN_TEST_WORKERS) > windowsTestWorkers(capacity) ||
+      /--test(?:-|\s|$)/.test(env.NODE_OPTIONS ?? "") || process.execArgv.length)) {
+    throw new Error("Windows qualification requires the complete duration-ordered suite with bounded worker capacity");
   }
-  const sourceHead = receiptPath ? await cleanHead() : undefined;
-  const checks = {};
-  async function qualificationCheck(scope) {
-
-    const started = performance.now();
-    const args = [npm, "run", scope];
-    let status = 1;
-    if (smokeChecks.includes(scope)) {
-      // Keep the TAP stream independent while the other checks run.
-      let stdout, stderr;
-      try {
-        ({ stdout, stderr } = await exec(process.execPath, args, { env, windowsHide: true, maxBuffer: 16 * 1024 ** 2 }));
-        status = 0;
-      } catch (error) {
-        ({ stdout, stderr } = error);
-        stderr = stderr || String(error);
-        if (typeof error.code === "number") status = error.code;
+  const release = await acquireQualificationLock();
+  try {
+    await mkdir(scratch, { recursive: true });
+    const directory = await mkdtemp(path.join(scratch, "qualification-"));
+    const reportFile = path.join(directory, "report.json");
+    const progressFile = path.join(directory, "progress.json");
+    const files = globSync("tests/*.test.ts");
+    const head = receiptPath ? await cleanHead(receiptPath) : undefined;
+    const identityOf = async () => ({
+      ...await packageIdentity(process.cwd(), true),
+      sourceHead: head, node: process.version, npm: sha256(await readFile(npm)),
+      platform: process.platform, arch: process.arch,
+      lock: sha256(await readFile("package-lock.json")), files: sha256(JSON.stringify([...files].sort())),
+    });
+    let identity = retry ? await identityOf() : undefined;
+    const previous = retry ? await loadRetry(retry, identity, id) : undefined;
+    if (previous?.checks[packageGate] === 0) assertPackageCoverage(previous.progress, files);
+    const checks = {};
+    const stages = {};
+    const running = new Map();
+    let halted;
+    const progress = () => previous?.checks[packageGate] === 0 ? previous.progress : readProgress(progressFile);
+    const timing = () => ({
+      elapsedMs: budget.elapsed(), limitMs, stages,
+      priorRunsMs: previous?.elapsedMs ?? 0,
+      // CAP-PERF-TEST PR #30 local Windows baselines, 19:02 and 20:12.
+      baselineDeltaMs: [1_142_000, 1_212_000].map(ms => budget.elapsed() - ms),
+      outstanding: qualificationChecks.filter(scope => checks[scope] !== 0),
+      activeStages: Array.from(running, ([scope, item]) =>
+        ({ scope, pid: item.child.pid, elapsedMs: Math.ceil(performance.now() - item.started) })),
+      ...qualificationSnapshot(progress()),
+    });
+    function diagnostic(reason) {
+      const partial = { id, reason, ...timing() };
+      console.error(JSON.stringify(partial));
+      try { save(path.join(directory, reason + ".json"), partial); }
+      catch (error) { console.error("Could not retain diagnostic:", error.message); }
+    }
+    function stop(reason) {
+      if (halted) return;
+      halted = reason;
+      try { diagnostic(reason); }
+      finally {
+        for (const [scope, { child }] of running) {
+          if (scope === packageGate) {
+            try { save(progressFile + ".cancel", { reason }); }
+            catch (error) { console.error(error.message); }
+          }
+          stopOwnedTree(child, scope === packageGate);
+        }
       }
-      retainedOutput.set(scope, { stdout, stderr, duration: performance.now() - started, status });
-      return status;
+    }
+    const budget = startQualificationBudget({
+      carriedMs: setupMs + (previous?.elapsedMs ?? 0) + performance.now() - began,
+      onWarning: () => diagnostic("qualification-warning"),
+      onExpiry: () => stop("performance-failure"),
+    });
+    const interrupt = () => stop("interrupted");
+    process.on("SIGINT", interrupt);
+    process.on("SIGTERM", interrupt);
+    async function run(scope) {
+      if (budget.expired()) stop("performance-failure");
+      if (halted) return 1;
+      const started = performance.now();
+      const log = path.join(directory, scope.replace(":", "-") + ".log");
+      let descriptor, logSha256, status = 1;
+      try {
+        descriptor = openSync(log, "wx");
+        const child = spawn(process.execPath, [npm, "run", scope], {
+          env: scope === packageGate ? { ...env, CAPTAIN_TEST_PROGRESS: progressFile } : env,
+          windowsHide: true, detached: process.platform !== "win32",
+          stdio: ["ignore", descriptor, descriptor],
+        });
+        running.set(scope, { child, started });
+        const [code] = await once(child, "close");
+        if (code === 0) {
+          logSha256 = sha256(await readFile(log));
+          if (scope === "build" && receiptPath) identity = await identityOf();
+          if (scope === packageGate && process.platform === "win32") assertPackageCoverage(progress(), files);
+        }
+        status = code ?? 1;
+      } catch (error) {
+        console.error(scope, error.message);
+      } finally {
+        if (descriptor !== undefined) closeSync(descriptor);
+        running.delete(scope);
+      }
+      if (halted) status = 1;
+      stages[scope] = { durationMs: Math.ceil(performance.now() - started), status, log, logSha256 };
+      console.log(JSON.stringify({ qualification_stage: scope, duration_ms: stages[scope].durationMs, exit_code: status, log }));
+      return checks[scope] = status;
     }
     try {
-      const child = spawn(process.execPath, args, { env, stdio: "inherit", windowsHide: true });
-      const [exitCode] = await once(child, "close");
-      status = exitCode ?? 1;
-    } catch (error) {
-      console.error(`${scope} qualification did not start`, error);
+      console.log(JSON.stringify({ qualificationReport: reportFile, workers: env.CAPTAIN_TEST_WORKERS, limitMs }));
+      const result = await qualifyWindows(run, previous, scope => {
+        stages[scope] = { ...previous.stages[scope], retainedFrom: previous.id };
+        checks[scope] = 0;
+      });
+      if (receiptPath && !halted && checks.build === 0) {
+        try {
+          if (await cleanHead(receiptPath) !== head || !isDeepStrictEqual(await identityOf(), identity))
+            throw new Error("Qualification source or package changed during the run");
+        } catch (error) {
+          console.error(error.message);
+          stop("invalidated");
+        }
+      }
+      if (budget.expired()) stop("performance-failure");
+      const report = {
+        schemaVersion: 1, kind: "captain-windows-performance", id, identity, checks,
+        state: halted ?? (result ? "failed" : "passed"), previousReport: retry, progress: progress(), ...timing(),
+      };
+      save(reportFile, report);
+      if (report.state === "failed" && identity && checks.build === 0 && await retainFailure(report)) {
+        console.log("Retry failed gates only with npm run qualify:windows -- --retry", reportFile);
+      }
+      console.log(JSON.stringify({ reportFile, state: report.state, ...timing() }));
+      if (budget.expired()) stop("performance-failure");
+      if (halted || result) return result || 1;
+      if (receiptPath) {
+        const receipt = {
+          schemaVersion: 1, kind: "captain-windows-qualification", sourceHead: head,
+          version: identity.version, packageSha256: identity.packageSha256,
+          checks, completedAt: new Date().toISOString(), reportFile, reportSha256: sha256(readFileSync(reportFile)),
+          ...timing(),
+        };
+        if (budget.expired()) {
+          stop("performance-failure");
+          return 1;
+        }
+        save(receiptPath, receipt);
+      }
+      return 0;
+    } finally {
+      budget.close();
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
     }
-    console.log(JSON.stringify({ qualification_stage: scope, duration_ms: performance.now() - started, exit_code: status }));
-    return status;
+  } finally {
+    await release();
   }
-  process.exitCode = await qualifyWindows(async scope => {
-    checks[scope] = await qualificationCheck(scope);
-    return checks[scope];
-  });
-  if (receiptPath && process.exitCode === 0) {
-    if (await cleanHead() !== sourceHead) throw new Error("Qualification source changed during the run");
-    const { packageSha256, version } = await packageIdentity(process.cwd(), true);
-    await writeFile(receiptPath, JSON.stringify({
-      schemaVersion: 1, kind: "captain-windows-qualification", sourceHead,
-      version, packageSha256, checks, completedAt: new Date().toISOString()
-    }) + "\n", { flag: "wx" });
-  }
+}
 
-  for (const scope of smokeChecks) {
-    const output = retainedOutput.get(scope);
-    if (!output) continue;
-    if (output.stdout) process.stdout.write(output.stdout);
-    if (output.stderr) process.stderr.write(`${output.stderr}\n`);
-    console.log(JSON.stringify({ qualification_stage: scope, duration_ms: output.duration, exit_code: output.status }));
-  }
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  process.exitCode = await runWindowsQualification();
 }

@@ -5,9 +5,10 @@ import path from "node:path";
 import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCaptainPlanTask, extractCaptainResumeIntent, shortImplementationScope } from "../dist/intent.js";
 import { formatIntentDisplay, newIntentDisplay, safeTaskTitle } from "../dist/intent-display.js";
 import { putAuthorizedOnceExact, readAuthorized, writeAuthorized } from "../dist/authority.js";
-import { recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-authorization.js";
-import { recordUserRequest, requestsTaskContinuation, userRequestStatus } from "../dist/user-request.js";
-import { recordPromptSubmission } from "../dist/user-request-source.js";
+import { directInstructionLines, recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-authorization.js";
+import { recordUserRequest, requestsTaskCancellation, requestsTaskContinuation, userRequestStatus } from "../dist/user-request.js";
+import { previousInstruction, queueInstruction } from "../dist/instruction-queue.js";
+import { hookIntentId, readUserRequestSource, recordPromptSubmission } from "../dist/user-request-source.js";
 import { git } from "../dist/workspace.js";
 import { sessionStartup, latestRun } from "./authoritative-state.mjs";
 import { hooksEnabled } from "./hook-control.mjs";
@@ -17,28 +18,21 @@ let raw = ""; for await (const chunk of process.stdin) raw += chunk;
 const input = JSON.parse(raw || "{}"), prompt = input.prompt || input.user_prompt || "";
 const correctiveGoal = /^(?:\/goal\s+)?(?:fix|repair)\s+(?:it|captain(?:'s)? hooks?)[.!]?$/i.test(prompt.trim());
 const requestKind = input.request_kind ?? (correctiveGoal && /^\/goal\s/i.test(prompt.trim()) ? "goal" : undefined);
-const plannedTaskId = extractCaptainPlanTask(prompt), explicitResumeOf = extractCaptainResumeIntent(prompt);
+if ((input.role && input.role !== "user") || (input.hook_event_name && input.hook_event_name !== "UserPromptSubmit")) process.exit(0);
 const promptRoot = path.resolve(input.cwd || process.cwd());
 const data = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA;
 if (!data || !input.session_id || !input.turn_id) {
   emitContext("Captain could not bind this client turn. Check captain_runtime_identity and reconnect the client before implementation.");
   process.exit(0);
 }
-if (!await hooksEnabled(data)) process.exit(0);
+if (!await hooksEnabled(data, "UserPromptSubmit")) process.exit(0);
 const checkpointCadence = " Make an authorized local checkpoint before prolonged verification, intentional pause, or handoff. Verify its exact revision with captain_verify_checkpoint and continue the authorized draft. On resume, reconcile the existing checkpoint and draft first.";
 
 let requestSource;
 async function captureSourceRecord(projectRoot) {
-  const { source, supplementId } = await recordPromptSubmission(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
-    prompt, source: "UserPromptSubmit",
+  const { source } = await recordPromptSubmission(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
+    prompt, source: "UserPromptSubmit", eventId: input.message_id ?? input.event_id,
     ...(requestKind === "goal" || requestKind === "instruction" ? { requestKind } : {}) });
-  if (supplementId) {
-    await recordUserAuthorizations(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
-      prompt, intentId: existingBinding?.intentId, taskId: existingBinding?.taskId, source: "UserPromptSubmit", supplementId });
-    emitContext("CAPTAIN SUPPLEMENTAL INSTRUCTION: " + JSON.stringify({ source_request_id: source.id, supplement_id: supplementId })
-      + "\nPreserve the original task and honor any restrictions. New scope or additional approval requires a fresh turn.");
-    process.exit(0);
-  }
   requestSource = source;
   return requestSource;
 }
@@ -97,7 +91,9 @@ async function captureUserContext(binding, captureSource = true) {
   }
   const intentId = binding?.intentId;
   await recordUserAuthorizations(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
-    prompt, intentId, taskId: binding?.taskId || plannedTaskId, source: "UserPromptSubmit" });
+    prompt, intentId, taskId: binding?.taskId || plannedTaskId, source: "UserPromptSubmit",
+    ...(requestSource ? { sourceRequestId: requestSource.id, recordedAt: requestSource.recordedAt,
+      instructionSequence: requestSource.instructionSequence, supplementId: requestSource.parentSourceId ? requestSource.id : undefined } : {}) });
   const approval = await userAuthorizationStatus(data, { projectRoot, sessionId: input.session_id, intentId });
   if (approval.receipts.length) contexts.push("CAPTAIN USER AUTHORIZATION: " + JSON.stringify(approval)
     + "\nUse these original user statements for the same task; do not ask for the same approval again.");
@@ -120,6 +116,14 @@ function emitContext(context) {
   } }));
 }
 
+// Preserve the authenticated event even when malformed selectors or another owner block dispatch.
+const lowStrictness = await repositoryUsesLowStrictness(promptRoot);
+const governedRoot = await repositoryIsGoverned(promptRoot);
+if (lowStrictness || governedRoot) {
+  const repository = await repositoryContext(promptRoot);
+  if (repository) await captureSourceRecord(repository.projectRoot);
+}
+const plannedTaskId = extractCaptainPlanTask(prompt), explicitResumeOf = extractCaptainResumeIntent(prompt);
 const continuation = requestsTaskContinuation(prompt) || /^retry begin[.!]*$/i.test(prompt.trim());
 const implementationRequest = correctiveGoal || classifyImplementationIntent(prompt);
 let activeRun, pending;
@@ -161,16 +165,81 @@ const existingBinding = boundRun ? {
   projectRoot: boundRun.projectRoot, intentId: boundRun.intentId, sourceIntentId: boundRun.intentId,
   taskId: boundRun.taskId, targetBranch: boundRun.targetBranch,
 } : undefined;
-const lowStrictness = await repositoryUsesLowStrictness(promptRoot);
-const governed = activeRun || resumedRun || pendingBegin ? true : await repositoryIsGoverned(promptRoot);
-if (lowStrictness || governed) {
+const governed = activeRun || resumedRun || pendingBegin ? true : governedRoot;
+if (!requestSource && governed) {
   const sourceRoot = (activeRun || resumedRun || pendingBegin)?.projectRoot || (await repositoryContext(promptRoot))?.projectRoot;
   if (sourceRoot && await repositoryContext(sourceRoot)) await captureSourceRecord(sourceRoot);
+}
+// The session lease is the execution boundary. A turn can contain any number
+// of authenticated messages, including a new objective before the first Begin.
+const sourceIntentId = requestSource ? hookIntentId(requestSource.id) : undefined;
+const prior = requestSource?.parentSourceId && await previousInstruction(data, requestSource, (await repositoryContext(promptRoot)).projectRoot);
+const predecessor = activeRun || pendingBegin || prior;
+const actionable = directInstructionLines(prompt).join("\n");
+const target = extractAuthorizedTargetBranch(prompt);
+const independent = predecessor && implementationRequest && !explicitResumeOf && (
+  (plannedTaskId && plannedTaskId !== predecessor.taskId) ||
+  (target && target !== predecessor.targetBranch) ||
+  /\b(?:independent|separate|new) (?:task|change|implementation|project)\b|^(?:after|when) (?:this|the current) (?:task|work)\b/im.test(actionable));
+const queuedBehind = !lowStrictness && independent ? prior || predecessor : undefined;
+const sameTurn = predecessor?.turnId === input.turn_id;
+if (!predecessor && requestSource?.parentSourceId && !explicitResumeOf) {
+  let waiting;
+  try { waiting = await readAuthorized(data, "turns", input.session_id + "-" + input.turn_id); }
+  catch (error) { if (error?.code !== "ENOENT") throw error; }
+  if (waiting?.awaitingSource && waiting.awaitingSource !== requestSource.id) {
+    const original = await readUserRequestSource(data, { projectRoot:promptRoot, sessionId:input.session_id,
+      turnId:input.turn_id, sourceId:waiting.awaitingSource });
+    if (!original) throw new Error("Missing pending hosted instruction");
+    const context = await captureUserContext(undefined);
+    if (requestsTaskCancellation(prompt)) {
+      await putAuthorizedOnceExact(data, "instruction-cancellations", original.id, { sourceId:original.id, cancellation:requestSource.id });
+      await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired:false });
+      emitContext("Hosted instruction cancelled before Begin. Preserve its signed evidence.\\n" + context);
+    } else {
+      emitContext("Retain the current instruction and continue the pending hosted captain_issue_intent for source_request_id="
+        + original.id + " with its verified base. Preserve both statements.\\n" + context);
+    }
+    process.exit(0);
+  }
+}
+if (requestSource?.parentSourceId && predecessor && !queuedBehind && !explicitResumeOf &&
+    (sameTurn || !implementationRequest && !continuation)) {
+  const binding = { projectRoot: predecessor.projectRoot, intentId: predecessor.intentId, sourceIntentId,
+    taskId: predecessor.taskId, targetBranch: predecessor.targetBranch };
+  const context = await captureUserContext(binding);
+  const status = await userRequestStatus(data, binding);
+  if (status.status === "revoked" && !activeRun && !pendingBegin && prior) {
+    await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired:false, cancelledIntentId:prior.intentId });
+  }
+  const instruction = status.status === "revoked"
+    ? "The user cancelled this task. Stop mutations and retain the work and signed handoff."
+    : prior && !activeRun && !pendingBegin
+      ? "Continue the signed request with captain_begin_implementation for intent_id=" + prior.intentId + "."
+      : "Apply compatible instructions immediately within the existing task " + predecessor.intentId + ". Preserve operation and ownership boundaries.";
+  emitContext(instruction + "\n" + context);
+  process.exit(0);
+}
+// Leave remote verification and pin selection to the supported hosted-base MCP transaction.
+const hosted = [...new Set(actionable.split(/[\s,;:()"']+/).map(word => word.replace(/[.!?]$/, ""))
+  .filter(word => /^origin\/[a-z0-9][a-z0-9._/-]*$/i.test(word)))];
+if (requestSource && hosted.length && implementationRequest && !predecessor && !explicitResumeOf) {
+  const selectors = { source_request_id: requestSource.id, session_id: input.session_id, turn_id: input.turn_id,
+    project_root: (await repositoryContext(promptRoot)).projectRoot, action: "start" };
+  if (hosted.length !== 1 || target) {
+    emitContext("Resolve the conflicting target selectors before implementation. Retain " + JSON.stringify(selectors));
+  } else {
+    await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired:true, awaitingSource:requestSource.id });
+    emitContext("Verify the current hosted head of " + hosted[0] + " and call captain_issue_intent with " + JSON.stringify(selectors)
+      + " and hosted_base containing ref=refs/heads/" + hosted[0].slice(7)
+      + " and expected_oid set to that verified full commit ID. Begin the returned exact intent." + checkpointCadence);
+  }
+  process.exit(0);
 }
 const shortScope = !plannedTaskId && !explicitResumeOf && !activeRun && !pendingBegin ? shortImplementationScope(prompt) : undefined;
 if (shortScope && requestSource && (governed || lowStrictness)) {
   const taskId = "scope-" + createHash("sha256").update(shortScope.toLowerCase()).digest("hex").slice(0, 20);
-  const context = await captureUserContext(undefined, true);
+  const context = "Use the original instruction only for this scoped task.";
   const current = await repositoryContext(promptRoot);
   await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired: true,
     ...(lowStrictness ? { lowStrictness: true, projectRoot: promptRoot } : {}) });
@@ -181,7 +250,7 @@ if (shortScope && requestSource && (governed || lowStrictness)) {
   process.exit(0);
 }
 if (lowStrictness) {
-  const implementationRequired = Boolean(classifyImplementationIntent(prompt));
+  const implementationRequired = Boolean(plannedTaskId || explicitResumeOf || shortImplementationScope(prompt));
   await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, {
     implementationRequired, lowStrictness: true, projectRoot: promptRoot,
   });
@@ -192,13 +261,17 @@ if (lowStrictness) {
 
 const implementationRequired = governed && (implementationRequest || Boolean((activeRun || pendingBegin) && continuation));
 await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired });
-if (!implementationRequired) { emitContext(await captureUserContext(existingBinding, governed)); process.exit(0); }
-if (pendingBegin) {
+if (!implementationRequired) {
+  emitContext(await captureUserContext(existingBinding && requestSource?.parentSourceId
+    ? { ...existingBinding, sourceIntentId } : existingBinding, governed));
+  process.exit(0);
+}
+if (pendingBegin && !queuedBehind) {
   await writeAuthorized(data, "begin-turn-resumes", pendingBegin.operationToken, {
     schemaVersion: 1, operationToken: pendingBegin.operationToken, intentId: pendingBegin.intentId,
     sessionId: input.session_id, turnId: input.turn_id,
   });
-  const context = await captureUserContext(existingBinding);
+  const context = await captureUserContext(requestSource?.parentSourceId ? { ...existingBinding, sourceIntentId } : existingBinding);
   const task = pendingBegin.taskId ? " and task_id=" + pendingBegin.taskId : "";
   emitContext("CAPTAIN SDLC ENFORCEMENT: Retry the incomplete signed begin by calling captain_begin_implementation with intent_id="
     + pendingBegin.intentId + ", objective=" + JSON.stringify(pendingBegin.objective) + ", project_root="
@@ -206,10 +279,7 @@ if (pendingBegin) {
   process.exit(0);
 }
 
-const sourceUuid = requestSource?.id.slice(0, 32);
-const intentId = "intent-" + (sourceUuid
-  ? [sourceUuid.slice(0, 8), sourceUuid.slice(8, 12), sourceUuid.slice(12, 16), sourceUuid.slice(16, 20), sourceUuid.slice(20, 32)].join("-")
-  : randomUUID());
+const intentId = sourceIntentId || "intent-" + randomUUID();
 async function replayIssuedIntent(record) {
   if (!requestSource || record.sourceRequestId !== requestSource.id || record.sessionId !== input.session_id ||
       record.turnId !== input.turn_id || record.prompt !== prompt || pathKey(record.projectRoot) !== pathKey(projectRoot))
@@ -231,14 +301,19 @@ async function replayIssuedIntent(record) {
   emitContext("CAPTAIN SDLC ENFORCEMENT: " + instruction + " Work only in the returned worktree." + checkpointCadence + "\n" + context);
 }
 const requestedProfile = /\b(pre[- ]?release|release candidate|ship (?:the )?release)\b/i.test(prompt) ? "pre-release" : "feature";
-const requestedTargetBranch = activeRun || explicitResumeOf ? undefined : extractAuthorizedTargetBranch(prompt);
+const requestedTargetBranch = !queuedBehind && (activeRun || explicitResumeOf) ? undefined : target;
 const repository = await repositoryContext(promptRoot);
 let projectRoot = activeRun || resumedRun || pendingBegin ? path.resolve((activeRun || resumedRun || pendingBegin).projectRoot) : repository?.projectRoot || promptRoot;
 let targetBranch, targetOid;
 let issued;
 try { issued = await readAuthorized(data, "intents", intentId); }
 catch (error) { if (error?.code !== "ENOENT") throw error; }
-if (issued) { await replayIssuedIntent(issued); process.exit(0); }
+async function captureQueueEntry() {
+  if (!queuedBehind || !requestSource) return;
+  await queueInstruction(data, { intentId, sourceId: requestSource.id, sessionId: input.session_id, turnId: input.turn_id,
+    projectRoot, after: queuedBehind.intentId, recordedAt: requestSource.recordedAt, instructionSequence: requestSource.instructionSequence ?? 0 });
+}
+if (issued && !queuedBehind) { await replayIssuedIntent(issued); process.exit(0); }
 if (requestedTargetBranch) {
   await git(["check-ref-format", "--branch", requestedTargetBranch], projectRoot);
   const requestedRef = "refs/heads/" + requestedTargetBranch;
@@ -249,17 +324,19 @@ if (requestedTargetBranch) {
   targetOid = await git(["rev-parse", "--verify", matches[0] + "^{commit}"], projectRoot);
   if (!/^[0-9a-f]{40,64}$/i.test(targetOid)) throw new Error("Captain target branch did not resolve to a full commit oid");
 }
-const resumeOf = activeRun?.intentId || explicitResumeOf;
+const resumeOf = queuedBehind ? undefined : activeRun?.intentId || explicitResumeOf;
+const owner = queuedBehind ? undefined : boundRun;
 const requestBinding = {
   intentId: resumeOf || intentId,
-  ...(boundRun?.taskId || plannedTaskId ? { taskId: boundRun?.taskId || plannedTaskId } : {}),
-  ...(boundRun?.targetBranch || targetBranch ? { targetBranch: boundRun?.targetBranch || targetBranch } : {}),
+  ...(owner?.taskId || plannedTaskId ? { taskId: owner?.taskId || plannedTaskId } : {}),
+  ...(owner?.targetBranch || targetBranch ? { targetBranch: owner?.targetBranch || targetBranch } : {}),
 };
 const record = { intentId, sessionId: input.session_id, turnId: input.turn_id, projectRoot, prompt, requestedProfile,
   ...(requestSource ? { sourceRequestId: requestSource.id, issuedAt: requestSource.recordedAt, requestBinding } : {}),
   ...(plannedTaskId ? { taskId: plannedTaskId } : {}), ...(targetBranch ? { targetBranch, targetOid } : {}),
   ...(resumeOf ? { resumeOf } : newIntentDisplay(intentId, plannedTaskId)) };
-try { await putAuthorizedOnceExact(data, "intents", intentId, record); }
+await captureQueueEntry();
+if (!issued) try { await putAuthorizedOnceExact(data, "intents", intentId, record); }
 catch (error) {
   let prior;
   try { prior = await readAuthorized(data, "intents", intentId); } catch { throw error; }
@@ -267,8 +344,13 @@ catch (error) {
 }
 const context = await captureUserContext(unvalidatedForeignResume ? undefined : {
   projectRoot, intentId: resumeOf || intentId, sourceIntentId: intentId,
-  taskId: boundRun?.taskId || plannedTaskId, targetBranch: boundRun?.targetBranch || targetBranch,
+  taskId: owner?.taskId || plannedTaskId, targetBranch: owner?.targetBranch || targetBranch,
 });
+if (queuedBehind) {
+  emitContext("Instruction queued behind " + queuedBehind.intentId + ". Continue automatically with intent_id=" + intentId
+    + " after a signed pause or completion releases the session.\n" + context);
+  process.exit(0);
+}
 const ownershipContext = unvalidatedForeignResume
   ? "\nThe prior run has another active session. This token does not adopt its owner or inherit canonical task consent; establish supported continuity through Captain before resuming." : "";
 const instruction = resumeOf
