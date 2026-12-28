@@ -4978,6 +4978,18 @@ var init_intent_display = __esm({
   }
 });
 
+// src/dependency-preparation.ts
+import { execFile as execFile2 } from "node:child_process";
+import { promisify as promisify2 } from "node:util";
+var invoke;
+var init_dependency_preparation = __esm({
+  "src/dependency-preparation.ts"() {
+    "use strict";
+    init_workspace();
+    invoke = promisify2(execFile2);
+  }
+});
+
 // src/output-retention.ts
 var init_output_retention = __esm({
   "src/output-retention.ts"() {
@@ -5082,7 +5094,7 @@ async function invokeResult(args, cwd, env, input) {
     child.stdin.end(input);
   });
 }
-async function invoke(args, cwd, env, input) {
+async function invoke2(args, cwd, env, input) {
   const result = await invokeResult(args, cwd, env, input);
   if (result.status !== 0) throw new Error(`isolated Git ${args.at(-1) ?? "command"} failed: ${result.error}`);
   return result.output;
@@ -5204,7 +5216,7 @@ async function withShadowGit(worktree, git2, operation) {
   const env = safeEnvironment();
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objectDir.replaceAll("\\", "/"));
   try {
-    await invoke(["init", "--bare", "-q", `--object-format=${objectFormat}`, dir], temp, env);
+    await invoke2(["init", "--bare", "-q", `--object-format=${objectFormat}`, dir], temp, env);
     if (config) await writeFile2(path5.join(dir, "config"), config, { flag: "a" });
     await writeFile2(path5.join(dir, "HEAD"), `${head}
 `);
@@ -5212,7 +5224,7 @@ async function withShadowGit(worktree, git2, operation) {
     if (shared && sharedPath) await writeFile2(path5.join(dir, path5.basename(sharedPath)), shared);
     if (exclude) await writeFile2(path5.join(dir, "info", "exclude"), exclude);
     await writeFile2(path5.join(dir, "info", "attributes"), blockedAttributes);
-    const run2 = (args, input) => invoke([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
+    const run2 = (args, input) => invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
     await mkdir4(path5.join(temp, "hooks"));
     let expectedIndex = originalIndex;
     const checkAttributes = async (paths, attributes, cached = false) => {
@@ -5245,7 +5257,7 @@ async function withShadowGit(worktree, git2, operation) {
       await assertObjectStore();
       const writeEnv = { ...env, GIT_OBJECT_DIRECTORY: objectDir };
       delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
-      const actual = (await invoke([`--git-dir=${dir}`, `--work-tree=${root}`, "hash-object", "-w", "--stdin"], root, writeEnv, value)).toString("ascii").trim();
+      const actual = (await invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "hash-object", "-w", "--stdin"], root, writeEnv, value)).toString("ascii").trim();
       const expected = createHash7(objectFormat).update(`blob ${value.length}\0`).update(value).digest("hex");
       await assertObjectStore();
       if (actual !== expected) throw new Error("Git object write diverged");
@@ -5268,7 +5280,7 @@ Private merge preparation
       await assertObjectStore();
       const writeEnv = { ...env, GIT_OBJECT_DIRECTORY: objectDir };
       delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
-      const actual = (await invoke([`--git-dir=${dir}`, `--work-tree=${root}`, "hash-object", "-t", "commit", "-w", "--stdin"], root, writeEnv, value)).toString("ascii").trim();
+      const actual = (await invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "hash-object", "-t", "commit", "-w", "--stdin"], root, writeEnv, value)).toString("ascii").trim();
       const expected = createHash7(objectFormat).update(`commit ${value.length}\0`).update(value).digest("hex");
       await assertObjectStore();
       if (actual !== expected) throw new Error("isolated merge commit object write diverged");
@@ -5280,7 +5292,7 @@ Private merge preparation
       for (const batch of batches(paths, (value) => value)) {
         await assertObjectStore();
         await utimes(path5.join(dir, "index"), /* @__PURE__ */ new Date(1e3), /* @__PURE__ */ new Date(1e3));
-        await invoke(["--literal-pathspecs", `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "add", "--", ...batch], root, writeEnv);
+        await invoke2(["--literal-pathspecs", `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "add", "--", ...batch], root, writeEnv);
         await assertObjectStore();
       }
     };
@@ -5577,14 +5589,14 @@ var init_git_paths = __esm({
 });
 
 // src/windows-filesystem.ts
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile3 } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { promisify as promisify2 } from "node:util";
+import { promisify as promisify3 } from "node:util";
 var exec2, helper, options;
 var init_windows_filesystem = __esm({
   "src/windows-filesystem.ts"() {
     "use strict";
-    exec2 = promisify2(execFile2);
+    exec2 = promisify3(execFile3);
     helper = fileURLToPath(new URL("../bin/captain-filesystem.exe", import.meta.url));
     options = { windowsHide: true, maxBuffer: 1024 * 1024 };
   }
@@ -5646,11 +5658,11 @@ var init_repository_native_policy = __esm({
 
 // src/workspace.ts
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFile as execFile3, spawn as spawn2 } from "node:child_process";
+import { execFile as execFile4, spawn as spawn2 } from "node:child_process";
 import { copyFile, cp, lstat as lstat3, mkdtemp as mkdtemp2, open as open5, readFile as readFile3, readdir as readdir3, realpath as realpath4, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
 import path6 from "node:path";
-import { promisify as promisify3 } from "node:util";
+import { promisify as promisify4 } from "node:util";
 function scrubbedEnvironment() {
   const env = { ...process.env };
   for (const name of Object.keys(env)) if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || name === "PLUGIN_DATA" || name === "CAPTAIN_PLUGIN_DATA") delete env[name];
@@ -5821,6 +5833,7 @@ var init_workspace = __esm({
     init_release_intent();
     init_lifecycle();
     init_intent_display();
+    init_dependency_preparation();
     init_validation();
     init_bookkeeping();
     init_output_retention();
@@ -5833,7 +5846,7 @@ var init_workspace = __esm({
     init_lfs();
     init_worktree_storage();
     init_repository_native_policy();
-    exec3 = promisify3(execFile3);
+    exec3 = promisify4(execFile4);
     maxGitBuffer = 10 * 1024 * 1024;
     maxPolicyInput = 1024 * 1024;
     ignoredNativeGeneratedPaths = /* @__PURE__ */ new Set(["saved", "binaries", "intermediate", "deriveddatacache", "scripts/__pycache__", "scripts/tests/__pycache__"]);
@@ -5957,6 +5970,7 @@ var init_lifecycle = __esm({
     init_documentation_scope();
     init_run_validation();
     init_intent_display();
+    init_dependency_preparation();
     init_run_validation();
     checkpointScopes = ["ticket", "feature-smoke", "affected-regression"];
   }
@@ -6460,10 +6474,10 @@ function validate(input, project) {
   const field = project.statusField;
   if (field) requireMatch(isId2(field.nodeId) && typeof field.name === "string" && field.name.trim().length > 0 && field.name.length <= 128 && !/[\x00-\x1f\x7f]/.test(field.name) && Array.isArray(field.allowedOptionIds) && field.allowedOptionIds.length <= 100 && field.allowedOptionIds.every(isId2), "invalid-status-field-selection");
 }
-async function graphql(invoke2, query, variables) {
+async function graphql(invoke3, query, variables) {
   let response;
   try {
-    response = await invoke2(["api", "graphql", "--hostname", "github.com", "--method", "POST", "--input", "-"], JSON.stringify({ query, variables }));
+    response = await invoke3(["api", "graphql", "--hostname", "github.com", "--method", "POST", "--input", "-"], JSON.stringify({ query, variables }));
   } catch {
     throw new ProjectReadStop("pending", "provider-unavailable");
   }
@@ -6509,7 +6523,7 @@ function verifyIssue(value, input) {
   requireMatch(repository2.visibility === input.repositoryVisibility.toUpperCase(), "repository-visibility-mismatch");
   return issue;
 }
-async function readMembership(invoke2, input, selection) {
+async function readMembership(invoke3, input, selection) {
   const query = membershipQuery(selection.ownerType);
   const cursors = /* @__PURE__ */ new Set();
   const itemIds = /* @__PURE__ */ new Set();
@@ -6517,7 +6531,7 @@ async function readMembership(invoke2, input, selection) {
   let after = null;
   let selected;
   for (let page = 0; page < maxPages; page++) {
-    const data = await graphql(invoke2, query, {
+    const data = await graphql(invoke3, query, {
       owner: selection.ownerLogin,
       projectNumber: selection.number,
       issueId: input.issue.nodeId,
@@ -6560,10 +6574,10 @@ function sameField(value, policy) {
   const field = record2(value);
   return field?.__typename === "ProjectV2SingleSelectField" && field.id === policy.nodeId && field.name === policy.name;
 }
-async function readStatus(invoke2, input, selection, item, policy) {
+async function readStatus(invoke3, input, selection, item, policy) {
   let data;
   try {
-    data = await graphql(invoke2, statusQuery, { itemId: item.itemNodeId, fieldName: policy.name });
+    data = await graphql(invoke3, statusQuery, { itemId: item.itemNodeId, fieldName: policy.name });
   } catch (error) {
     if (error instanceof ProjectReadStop && error.state === "pending") return { state: "unavailable", reason: error.reason };
     throw error;
@@ -6587,16 +6601,16 @@ async function readStatus(invoke2, input, selection, item, policy) {
   }
   return { state: "observed", fieldNodeId: policy.nodeId, optionId: status.optionId };
 }
-function createGitHubNativeProjectReader(invoke2) {
+function createGitHubNativeProjectReader(invoke3) {
   return async (input) => {
     const project = input?.project;
     if (!input || !project) return { state: "disabled" };
     try {
       validate(input, project);
       const selected = { projectNodeId: project.nodeId, projectVisibility: project.visibility };
-      const item = await readMembership(invoke2, input, project);
+      const item = await readMembership(invoke3, input, project);
       if (!item) return { state: "not-linked", ...selected };
-      const status = project.statusField ? await readStatus(invoke2, input, project, item, project.statusField) : { state: "not-configured" };
+      const status = project.statusField ? await readStatus(invoke3, input, project, item, project.statusField) : { state: "not-configured" };
       return { state: "linked", ...selected, ...item, status };
     } catch (error) {
       if (error instanceof ProjectReadStop) return { state: error.state, reason: error.reason };
@@ -6699,12 +6713,12 @@ function graphqlErrorStatus(value) {
   if (typeof type !== "string") return void 0;
   return graphqlAccess.get(type);
 }
-async function graphql2(invoke2, query, variables, mutating) {
+async function graphql2(invoke3, query, variables, mutating) {
   const failureKind = mutating ? "indeterminate" : "read";
   const failureMessage = mutating ? "GitHub Project add outcome is unverified. Reconcile the signed attempt before proceeding." : "GitHub Project permission could not be verified.";
   let response;
   try {
-    response = await invoke2(
+    response = await invoke3(
       ["api", "graphql", "--hostname", "github.com", "--method", "POST", "--include", "--input", "-"],
       JSON.stringify({ query, variables })
     );
@@ -7141,7 +7155,7 @@ function readHttp(response) {
     return { status, body: void 0, rateLimited };
   }
 }
-function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvidence) {
+function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvidence) {
   function indeterminate(status) {
     return new GitHubHostError(
       "indeterminate",
@@ -7170,7 +7184,7 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
       control?.beforeRequest();
       try {
         const input = body === void 0 ? void 0 : JSON.stringify(body);
-        response = control ? await invoke2(args, input, control.signal) : await invoke2(args, input);
+        response = control ? await invoke3(args, input, control.signal) : await invoke3(args, input);
       } catch (error) {
         if (mayRetry && transientReadErrors.has(error?.code ?? "")) {
           await delay(50 * 2 ** attempt);
@@ -7479,7 +7493,7 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
     assert(typeof row.body === "string", "GitHub returned an invalid checkpoint comment");
     return { id: row.id, body: row.body, correlation: draftPublicationCorrelation(row.body) };
   }
-  const readProject = createGitHubNativeProjectReader(invoke2);
+  const readProject = createGitHubNativeProjectReader(invoke3);
   return {
     openActionsRepository,
     readPullRequest,
@@ -7487,7 +7501,7 @@ function createGitHubHostTransport(invoke2 = runGhApi, invokeEvidence = runGhEvi
     tasks: { readIssue, readProject, readPolicyBlob },
     issuePublication,
     issueProgress: createGitHubIssueProgressHost({ api, readIssue, readContext: readIssueContext }),
-    projectMembership: createGitHubProjectMembershipHost({ invoke: invoke2, readActor: verifyActor, readProject }),
+    projectMembership: createGitHubProjectMembershipHost({ invoke: invoke3, readActor: verifyActor, readProject }),
     evidenceReader,
     draft: {
       readRef: readTopicHead,
@@ -7988,14 +8002,14 @@ async function scanRepository(reader, repository2, query, limits, previous, read
   runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id);
   return { runs, available: history.available || runs.length > 0 };
 }
-async function collectHostedActions(input, { invoke: invoke2, now = Date.now } = {}) {
+async function collectHostedActions(input, { invoke: invoke3, now = Date.now } = {}) {
   if (input.previous && Buffer.byteLength(JSON.stringify(input.previous)) > maxSourceBytes) {
     throw new Error("Previous hosted Actions snapshot exceeds the metrics input bound");
   }
   const query = hostedActionsQuerySchema.parse(input);
   const config = { ...defaults, ...query.limits };
   const started = now();
-  const transport = createGitHubHostTransport(invoke2);
+  const transport = createGitHubHostTransport(invoke3);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.maxElapsedMs);
   let requests = 0, rateLimited = false, jobBytes = 0, metadataBytes = 0, reusedAttempts = 0;

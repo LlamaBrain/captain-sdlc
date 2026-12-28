@@ -37,6 +37,11 @@ export declare function loadPolicy(projectRoot: string, baseHead: string, planPa
 export declare function primaryRepositoryRoot(projectRoot: string, expectedCommonGitDir?: string): Promise<string>;
 /** Read the committed path policy without requiring the local release checker. */
 export declare function loadCommittedBookkeepingPolicy(projectRoot: string, baseHead: string): Promise<Pick<ProjectPolicy, "commit" | "commitPolicyPath" | "commitPolicySha256">>;
+export type HostedBase = {
+    ref: string;
+    expected_oid: string;
+};
+export declare function verifiedHostedBase(root: string, selection: HostedBase): Promise<string>;
 export declare function repositoryIdentity(projectRoot: string, targetBranch?: string, targetOid?: string): Promise<{
     projectRoot: string;
     baseHead: string;

@@ -450,7 +450,7 @@ export declare function analyzeHostedActions(snapshot: HostedActionsSnapshot, in
             runnerId: number | null;
             runnerGroupId: number | null;
             checkRunId: number | null;
-            observationSource: "operator" | "github" | "cache" | "fixture";
+            observationSource: "operator" | "cache" | "github" | "fixture";
             runUrl: string;
             jobUrl: string;
             conclusion: string | null;

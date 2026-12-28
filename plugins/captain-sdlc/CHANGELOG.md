@@ -2,7 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- Coordinate manually launched workers using scoped Captain observations, operator decisions and delivery receipts (v0.25.0).
+
+### Changed
+
+- Bind native smoke feedback to a signed review turn and check refusal and replay (v0.25.4).
+- Integrate DF-016 historical discovery and proof recovery with scoped supervisor coordination (v0.25.2).
+- Exercise locked dependency preparation and operator recovery in the local fixtures and allow two minutes for the signed checkpoint test (v0.25.1).
+- Exercise supervisor ownership, dependency refresh and durable coordination (v0.15.3).
+
 ### Fixed
+- Use authenticated ownership discovery for historical and legacy workers and scope message deduplication to a worker revision (v0.25.3).
+- Bind hosted starts to verified commits, prepare locked dependencies before Red, and check task-specific recovery authority (v0.24.6).
 - Recover an interrupted proof after verifying that the owning process and its children stopped. Keep partial test output separate from passing evidence and release only the observed lease generation (DF-016, v0.24.8).
 - Ship the rebuilt MCP server, request hooks and ownership readers together so installed behavior and tracked runtime files match the source (DF-009-DOC-OWNERSHIP, v0.24.7).
 - Verify completed Unity documentation history during Merge Prep and ownership discovery while keeping execution checks strict. Preserve mid-turn instructions alongside the original signed request without granting new authority (DF-009-DOC-OWNERSHIP, v0.24.6).
@@ -52,6 +65,7 @@
 
 ### Fixed
 
+- Prepare locked dependencies before Red in owned worktrees and make blocker links safe to retry (v0.15.3).
 - Preserve prepared-commit diagnostics by admitting only signed failed final proof for recovery (v0.23.4).
 
 - Bind dependent proof inputs and project each signed execution from its original attempt (v0.23.3).
