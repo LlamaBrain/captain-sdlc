@@ -83,7 +83,7 @@ test("local Merge Back honors same-turn revocation and exact reapproval without 
     await recordUserAuthorizations(f.data, { ...input, sourceRequestId:source.id });
   };
   await capture("Merge task into main");
-  await capture("Do not merge back");
+  await capture("Do not merge");
   await capture("Merge unrelated into main");
   await assert.rejects(store.back(back), /revoked/i);
   assert.equal(await git(f.target, "rev-parse", "HEAD"), previous);

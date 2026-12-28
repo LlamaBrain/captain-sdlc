@@ -205,6 +205,30 @@ export async function readAuthorizedReadOnly<T>(
   return envelope.payload as T;
 }
 
+
+/** Keep the key within this scan. Verify all envelopes, including unrelated
+ * entries, before a caller publishes a status result. Preserve input order. */
+export async function* readAuthorizedBatchReadOnly<T>(
+  root: string, bucket: string, ids: readonly string[],
+  readText: (file: string, kind: "key" | "envelope") => Promise<string> = file => readFile(file, "utf8"),
+): AsyncGenerator<{ id: string; payload: T }> {
+  if (!ids.length) return;
+  const keyFile = path.join(root, "authority.key");
+  const keyText = await readText(keyFile, "key");
+  const initial = decodeKey(keyText);
+  const batchSize = 8;
+  for (let offset = 0; offset < ids.length; offset += batchSize) {
+    const batch = await Promise.all(ids.slice(offset, offset + batchSize).map(async id => ({
+      id,
+      payload: await readAuthorizedReadOnly<T>(root, bucket, id, async (file, kind) =>
+        kind === "key" ? keyText : readText(file, kind)),
+    })));
+    yield* batch;
+  }
+  if (!timingSafeEqual(initial, decodeKey(await readText(keyFile, "key"))))
+    throw new Error("Captain authority key changed during lookup. Retry against the current authority.");
+}
+
 /** Inspect signed lease ownership without migration, watermark publication or recovery. */
 export async function readAuthorizedLeaseSnapshotReadOnly<T extends LeasePayload>(root: string, id: string): Promise<{ state: "held" | "released"; payload: T; revision: number | null; legacy: boolean } | undefined> {
   return inspectLeaseChain<T>(root, id);

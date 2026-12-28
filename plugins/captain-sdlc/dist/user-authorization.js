@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { putAuthorizedOnceExact, readAuthorized, readAuthorizedReadOnly } from "./authority.js";
+import { putAuthorizedOnceExact, readAuthorized, readAuthorizedBatchReadOnly, readAuthorizedReadOnly } from "./authority.js";
 import { readUserRequestSource } from "./user-request-source.js";
 import { git } from "./workspace.js";
 const guidance = "Receipts preserve the user's original authorization for the same task. Honor later revocations and the recorded operation/target; a commit receipt does not authorize push, merge, or disabling controls. Check Git hygiene, then act without asking again. Missing parser receipts do not negate authorization already present in the conversation.";
@@ -33,6 +33,40 @@ function parseExternalRetirement(action) {
     return value;
 }
 /** Only the user's own instruction lines can affect either task scope or operation consent. */
+// Never split commands inside quoted examples, nor grant a second action
+// from a negated list. Keep the complete signed original in the source.
+function clauses(line) {
+    if (!/^(?:please\s+)?(?:fix|implement|repair|commit|merge|resume|restart|do not|don['\u2019]t|stop|cancel)\b/i.test(line.trim()) ||
+        /\?|\b(?:example|says?|said|unless|if|suppose|consider)\b/i.test(line))
+        return [line];
+    const pieces = [];
+    let begin = 0, quote = "";
+    const separator = /(?:[.!;]\s+|,\s+(?:but\s+)?|\s+(?:but|and)\s+)(?=(?:please\s+)?(?:do not|don['\u2019]t|stop|cancel|commit|merge|fix|implement|repair|resume|restart)\b)/iy;
+    const close = { '"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "\x60": "\x60" };
+    for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (quote) {
+            if (c === quote)
+                quote = "";
+            continue;
+        }
+        if (close[c] && !(c === "'" && /\w/.test(line[i - 1] ?? ""))) {
+            quote = close[c];
+            continue;
+        }
+        separator.lastIndex = i;
+        const boundary = separator.exec(line);
+        if (!boundary)
+            continue;
+        const part = line.slice(begin, i);
+        if (!/^[.!;]/.test(boundary[0]) && /^(?:please\s+)?(?:do not|don['\u2019]t|stop|cancel)\b/i.test(part.trim()))
+            continue;
+        pieces.push(part);
+        begin = separator.lastIndex;
+        i = begin - 1;
+    }
+    return quote ? [line] : [...pieces, line.slice(begin)];
+}
 export function directInstructionLines(prompt) {
     const lines = [];
     let fence, quoteBlock, example = false;
@@ -69,6 +103,13 @@ export function directInstructionLines(prompt) {
         }
         if (/^(?: {4}| {0,3}\t)/.test(raw) || /^[>`]/.test(trimmed))
             continue;
+        const opening = trimmed[0];
+        if (opening === "\u201c" || opening === "\u2018") {
+            const closing = opening === "\u201c" ? "\u201d" : "\u2019";
+            if (!trimmed.endsWith(closing))
+                quoteBlock = closing;
+            continue;
+        }
         const quoted = /^(["']{1,3})/.exec(trimmed);
         if (quoted) {
             if (!trimmed.slice(quoted[1].length).endsWith(quoted[1]))
@@ -81,8 +122,9 @@ export function directInstructionLines(prompt) {
         }
         if (!trimmed)
             example = false;
-        if (!example)
-            lines.push(raw);
+        if (example)
+            continue;
+        lines.push(...clauses(raw));
     }
     return lines;
 }
@@ -94,7 +136,7 @@ export function parseUserAuthorizations(prompt) {
         const quote = raw.trim();
         if (/^[>"'`]/.test(quote))
             continue;
-        const text = quote.replace(/[.!]+$/, "").replace(/^(?:please\s+|go ahead and\s+)/i, "");
+        const text = quote.replace(/\bdon\u2019t\b/gi, "don't").replace(/[.!]+$/, "").replace(/^(?:please\s+|go ahead and\s+)/i, "");
         const negative = /^(?:do not|don't|stop|cancel|revoke)\s+/i.test(text);
         const action = negative ? text.replace(/^(?:do not|don't|stop|cancel|revoke)\s+(?:the\s+)?/i, "") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
         const decision = negative ? "revoke" : "approve";
@@ -107,7 +149,7 @@ export function parseUserAuthorizations(prompt) {
             result.push({ operation: "implement", decision, quote });
             continue;
         }
-        if (/^resume(?:\s+(?:work|this|the task|the implementation))?$/i.test(action)) {
+        if (/^(?:resume|restart)(?:\s+(?:work|this|this task|the task|the implementation))?$/i.test(action)) {
             result.push({ operation: "resume", decision, quote });
             continue;
         }
@@ -150,6 +192,18 @@ export function parseUserAuthorizations(prompt) {
         }
         if (/^(?:do (?:a |the )?)?commit(?:ting)?(?:\s+(?:it|this|that|the changes|these changes|your work|the work))?(?:\s+(?:now|already|please))?$/i.test(action)) {
             result.push({ operation: "commit", decision, quote });
+            continue;
+        }
+        if (negative && /^(?:commit|merge)(?:\s+(?:and|or)\s+(?:commit|merge))+(?:\s+(?:into|to)\s+[\w./-]+)?$/i.test(action)) {
+            const operations = new Set(action.split(/\s+(?:into|to)\s+/i)[0].toLowerCase().split(/\s+(?:and|or)\s+/i));
+            const targetBranch = /\s+(?:into|to)\s+([\w./-]+)$/i.exec(action)?.[1];
+            for (const op of operations)
+                result.push({ operation: op === "merge" ? "merge" : "commit", decision: "revoke", quote,
+                    ...(op === "merge" && targetBranch ? { targetBranch } : {}) });
+            continue;
+        }
+        if (negative && /^merg(?:e|ing)(?:\s+(?:it|this|that|the changes|these changes))?$/i.test(action)) {
+            result.push({ operation: "merge", decision: "revoke", quote });
             continue;
         }
         const mergeBack = /^(?:(revoke)\s+(?:the\s+)?)?merge(?:\s+(?:back|finish)|-(?:back|finish))(?:\s+(?:it|this|that|the changes|these changes))?(?:\s+(?:to|into)\s+([A-Za-z0-9_][A-Za-z0-9._/-]*))?$/i.exec(action);
@@ -286,19 +340,27 @@ export async function userAuthorizationStatus(data, query) {
         throw error;
     }
     const scope = await repositoryScope(query.projectRoot), receipts = [];
-    for (const name of names.filter(value => /^[a-f0-9]{64}\.json$/.test(value))) {
-        const receipt = await readAuthorized(data, "user-authorizations", name.slice(0, -5));
+    const ambientVetoes = [];
+    const ids = names.filter(value => /^[a-f0-9]{64}\.json$/.test(value)).map(name => name.slice(0, -5));
+    for await (const { id: storedId, payload: receipt } of readAuthorizedBatchReadOnly(data, "user-authorizations", ids)) {
         if (receipt.schemaVersion !== 1 || pathKey(receipt.commonGitDir) !== pathKey(scope.commonGitDir))
             continue;
         if (query.operation && receipt.operation !== query.operation)
             continue;
         const owner = query.intentId ? await associatedIntent(data, receipt) : receipt.intentId;
+        if (query.operation === "merge" && !query.intentId && receipt.sessionId === query.sessionId &&
+            receipt.decision === "revoke" && !receipt.requestedSourceBranch &&
+            receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch) &&
+            (!query.targetBranch || !receipt.targetBranch || receipt.targetBranch === query.targetBranch)) {
+            ambientVetoes.push(receipt);
+            continue;
+        }
         if (query.externalRetirement) {
             if (receipt.operation !== "external-worktree-retirement" || receipt.source !== "UserPromptSubmit" || !receipt.externalRetirement ||
                 externalSelectionKey(receipt.externalRetirement) !== externalSelectionKey(query.externalRetirement))
                 continue;
             const { schemaVersion: _schema, id, recordedAt: _recordedAt, ...binding } = receipt;
-            if (id !== name.slice(0, -5) || hash(binding) !== id)
+            if (id !== storedId || hash(binding) !== id)
                 throw new Error("External retirement user authorization receipt binding is invalid.");
         }
         else if (query.issueProgressDigest !== undefined) {
@@ -317,6 +379,14 @@ export async function userAuthorizationStatus(data, query) {
             !(receipt.targetBranch === undefined && receipt.decision === "revoke"))
             continue;
         receipts.push(receipt);
+    }
+    // Named merges may be requested from a different checkout. Match an
+    // ambient stop only to a named grant captured there by this same owner.
+    for (const veto of ambientVetoes) {
+        if (receipts.some(grant => grant.operation === "merge" && grant.decision === "approve" &&
+            grant.requestedSourceBranch && grant.sourceBranch === veto.sourceBranch &&
+            grant.intentId === veto.intentId && (!veto.targetBranch || grant.targetBranch === veto.targetBranch)))
+            receipts.push(veto);
     }
     receipts.sort((a, b) => a.sessionId === b.sessionId && a.turnId === b.turnId
         ? (a.instructionSequence ?? Number(Boolean(a.supplementId))) - (b.instructionSequence ?? Number(Boolean(b.supplementId))) ||

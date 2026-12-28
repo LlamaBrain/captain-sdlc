@@ -11,7 +11,7 @@ import { previousInstruction, queueInstruction } from "../dist/instruction-queue
 import { hookIntentId, readUserRequestSource, recordPromptSubmission } from "../dist/user-request-source.js";
 import { git } from "../dist/workspace.js";
 import { sessionStartup, latestRun } from "./authoritative-state.mjs";
-import { hooksEnabled } from "./hook-control.mjs";
+import { authorityRoot, hooksEnabled } from "./hook-control.mjs";
 import { repositoryIsGoverned, repositoryUsesLowStrictness } from "./governed-repository.mjs";
 
 let raw = ""; for await (const chunk of process.stdin) raw += chunk;
@@ -20,7 +20,9 @@ const correctiveGoal = /^(?:\/goal\s+)?(?:fix|repair)\s+(?:it|captain(?:'s)? hoo
 const requestKind = input.request_kind ?? (correctiveGoal && /^\/goal\s/i.test(prompt.trim()) ? "goal" : undefined);
 if ((input.role && input.role !== "user") || (input.hook_event_name && input.hook_event_name !== "UserPromptSubmit")) process.exit(0);
 const promptRoot = path.resolve(input.cwd || process.cwd());
-const data = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA;
+let data;
+try { data = authorityRoot(); }
+catch (error) { emitContext(error.message); process.exit(0); }
 if (!data || !input.session_id || !input.turn_id) {
   emitContext("Captain could not bind this client turn. Check captain_runtime_identity and reconnect the client before implementation.");
   process.exit(0);
@@ -77,6 +79,52 @@ async function historicalRequestBinding(binding) {
     throw new Error("Captain source request binding does not match its original canonical task");
   return { ...binding, taskId: historical.taskId, targetBranch: historical.targetBranch };
 }
+// Context is a bounded index into signed history. Keep the canonical receipts
+// unchanged for status lookups, reconnects and exact authorization checks.
+const preview = (text, limit = 140) => text.length <= limit ? text : text.slice(0,limit-1) + "\u2026";
+function requestSummary(request, intentId) {
+  const lines = values => values.map(line => line.trim()).filter(Boolean);
+  const objective = lines(request.objectiveLines)[0];
+  const amendments = new Set(), restrictions = new Set();
+  let omitted = Boolean(objective && objective.length > 240);
+  for (const receipt of request.receipts) {
+    if (!receipt.requestedLines) { omitted = true; continue; }
+    for (const line of lines(receipt.requestedLines)) {
+      if (line === objective) continue;
+      const restriction = /^(?:[-*+]\s+|\d+[.)]\s+)?(?:please\s+)?(?:no\b|never\b|do not\b|don['\u2019]t\b|only\b|without\b|keep\b|preserve\b|avoid\b|hold\b|stop\b|cancel\b|revoke\b|must not\b)/i.test(line);
+      if (restriction) restrictions.add(line);
+      else if (receipt.basis === "direct_instruction" && receipt.originalText !== request.originalText ||
+          /^(?:also|include|instead|expand|redirect|additionally)\b/i.test(line)) amendments.add(line);
+      else if (receipt.basis === "direct_instruction") omitted = true;
+    }
+  }
+  const summary = { intent_id:intentId, status:request.status };
+  if (objective) summary.objective = preview(objective,240);
+  if (request.reason) summary.reason = request.reason;
+  for (const [field, entries] of [["restrictions",restrictions],["amendments",amendments]]) {
+    if (!entries.size) continue;
+    const recent = [...entries].slice(-4);
+    if (recent.length < entries.size || recent.some(line=>line.length > 140)) omitted = true;
+    summary[field] = recent.map(line=>preview(line));
+  }
+  if (omitted) summary.partial = true;
+  return summary;
+}
+
+function authorizationSummary(receipts, taskBound) {
+  // Keep decisions in signed order. Distinct targets and exact publications
+  // must never collapse into a blanket grant inferred from an operation name.
+  const recent = receipts.slice(-6);
+  const decisions = recent.map(receipt => {
+    const { operation, decision, targetBranch, requestedSourceBranch } = receipt;
+    return { operation, decision,
+      ...(requestedSourceBranch ? { from:preview(requestedSourceBranch,64) } : {}),
+      ...(targetBranch ? { to:preview(targetBranch,64) } : {}),
+      ...(!taskBound && ["commit","merge"].includes(operation) ? { statement:preview(receipt.quote,80) } : {}) };
+  });
+  return { decisions, ...(receipts.length > recent.length ? {partial:true} : {}) };
+}
+
 async function captureUserContext(binding, captureSource = true) {
   const projectRoot = binding?.projectRoot || promptRoot, contexts = [];
   const repository = await repositoryContext(projectRoot);
@@ -86,8 +134,8 @@ async function captureUserContext(binding, captureSource = true) {
     const source = requestSource || await captureSourceRecord(projectRoot);
     contexts.push("CAPTAIN USER REQUEST SOURCE: " + JSON.stringify({
       source_request_id: source.id, session_id: source.sessionId, turn_id: source.turnId,
-      originalText: source.originalText, ...(source.requestKind ? { request_kind: source.requestKind } : {}),
-    }) + "\nUse these exact source selectors when issuing this request; source evidence alone creates no task, scope, or operation grant.");
+      ...(source.requestKind ? { request_kind: source.requestKind } : {}),
+    }));
   }
   const intentId = binding?.intentId;
   await recordUserAuthorizations(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
@@ -95,8 +143,8 @@ async function captureUserContext(binding, captureSource = true) {
     ...(requestSource ? { sourceRequestId: requestSource.id, recordedAt: requestSource.recordedAt,
       instructionSequence: requestSource.instructionSequence, supplementId: requestSource.parentSourceId ? requestSource.id : undefined } : {}) });
   const approval = await userAuthorizationStatus(data, { projectRoot, sessionId: input.session_id, intentId });
-  if (approval.receipts.length) contexts.push("CAPTAIN USER AUTHORIZATION: " + JSON.stringify(approval)
-    + "\nUse these original user statements for the same task; do not ask for the same approval again.");
+  if (approval.receipts.length) contexts.push("CAPTAIN USER AUTHORIZATION: " + JSON.stringify(authorizationSummary(approval.receipts, Boolean(binding)))
+    + "\nVerify exact scope with captain_user_authorization_status. Honor later restrictions and do not ask for the same approval again.");
   if (binding) {
     await recordUserRequest(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id, prompt,
       source: "UserPromptSubmit", sourceIntentId: binding.sourceIntentId, intentId,
@@ -105,8 +153,8 @@ async function captureUserContext(binding, captureSource = true) {
       ...(binding.targetBranch ? { targetBranch: binding.targetBranch } : {}),
       ...(requestKind === "goal" || requestKind === "instruction" ? { requestKind } : {}) });
     const request = await userRequestStatus(data, { projectRoot, intentId, sessionId: input.session_id });
-    contexts.push("CAPTAIN USER REQUEST: " + JSON.stringify(request)
-      + "\nRetain this original task context through supported preparation and recovery. Request evidence does not establish stopped ownership, HITL acceptance, or authority for another operation or target.");
+    contexts.push("CAPTAIN USER REQUEST: " + JSON.stringify(requestSummary(request,intentId))
+      + "\nUse captain_user_request_status for exact wording and full history before acting on partial context. Preserve ownership and target limits.");
   }
   return contexts.join("\n");
 }
@@ -211,6 +259,13 @@ if (requestSource?.parentSourceId && predecessor && !queuedBehind && !explicitRe
   const status = await userRequestStatus(data, binding);
   if (status.status === "revoked" && !activeRun && !pendingBegin && prior) {
     await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired:false, cancelledIntentId:prior.intentId });
+  }
+  if (status.status === "expressed" && prior && !activeRun && !pendingBegin) {
+    // Only a signed restart of this exact pending request can restore its Stop obligation.
+    const turn = input.session_id + "-" + input.turn_id;
+    const state = await readAuthorized(data, "turns", turn).catch(error => { if (error.code !== "ENOENT") throw error; });
+    if (state?.cancelledIntentId === prior.intentId)
+      await writeAuthorized(data, "turns", turn, { implementationRequired: true });
   }
   const instruction = status.status === "revoked"
     ? "The user cancelled this task. Stop mutations and retain the work and signed handoff."

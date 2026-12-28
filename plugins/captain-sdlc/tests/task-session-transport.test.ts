@@ -21,6 +21,11 @@ test("public MCP exposes immutable ticket selector and session interruption cont
       assert.ok(tool);
       assert.equal((tool.inputSchema.properties as any).ticket_filter.type, "string");
       assert.ok(!tool.inputSchema.required?.includes("ticket_filter"));
+      const filter = new RegExp((tool.inputSchema.properties as any).ticket_filter.pattern);
+      assert.match("node:policy.test.ts:denies a Git push", filter);
+      assert.match("Task.Focused", filter);
+      for (const malformed of ["node:../policy.test.ts:t", "node:x.test.ts:t && git push", "node:t.test.ts:.*"])
+        assert.doesNotMatch(malformed, filter);
     }
     for (const name of ["captain_bind_session_owner", "captain_session_interruption_status", "captain_recover_interrupted_session", "captain_record_session_closed"]) {
       assert.ok(listed.some(item => item.name === name), `missing public control ${name}`);

@@ -1,3 +1,4 @@
+import { focusedNodeTicket, requireFocusedGreen } from "./focused-node-ticket.js";
 import { isDeepStrictEqual } from "node:util";
 import { runReleaseIntentChecker } from "./release-intent.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -69,12 +70,20 @@ export function effectiveGateDisclosure(run) {
         gates: proofScopes(run).map(scope => ({ scope, command: run.policy.commands[scope] ?? null, artifactPath: run.policy.artifactPaths?.[bindings[scope]] ?? null }))
     };
 }
+async function iterationTicket(run, scope, requested) {
+    if (scope === "ticket" && (run.taskTicket?.filter.startsWith("node:") || requested?.startsWith("node:"))) {
+        if (run.taskTicket && requested !== undefined && requested !== run.taskTicket.filter)
+            throw new Error("the focused ticket selector is immutable once bound");
+        return focusedNodeTicket(run, requested ?? run.taskTicket.filter);
+    }
+    return taskTicketCommand(run, scope, requested);
+}
 /** Derive a task-owned scalar selector while preserving the captured policy command. */
 function taskTicketCommand(run, scope, requestedFilter) {
     const configured = run.policy.commands[scope];
     if (requestedFilter !== undefined && scope !== "ticket")
         throw new Error("ticket filter is only supported for the ticket scope");
-    if (scope !== "ticket" || (requestedFilter === undefined && !run.taskTicket))
+    if (scope !== "ticket" || (requestedFilter === undefined && (!run.taskTicket || run.taskTicket.filter.startsWith("node:"))))
         return { command: configured };
     if (run.profile !== "low" || run.policy.profile !== "low")
         throw new Error("task ticket filters are supported only by the LOW profile");
@@ -1456,7 +1465,7 @@ export class LifecycleStore {
             throw new Error("red test must use the trusted ticket command");
         if (run.mutationOperation)
             throw new Error("An authorized worktree operation is in progress. Finish it before running Red.");
-        const selected = taskTicketCommand(run, "ticket", ticketFilter);
+        const selected = await iterationTicket(run, "ticket", ticketFilter);
         const roots = run.policy.dependencyPreparation?.npmPackageRoots ?? [];
         return this.withOutputProducer(run, async (authority, assertOwner) => {
             const current = run;
@@ -1476,7 +1485,7 @@ export class LifecycleStore {
                     throw error;
                 }
             }
-            const { result, storageIssue } = await this.runOutputScope(current, "ticket", selected.command, () => this.runner(selected.command, current.worktreePath), authority);
+            const { result, storageIssue } = await this.runOutputScope(current, "ticket", selected.command, selected.execute ?? (() => this.runner(selected.command, current.worktreePath)), authority);
             await assertOwner();
             const red = current.policy.redGate;
             if (this.probe)
@@ -1629,6 +1638,8 @@ export class LifecycleStore {
         this.phase(run, "implement");
         await assertDocumentationScope(run);
         const requestSha256 = commitRequestSha256(request);
+        if (request.final)
+            await requireFocusedGreen(run);
         if (run.preparedCommit && !run.commitOperation)
             throw new Error("signed prepared commit has no operation lease ownership");
         if (run.commitOperation) {
@@ -1922,6 +1933,8 @@ export class LifecycleStore {
         const run = await this.run(intentId);
         this.phase(run, "implement");
         await assertDocumentationScope(run, commit.head);
+        if (final)
+            await requireFocusedGreen(run);
         const operation = run.commitOperation;
         if (run.targetBranch && (!run.preparedCommit || !operation) && !authorizedRecovery)
             throw new Error("governed target commits require signed prepared operation ownership");
@@ -2038,14 +2051,14 @@ export class LifecycleStore {
         const command = run.policy.commands[scope];
         if (!command || !checkpointScope(scope))
             throw new Error("iteration check must be a trusted implementation scope");
-        const selected = taskTicketCommand(run, scope, ticketFilter);
+        const selected = await iterationTicket(run, scope, ticketFilter);
         if (this.probe)
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
-        const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command, () => this.runner(selected.command, run.worktreePath), authority));
+        const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command, selected.execute ?? (() => this.runner(selected.command, run.worktreePath)), authority));
         if (this.probe)
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
         await assertDocumentationScope(run);
-        const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+        const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.execute ? { outputSha256: digest(result.stdout + "\n" + result.stderr) } : {}), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
         const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
         return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
     }
@@ -2142,6 +2155,8 @@ export class LifecycleStore {
     async prove(intentId) {
         await this.assertFrozenScope(intentId);
         let run = await this.run(intentId);
+        if (run.phase === "implement" || run.phase === "prove")
+            await requireFocusedGreen(run);
         if (isPendingPlanReview(run)) {
             await this.releaseSettledProofProducer(run, digest("worktree-mutation\0" + run.runId));
             if (!this.probe || !run.committedState)

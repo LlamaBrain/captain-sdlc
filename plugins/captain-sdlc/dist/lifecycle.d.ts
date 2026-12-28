@@ -691,7 +691,7 @@ export declare class LifecycleStore {
         runId: string;
         sessionId: string;
         status: "paused" | "green";
-        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
         owner: {
             pid?: number | undefined;
             host?: string | undefined;
@@ -706,7 +706,7 @@ export declare class LifecycleStore {
         runId: string;
         sessionId: string;
         status: "running" | "red";
-        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
         owner: {
             pid?: number | undefined;
             host?: string | undefined;
@@ -752,7 +752,7 @@ export declare class LifecycleStore {
             sessionId: string;
             turnId: string;
             status: "paused" | "running" | "green" | "red";
-            phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+            phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
             worktreePath: string;
             branch: string;
             projectRoot: string;

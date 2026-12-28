@@ -173,3 +173,14 @@ test("a release cannot claim a passed Windows budget without complete timing and
     assert.throws(()=>assertReleaseBudget({...ok,...change}),/budget/);
   assert.doesNotThrow(()=>assertReleaseBudget({version:"0.25.4"}));
 });
+
+test("qualification keeps an overrun visible instead of predicting zero remaining", async () => {
+  const { qualificationSnapshot } = await budgetHelpers();
+  const active = [{ file: "late.test.ts", startedAt: 100, expectedMs: 400 }];
+  const report = qualificationSnapshot({ workers: 2, active, pending: ["next.test.ts"],
+    pendingWeights: { "next.test.ts": 20 } }, 800);
+  assert.equal(report.estimatedRemainingMs, null);
+  assert.deepEqual(report.overdueFiles, [{ file: "late.test.ts", overrunMs: 300 }]);
+  assert.equal(qualificationSnapshot({ workers: 1, active }, 500).estimatedRemainingMs, null);
+  assert.equal(qualificationSnapshot({ workers: 1, active: [] }, 500).estimatedRemainingMs, 0);
+});

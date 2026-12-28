@@ -36,6 +36,13 @@ async function hookControl(action: "on" | "off" | "status", data: string) {
 test("DF-009 a foreign incompatible run cannot break conversation, intake or public doctor", async () => {
   const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));
   const projectRoot = await mkdtemp(path.join(tmpdir(), "captain-hook-root-"));
+  // Intake applies to enrolled repositories. The signed foreign run below is deliberately incompatible.
+  const git = (...args: string[]) => exec("git",args,{cwd:projectRoot,windowsHide:true});
+  await git("init","-q","-b","main");
+  await mkdir(path.join(projectRoot,".captain-sdlc"));
+  await writeFile(path.join(projectRoot,".captain-sdlc","codex-policy.json"),JSON.stringify(hookPolicy));
+  await git("add",".captain-sdlc/codex-policy.json");
+  await git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","Enroll fixture");
   const task = (name: string) => path.join(projectRoot, ".captain-sdlc", "worktrees", name);
   const store = await seedActive(data, projectRoot, task("old"), "old", "earlier");
   const current = await store.status("old");

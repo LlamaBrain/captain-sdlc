@@ -40,6 +40,12 @@ export declare function normalizeObservations(input: unknown[], diagnostic: Diag
         tool?: string | undefined;
         timestamp?: string | undefined;
         elapsedMs?: number | undefined;
+        counts?: {
+            passed: number;
+            failed: number;
+            skipped: number;
+            cancelled: number;
+        } | undefined;
         end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
@@ -58,12 +64,6 @@ export declare function normalizeObservations(input: unknown[], diagnostic: Diag
         resources?: {
             peakRssBytes?: number | undefined;
             cpuMs?: number | undefined;
-        } | undefined;
-        counts?: {
-            passed: number;
-            failed: number;
-            skipped: number;
-            cancelled: number;
         } | undefined;
     } | {
         id: string;
@@ -197,6 +197,12 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
             tool?: string | undefined;
             timestamp?: string | undefined;
             elapsedMs?: number | undefined;
+            counts?: {
+                passed: number;
+                failed: number;
+                skipped: number;
+                cancelled: number;
+            } | undefined;
             end?: string | undefined;
             parentId?: string | undefined;
             dependsOn?: string[] | undefined;
@@ -215,12 +221,6 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
             resources?: {
                 peakRssBytes?: number | undefined;
                 cpuMs?: number | undefined;
-            } | undefined;
-            counts?: {
-                passed: number;
-                failed: number;
-                skipped: number;
-                cancelled: number;
             } | undefined;
         } | {
             id: string;
@@ -384,6 +384,12 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
             tool?: string | undefined;
             timestamp?: string | undefined;
             elapsedMs?: number | undefined;
+            counts?: {
+                passed: number;
+                failed: number;
+                skipped: number;
+                cancelled: number;
+            } | undefined;
             end?: string | undefined;
             parentId?: string | undefined;
             dependsOn?: string[] | undefined;
@@ -402,12 +408,6 @@ export declare function aggregateMetrics(input: unknown[], authenticatedCaptain?
             resources?: {
                 peakRssBytes?: number | undefined;
                 cpuMs?: number | undefined;
-            } | undefined;
-            counts?: {
-                passed: number;
-                failed: number;
-                skipped: number;
-                cancelled: number;
             } | undefined;
         } | {
             id: string;

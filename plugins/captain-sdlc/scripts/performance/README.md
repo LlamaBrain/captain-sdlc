@@ -13,13 +13,16 @@ files first and default to available CPU capacity up to sixteen workers.
 only for local scheduling comparisons. Filtered development runs retain Node
 CLI selection. Non-Windows package tests default to four workers.
 
-The initial weights in `scripts/windows-package-test-order.mjs` sum top-level
-durations from the retained 0.25.4 TAP by file, with generated test names
-matched against their source loops. New files start at the median. Refresh
-weights from the next representative full run's per-file `completed` records.
-Those records include process startup and teardown. Live file progress uses
-actual worker events because TAP output can wait behind a slower file.
-Check the observed elapsed time independently of the remaining-time estimate.
+The file weights in `scripts/windows-package-test-order.mjs` use all 187
+measured worker durations from the 16-worker Windows run at `82573eb`.
+Two tests failed, so those measurements inform scheduling only. The longest
+file shifted to `lifecycle.test.ts` at 19:06. Files without a measurement
+start at the median. Refresh weights from the next representative report's
+`progress.completed` records, which include worker startup and teardown.
+Use `snapshotAt` to check the age of a progress update. The estimated tail
+is advisory. When any running file reaches its prior duration, the remaining
+time is `null` and `overdueFiles` lists the overruns. The 25-minute diagnostic
+and 30-minute deadline always use elapsed wall time.
 
 ## Isolated test timing
 

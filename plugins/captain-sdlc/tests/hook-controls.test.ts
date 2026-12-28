@@ -12,7 +12,7 @@ const all = { UserPromptSubmit: true, PreToolUse: true, Stop: true };
 async function fixture(t) {
   const data = await mkdtemp(path.join(tmpdir(), "captain-hook-state-"));
   t.after(() => rm(data, { recursive: true, force: true }));
-  const env = { ...process.env, PLUGIN_DATA: data, CAPTAIN_PLUGIN_DATA: data };
+  const env = { ...process.env, PLUGIN_DATA: data, CAPTAIN_PLUGIN_DATA: data, CODEX_PLUGIN_DATA: data };
   const launcher = process.platform === "win32" && process.env.CAPTAIN_TEST_WINDOWS_LAUNCHER === "1"
     ? path.join(root, "bin", "captain-hook.exe") : process.execPath;
   const run = (file: string, args: string[], payload = {}) =>
@@ -23,7 +23,7 @@ async function fixture(t) {
   const hook = (file: string, input = {}) => run(file, [], {
     cwd: root, session_id: "fresh", turn_id: "hello", ...input,
   });
-  return { data, state: path.join(data, "hook-control.json"), control, hook };
+  return { env, data, state: path.join(data, "hook-control.json"), control, hook };
 }
 
 test("independent maintenance preserves signed prompts, Stop and normal conversations", async t => {
@@ -86,4 +86,47 @@ test("the signed operator can isolate PreToolUse without granting global suspens
   hook("user-prompt.mjs",{prompt:"Disable Captain PreToolUse for maintenance."});
   assert.equal(off(" PreToolUse"),"");
   for(const suffix of [""," Stop"," UserPromptSubmit"," PreToolUse; git push"]) assert.match(off(suffix),/deny/);
+});
+
+test("the same explicit Codex authority controls each hook, CLI and activation", async t => {
+  const { env, data, control, hook } = await fixture(t);
+  const { authorityRoot } = await import("../scripts/release-activation.mjs");
+  env.PLUGIN_DATA = "";
+  env.CAPTAIN_PLUGIN_DATA = "";
+  env.CODEX_PLUGIN_DATA = data;
+  env.CODEX_HOME = path.join(data, "unused-profile");
+  assert.equal(authorityRoot(env), data);
+  assert.equal(control("off", "PreToolUse").hooks.PreToolUse, false);
+  assert.equal(hook("mutation-gate.mjs", { tool_name: "exec_command", tool_input: { cmd: "git push" } }), "");
+  assert.match(hook("user-prompt.mjs", { prompt: "What is the status?" }), /CAPTAIN USER REQUEST SOURCE/);
+  await writeAuthorized(data, "turns", "fresh-pending", { implementationRequired: true });
+  assert.equal(JSON.parse(hook("completion-gate.mjs", { turn_id: "pending" })).decision, "block");
+  env.PLUGIN_DATA = path.join(data, "other");
+  assert.throws(() => authorityRoot(env), /conflict/i);
+  assert.throws(() => control("off"), /conflict/i);
+  assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "src/server.ts"], { cwd: root, env,
+    input: "", windowsHide: true, stdio: "pipe" }), /Conflicting Captain data directories/);
+  assert.equal(hook("mutation-gate.mjs", { tool_name: "exec_command", tool_input: { cmd: "git status --short" } }), "");
+  const denied = JSON.parse(hook("mutation-gate.mjs", { tool_name: "exec_command", tool_input: { cmd: "git push" } }));
+  assert.equal(denied.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /conflict/i);
+  assert.equal(JSON.parse(hook("completion-gate.mjs")).decision, "block");
+  assert.match(hook("user-prompt.mjs", { prompt: "Implement an amendment" }), /conflict/i);
+  env.PLUGIN_DATA = data;
+  assert.deepEqual(control("status").hooks, { ...all, PreToolUse: false });
+});
+
+test("contradictory records cannot suppress enforcement or count as verified control", async t => {
+  const { state, control, hook } = await fixture(t);
+  for (const record of [
+    { schemaVersion: 1, enabled: false, hooks: all },
+    { schemaVersion: 2, enabled: true, hooks: { ...all, PreToolUse: false } },
+    { schemaVersion: 2, hooks: { ...all, PreToolUse: false, Typo: true } },
+    { schemaVersion: 1, enabled: false, updatedAt: 0 },
+  ]) {
+    await writeFile(state, JSON.stringify(record));
+    assert.throws(() => control("status"), /Invalid Captain hook-control/);
+    const denied = JSON.parse(hook("mutation-gate.mjs", { tool_name: "exec_command", tool_input: { cmd: "git push" } }));
+    assert.equal(denied.hookSpecificOutput.permissionDecision, "deny");
+  }
 });

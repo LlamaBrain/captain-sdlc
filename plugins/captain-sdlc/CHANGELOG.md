@@ -15,6 +15,9 @@
 
 ### Fixed
 
+- Retain task amendments and enforce withdrawals, explicit restart and ownership across hooks and MCP (v0.25.6).
+- Bind focused Node Red and Green to one assertion and schedule Windows qualification using measured file times (v0.25.6).
+- Resolve hook and service profiles consistently and distinguish unenrolled directories from failed repository probes (v0.25.6).
 - Preserve individual signed instructions, approvals and revocations during active work and recovery (v0.25.5).
 - Classify development and inspection before checking mutation authority, isolate hook controls and report partially enabled connections (v0.25.5).
 - Bound Windows qualification to 30 minutes, retain failed-gate evidence and schedule the full package suite once per release ticket (v0.25.5).

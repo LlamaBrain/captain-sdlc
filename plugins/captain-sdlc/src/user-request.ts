@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { shortImplementationScope } from "./intent.js";
-import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
+import { putAuthorizedOnceExact, readAuthorizedBatchReadOnly, readAuthorizedReadOnly } from "./authority.js";
 import { git } from "./workspace.js";
 
 export type UserRequestInput = {
@@ -113,7 +113,7 @@ const continuation = /^(?:please\s+)?(?:do it|do that|go ahead|continue|resume(?
 const explicitApproval = /^(?:(?:i\s+)?(?:approve|authorize)(?:\s+(?:it|this|this task|the task|that|again))*(?:[.!]\s*(?:do it|continue|go ahead))?|approved)[.!]*$/i;
 const revocation = /^(?:(?:please\s+)?(?:stop|cancel)\s+(?:it|this|that|working|(?:(?:all|the|this) )?(?:task|work|implementation))\b|(?:i\s+)?revoke\s+(?:the\s+)?(?:approval|consent|authorization)\b|(?:do not|don't)\s+(?:(?:continue|resume|proceed)\b|do\s+(?:it|that|this task|the task|the same task)\b))/i;
 const operationRestriction = /^(?:please\s+)?(?:(?:do not|don't|stop|cancel)\s+(?:(?:do|perform)\s+(?:a|the)\s+)?|(?:i\s+)?revoke\s+(?:the\s+)?)(commit(?:ting)?|merg(?:e|ing)|push(?:ing)?|publish(?:ing)?)\b/i;
-const explicitAgain = /^(?:(?:please\s+)?(?:do|perform|execute|resume)\s+(?:it|this task|the task|the same task)\s+again)[.!]*$/i;
+const explicitAgain = /^(?:(?:please\s+)?restart (?:this task|the task|the same task)[.!]*$|(?:(?:please\s+)?(?:do|perform|execute|resume)\s+(?:it|this task|the task|the same task)\s+again)[.!]*$)/i;
 
 function soleOperation(lines: string[]): string | undefined {
   const meaningful = lines.map(cleanLine).filter(Boolean);
@@ -122,10 +122,10 @@ function soleOperation(lines: string[]): string | undefined {
 }
 const baseOperation = (value: string) => value.toLowerCase().replace(/committing$/, "commit").replace(/merging$/, "merge").replace(/pushing$/, "push").replace(/publishing$/, "publish");
 const discussion = /^(?:if\b|when i (?:say|ask)\b|one idea\b|it (?:would|could|might)\b|explain\b|what\b|why\b|should\b|for discussion\b|hypothetically\b)/i;
-const cleanLine = (line: string) => line.trim().replace(/^(?:[-*+]\s+|[0-9]+[.)]\s+)/, "");
+const cleanLine = (line: string) => line.trim().replace(/\bdon\u2019t\b/gi,"don't").replace(/^(?:[-*+]\s+|[0-9]+[.)]\s+)/, "");
 
 export function requestsTaskCancellation(prompt: string): boolean {
-  return objectiveCandidates(prompt).map(cleanLine).some(line => revocation.test(line) || /^(?:please\\s+)?(?:stop|cancel)[.!]*$/i.test(line));
+  return objectiveCandidates(prompt).map(cleanLine).some(line => revocation.test(line) || /^(?:please\s+)?(?:stop|cancel)[.!]*$/i.test(line));
 }
 
 // A held session is context, not a request to resume on every conversational turn.
@@ -146,7 +146,9 @@ function classify(input: UserRequestInput, candidates: string[], history: UserRe
   if (meaningful.some(line => revocation.test(line) || /^(?:please\s+)?(?:stop|cancel)[.!]*$/i.test(line)))
     return { decision: "revoked", ...inherited };
   const restrictions = meaningful.map(line => operationRestriction.exec(line)).filter((match): match is RegExpExecArray => Boolean(match));
-  if (restrictions.length) {
+  // A task and a veto on a different operation are independently actionable.
+  const repair = meaningful.some(line=>/^(?:please\s+)?(?:fix|repair|implement)\s+\S/i.test(line) && !line.endsWith("?"));
+  if (restrictions.length && !repair) {
     const operation = original && soleOperation(original.objectiveLines);
     return { decision: operation && restrictions.some(match => baseOperation(match[1]) === operation) ? "revoked" : "unclear", ...inherited };
   }
@@ -210,14 +212,15 @@ function assertReceipt(receipt: UserRequestReceipt, id: string) {
   }
 }
 
-async function readReceipts(data: string): Promise<UserRequestReceipt[]> {
+async function readReceipts(data: string, intentId?: string): Promise<UserRequestReceipt[]> {
   let names: string[];
   try { names = await readdir(path.join(data, bucket)); }
   catch (error: any) { if (error.code === "ENOENT") return []; throw error; }
   const receipts: UserRequestReceipt[] = [];
-  for (const name of names.filter(value => /^[a-f0-9]{64}\.json$/.test(value))) {
-    const id = name.slice(0, -5), receipt = await readAuthorizedReadOnly<UserRequestReceipt>(data, bucket, id);
-    assertReceipt(receipt, id); receipts.push(receipt);
+  const ids = names.filter(value => /^[a-f0-9]{64}\.json$/.test(value)).map(name => name.slice(0, -5));
+  for await (const { id, payload: receipt } of readAuthorizedBatchReadOnly<UserRequestReceipt>(data, bucket, ids)) {
+    assertReceipt(receipt, id);
+    if (intentId === undefined || receipt.intentId === intentId) receipts.push(receipt);
   }
   receipts.sort((left, right) => sourceTime(left) - sourceTime(right)
     // Ambiguous simultaneous source events cannot silently override a revocation.
@@ -280,7 +283,7 @@ export async function userRequestStatus(data: string, query: UserRequestQuery): 
   if (query.expectedScopeSha256 !== undefined && !/^[a-f0-9]{64}$/i.test(query.expectedScopeSha256)) throw new Error("Expected user request scope digest is invalid");
   const missing: UserRequestStatus = { status: "missing", receipts: [], objectiveLines: [],
     reason: "No source evidence for this exact task and caller; legacy conversation authority remains relevant", guidance };
-  const candidates = (await readReceipts(data)).filter(receipt => receipt.intentId === query.intentId);
+  const candidates = await readReceipts(data, query.intentId);
   // A legacy run without receipts remains usable even when its historical checkout is unavailable.
   if (!candidates.length || (query.sessionId !== undefined && !candidates.some(receipt => receipt.sessionId === query.sessionId))) return missing;
   const scope = await repositoryScope(query.projectRoot);

@@ -2,10 +2,13 @@
 import { nextInstruction } from "../dist/instruction-queue.js";
 import { readAuthorized } from "../dist/authority.js";
 import { latestRun, validPermit, permitDiagnostic } from "./authoritative-state.mjs";
-import { hooksEnabled } from "./hook-control.mjs";
+import { authorityRoot, hooksEnabled } from "./hook-control.mjs";
 import { repositoryUsesLowStrictness, verifyLowStrictCompletion } from "./governed-repository.mjs";
 let raw = ""; for await (const chunk of process.stdin) raw += chunk;
-const input = JSON.parse(raw || "{}"), data = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA; if (!data) process.exit(0);
+const input = JSON.parse(raw || "{}");
+let data;
+try { data = authorityRoot(); }
+catch (error) { blocked(error.message); process.exit(0); }
 if (!await hooksEnabled(data, "Stop")) process.exit(0);
 if (await repositoryUsesLowStrictness(input.cwd || process.cwd())) {
   let turn; try { turn = await readAuthorized(data, "turns", `${input.session_id}-${input.turn_id}`); } catch { process.exit(0); }

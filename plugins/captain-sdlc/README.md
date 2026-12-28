@@ -384,7 +384,9 @@ diagnostic.
 
 ## Ticket selection and interrupted clients
 
-A LOW task may pass `ticket_filter` to `captain_record_red`. Captain changes only the single literal `-TestFilter` argument in the captured trusted runner, binds the actual command and policy digest to the run, and reuses that binding for green ticket checks. Captured policy and final Build gates remain unchanged. Other profiles and arbitrary command overrides remain unsupported.
+A LOW task may pass `ticket_filter` to `captain_record_red`. Captain changes only the single literal `-TestFilter` argument in the captured trusted runner, binds the actual command and policy digest to the run, and reuses that binding for green ticket checks. Captured policy and final Build gates remain unchanged. Arbitrary command overrides remain unsupported.
+
+For Captain feature work using the captured `npm --prefix plugins/captain-sdlc test` ticket, pass `ticket_filter` such as `node:policy.test.ts:denies a Git push` to `captain_record_red`. Use a regular file in the package tests directory and one exact top-level test title. Captain binds the file bytes, command and title. Only a matching assertion failure establishes Red. Use `captain_run_check` with scope `ticket` for Green. Keep the selected test unchanged. A missing test, infrastructure error, timeout or unrelated failure cannot count. This selection never narrows final proof.
 
 A client close or crash preserves the same run, phase, worktree, unfinished work, frozen scope and evidence. A resume adapter first selects only the matching signed repository/task, then resumes its retained checkout. It never allocates a replacement because a session ended.
 

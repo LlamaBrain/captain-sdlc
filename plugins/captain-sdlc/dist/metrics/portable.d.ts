@@ -481,6 +481,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         tool?: string | undefined;
         timestamp?: string | undefined;
         elapsedMs?: number | undefined;
+        counts?: {
+            passed: number;
+            failed: number;
+            skipped: number;
+            cancelled: number;
+        } | undefined;
         end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
@@ -499,12 +505,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         resources?: {
             peakRssBytes?: number | undefined;
             cpuMs?: number | undefined;
-        } | undefined;
-        counts?: {
-            passed: number;
-            failed: number;
-            skipped: number;
-            cancelled: number;
         } | undefined;
     } | {
         id: string;
@@ -622,6 +622,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         tool?: string | undefined;
         timestamp?: string | undefined;
         elapsedMs?: number | undefined;
+        counts?: {
+            passed: number;
+            failed: number;
+            skipped: number;
+            cancelled: number;
+        } | undefined;
         end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
@@ -640,12 +646,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         resources?: {
             peakRssBytes?: number | undefined;
             cpuMs?: number | undefined;
-        } | undefined;
-        counts?: {
-            passed: number;
-            failed: number;
-            skipped: number;
-            cancelled: number;
         } | undefined;
     } | {
         id: string;
@@ -780,6 +780,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 tool?: string | undefined;
                 timestamp?: string | undefined;
                 elapsedMs?: number | undefined;
+                counts?: {
+                    passed: number;
+                    failed: number;
+                    skipped: number;
+                    cancelled: number;
+                } | undefined;
                 end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
@@ -798,12 +804,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 resources?: {
                     peakRssBytes?: number | undefined;
                     cpuMs?: number | undefined;
-                } | undefined;
-                counts?: {
-                    passed: number;
-                    failed: number;
-                    skipped: number;
-                    cancelled: number;
                 } | undefined;
             } | {
                 id: string;
@@ -967,6 +967,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 tool?: string | undefined;
                 timestamp?: string | undefined;
                 elapsedMs?: number | undefined;
+                counts?: {
+                    passed: number;
+                    failed: number;
+                    skipped: number;
+                    cancelled: number;
+                } | undefined;
                 end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
@@ -985,12 +991,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 resources?: {
                     peakRssBytes?: number | undefined;
                     cpuMs?: number | undefined;
-                } | undefined;
-                counts?: {
-                    passed: number;
-                    failed: number;
-                    skipped: number;
-                    cancelled: number;
                 } | undefined;
             } | {
                 id: string;
@@ -1324,6 +1324,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         tool?: string | undefined;
         timestamp?: string | undefined;
         elapsedMs?: number | undefined;
+        counts?: {
+            passed: number;
+            failed: number;
+            skipped: number;
+            cancelled: number;
+        } | undefined;
         end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
@@ -1342,12 +1348,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         resources?: {
             peakRssBytes?: number | undefined;
             cpuMs?: number | undefined;
-        } | undefined;
-        counts?: {
-            passed: number;
-            failed: number;
-            skipped: number;
-            cancelled: number;
         } | undefined;
     } | {
         id: string;
@@ -1465,6 +1465,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         tool?: string | undefined;
         timestamp?: string | undefined;
         elapsedMs?: number | undefined;
+        counts?: {
+            passed: number;
+            failed: number;
+            skipped: number;
+            cancelled: number;
+        } | undefined;
         end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
@@ -1483,12 +1489,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         resources?: {
             peakRssBytes?: number | undefined;
             cpuMs?: number | undefined;
-        } | undefined;
-        counts?: {
-            passed: number;
-            failed: number;
-            skipped: number;
-            cancelled: number;
         } | undefined;
     } | {
         id: string;
@@ -1623,6 +1623,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 tool?: string | undefined;
                 timestamp?: string | undefined;
                 elapsedMs?: number | undefined;
+                counts?: {
+                    passed: number;
+                    failed: number;
+                    skipped: number;
+                    cancelled: number;
+                } | undefined;
                 end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
@@ -1641,12 +1647,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 resources?: {
                     peakRssBytes?: number | undefined;
                     cpuMs?: number | undefined;
-                } | undefined;
-                counts?: {
-                    passed: number;
-                    failed: number;
-                    skipped: number;
-                    cancelled: number;
                 } | undefined;
             } | {
                 id: string;
@@ -1810,6 +1810,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 tool?: string | undefined;
                 timestamp?: string | undefined;
                 elapsedMs?: number | undefined;
+                counts?: {
+                    passed: number;
+                    failed: number;
+                    skipped: number;
+                    cancelled: number;
+                } | undefined;
                 end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
@@ -1828,12 +1834,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 resources?: {
                     peakRssBytes?: number | undefined;
                     cpuMs?: number | undefined;
-                } | undefined;
-                counts?: {
-                    passed: number;
-                    failed: number;
-                    skipped: number;
-                    cancelled: number;
                 } | undefined;
             } | {
                 id: string;
@@ -2167,6 +2167,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         tool?: string | undefined;
         timestamp?: string | undefined;
         elapsedMs?: number | undefined;
+        counts?: {
+            passed: number;
+            failed: number;
+            skipped: number;
+            cancelled: number;
+        } | undefined;
         end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
@@ -2185,12 +2191,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         resources?: {
             peakRssBytes?: number | undefined;
             cpuMs?: number | undefined;
-        } | undefined;
-        counts?: {
-            passed: number;
-            failed: number;
-            skipped: number;
-            cancelled: number;
         } | undefined;
     } | {
         id: string;
@@ -2308,6 +2308,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         tool?: string | undefined;
         timestamp?: string | undefined;
         elapsedMs?: number | undefined;
+        counts?: {
+            passed: number;
+            failed: number;
+            skipped: number;
+            cancelled: number;
+        } | undefined;
         end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
@@ -2326,12 +2332,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
         resources?: {
             peakRssBytes?: number | undefined;
             cpuMs?: number | undefined;
-        } | undefined;
-        counts?: {
-            passed: number;
-            failed: number;
-            skipped: number;
-            cancelled: number;
         } | undefined;
     } | {
         id: string;
@@ -2466,6 +2466,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 tool?: string | undefined;
                 timestamp?: string | undefined;
                 elapsedMs?: number | undefined;
+                counts?: {
+                    passed: number;
+                    failed: number;
+                    skipped: number;
+                    cancelled: number;
+                } | undefined;
                 end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
@@ -2484,12 +2490,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 resources?: {
                     peakRssBytes?: number | undefined;
                     cpuMs?: number | undefined;
-                } | undefined;
-                counts?: {
-                    passed: number;
-                    failed: number;
-                    skipped: number;
-                    cancelled: number;
                 } | undefined;
             } | {
                 id: string;
@@ -2653,6 +2653,12 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 tool?: string | undefined;
                 timestamp?: string | undefined;
                 elapsedMs?: number | undefined;
+                counts?: {
+                    passed: number;
+                    failed: number;
+                    skipped: number;
+                    cancelled: number;
+                } | undefined;
                 end?: string | undefined;
                 parentId?: string | undefined;
                 dependsOn?: string[] | undefined;
@@ -2671,12 +2677,6 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 resources?: {
                     peakRssBytes?: number | undefined;
                     cpuMs?: number | undefined;
-                } | undefined;
-                counts?: {
-                    passed: number;
-                    failed: number;
-                    skipped: number;
-                    cancelled: number;
                 } | undefined;
             } | {
                 id: string;

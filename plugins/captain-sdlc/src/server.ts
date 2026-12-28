@@ -7,7 +7,6 @@ import { readNativeTaskIssue } from "./configured-native-task.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { fileURLToPath } from "node:url";
-import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -232,7 +231,7 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
     if (transport === "mcp") {
       const lines = directInstructionLines(prompt);
       const start = classifyImplementationIntent(prompt) || lines.some(line => /^(?:(?:please|finally|then)\s+)*(?:initialize|create|start|make|change)\s+[^?]+$/i.test(line.trim()));
-      const continuation = lines.some(line => /^(?:please\s+)?(?:(?:resume|continue|pick up)(?:\s+[^?]+)?|do it|keep going|carry on)[.!]*$/i.test(line.trim()));
+      const continuation = lines.some(line => /^(?:please\s+)?(?:restart (?:this task|the task|the same task)|(?:resume|continue|pick up)(?:\s+[^?]+)?|do it|keep going|carry on)[.!]*$/i.test(line.trim()));
       if (!start && !(continuation && action !== "start" && (resume_of || task_id || external_task_ref)))
         throw new Error("The selected instruction does not authorize implementation. Select the authenticated task instruction or use status for inspection.");
       if (!start && action !== "resume" && !external_task_ref) action = "resume";
@@ -579,7 +578,8 @@ export async function captainAbortMerge(store: LifecycleStore, { intent_id }: { 
 export async function startCaptainMcp() {
 const loadedAt = new Date().toISOString();
 const entrySha256 = "sha256:" + createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
-const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
+const { authorityRoot } = await import(new URL("../scripts/hook-control.mjs", import.meta.url).href);
+const dataRoot: string = authorityRoot();
 const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
 const checkpointMetrics = createCheckpointObserver(process.env.CAPTAIN_METRICS_CONFIG, dataRoot);
 const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
@@ -589,7 +589,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.25.5" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.25.6" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -719,8 +719,12 @@ server.registerTool("captain_prepare_dependencies", {
     package_root: z.string().min(1).max(512),
   },
 }, async args => guarded(() => captainPrepareDependencies(store, args)));
-server.registerTool("captain_record_red", { description: "Run the trusted ticket test and require it to fail before implementation.", inputSchema: { intent_id: z.string(), ticket_filter: z.string().min(1).max(512).regex(/^[A-Za-z_][A-Za-z0-9_.]*$/).optional() } }, async ({ intent_id, ticket_filter }) => guarded(() => store.recordRed(intent_id, undefined, ticket_filter)));
-server.registerTool("captain_run_check", { description: "Run a trusted ticket/smoke/regression check during the implementation loop.", inputSchema: { intent_id: z.string(), scope: z.enum(["ticket", "feature-smoke", "affected-regression"]), ticket_filter: z.string().min(1).max(512).regex(/^[A-Za-z_][A-Za-z0-9_.]*$/).optional() } }, async ({ intent_id, scope, ticket_filter }) => guarded(() => store.runCheck(intent_id, scope, ticket_filter)));
+const iterationTicketFilter = z.string().min(1).max(512)
+  .regex(/^(?:[A-Za-z_][A-Za-z0-9_.]*|node:[A-Za-z0-9][A-Za-z0-9_-]*\.test\.ts:[A-Za-z0-9][A-Za-z0-9 _.,-]{0,239})$/)
+  .describe("LOW PowerShell selector or feature node:file.test.ts:exact test title. The signed policy selects the runner.")
+  .optional();
+server.registerTool("captain_record_red", { description: "Run the trusted ticket test and require it to fail before implementation.", inputSchema: { intent_id: z.string(), ticket_filter: iterationTicketFilter } }, async ({ intent_id, ticket_filter }) => guarded(() => store.recordRed(intent_id, undefined, ticket_filter)));
+server.registerTool("captain_run_check", { description: "Run a trusted ticket/smoke/regression check during the implementation loop.", inputSchema: { intent_id: z.string(), scope: z.enum(["ticket", "feature-smoke", "affected-regression"]), ticket_filter: iterationTicketFilter } }, async ({ intent_id, scope, ticket_filter }) => guarded(() => store.runCheck(intent_id, scope, ticket_filter)));
 server.registerTool("captain_verify_checkpoint", {
   description: "Verify the exact signed local checkpoint with a captured trusted check. An eligible checkpoint continues the existing authorized draft publication workflow. Full proof, review and integration still require their own gates.",
   inputSchema: { intent_id: z.string(), expected_head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),

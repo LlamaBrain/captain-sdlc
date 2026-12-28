@@ -206,3 +206,12 @@ test("an empty discovery and a TAP destination error produce a failed runner exi
   assert.equal(badDestination.status, 1, badDestination.stderr + badDestination.stdout);
   assert.match(badDestination.stderr, /EISDIR|EPERM|EACCES/);
 });
+
+test("duration priority reflects the measured Windows 16-worker file costs", async () => {
+  const { weight } = await import("../scripts/windows-package-test-order.mjs");
+  const longest = weight("tests/lifecycle.test.ts");
+  const previous = weight("tests/git-lfs-fastforward-recovery-checkpoints.test.ts");
+  assert.ok(longest > previous);
+  assert.ok(previous > weight("tests/unmeasured.test.ts"));
+  assert.ok(weight("tests/unmeasured.test.ts") > 0);
+});

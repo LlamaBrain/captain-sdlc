@@ -163,7 +163,7 @@ export function hookAvailability(hooks, hookPath, control) {
 
 async function captureConnected({ executable, profile, env, workspace, installed, cli }) {
   const authority = path.join(profile, "plugins/data/captain-sdlc-personal");
-  if (!samePath(authorityRoot(env), authority) || (env.PLUGIN_DATA && !samePath(env.PLUGIN_DATA, authority))) {
+  if (!samePath(authorityRoot(env), authority)) {
     throw new Error("Inherited Captain authority overrides do not match the designated Codex profile");
   }
   return withAppServer(executable, env, workspace, async ({ request, send, events }) => {
@@ -198,7 +198,9 @@ async function captureConnected({ executable, profile, env, workspace, installed
     }
     const hookPath = path.join(installed.root, "hooks/hooks.json");
     const inspectHooks = async () => {
-      const control = await readHookControl(authority);
+      let control;
+      try { control = await readHookControl(authority); }
+      catch { return { status: Object.fromEntries(hookNames.map(name => [name[0].toLowerCase() + name.slice(1), "invalid-control"])) }; }
       const { data: scopes } = await request("hooks/list", { threadId: thread.id });
       const status = hookAvailability(scopes.flatMap(scope => scope.hooks ?? []), hookPath, control);
       return { status, updatedAt: control.updatedAt };

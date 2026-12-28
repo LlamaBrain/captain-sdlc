@@ -261,6 +261,25 @@ export async function readAuthorizedReadOnly(root, bucket, id, readText = file =
         throw new Error("Captain authority tag is invalid");
     return envelope.payload;
 }
+/** Keep the key within this scan. Verify all envelopes, including unrelated
+ * entries, before a caller publishes a status result. Preserve input order. */
+export async function* readAuthorizedBatchReadOnly(root, bucket, ids, readText = file => readFile(file, "utf8")) {
+    if (!ids.length)
+        return;
+    const keyFile = path.join(root, "authority.key");
+    const keyText = await readText(keyFile, "key");
+    const initial = decodeKey(keyText);
+    const batchSize = 8;
+    for (let offset = 0; offset < ids.length; offset += batchSize) {
+        const batch = await Promise.all(ids.slice(offset, offset + batchSize).map(async (id) => ({
+            id,
+            payload: await readAuthorizedReadOnly(root, bucket, id, async (file, kind) => kind === "key" ? keyText : readText(file, kind)),
+        })));
+        yield* batch;
+    }
+    if (!timingSafeEqual(initial, decodeKey(await readText(keyFile, "key"))))
+        throw new Error("Captain authority key changed during lookup. Retry against the current authority.");
+}
 /** Inspect signed lease ownership without migration, watermark publication or recovery. */
 export async function readAuthorizedLeaseSnapshotReadOnly(root, id) {
     return inspectLeaseChain(root, id);

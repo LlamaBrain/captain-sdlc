@@ -329,7 +329,7 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
         sessionId: string;
         turnId: string;
         status: "paused" | "running" | "green" | "red";
-        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
         worktreePath: string;
         branch: string;
         projectRoot: string;

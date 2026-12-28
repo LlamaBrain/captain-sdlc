@@ -588,3 +588,41 @@ test("Unreal and Python generated exclusions require ignored roots and retain tr
   await writeFile(path.join(root,".gitignore"),exclusions.map(x=>x+"/").join("\n")+"\n");await runGit(root,"add",".gitignore");await runGit(root,"add","-f","Saved/cache.bin");await runGit(root,"commit","-m","chore: retain generated-looking authored input");head=(await runGit(root,"rev-parse","HEAD")).stdout.trim();
   await assert.rejects(loadPolicy(root,head),/tracked base/i);
 });
+
+test("private Git controls are shared for one process and only its unchanged files are retired", async t => {
+  const scratch = await mkdtemp(path.join(tmpdir(), "captain-control-test-"));
+  t.after(async () => {
+    assert.equal(path.dirname(scratch), path.resolve(tmpdir()));
+    assert.ok(path.basename(scratch).startsWith("captain-control-test-"));
+    await rm(scratch, { recursive: true, force: true });
+  });
+  const sibling = path.join(scratch, "captain-git-controls-sibling");
+  await mkdir(sibling);
+  await writeFile(path.join(sibling, "attributes"), "another process");
+  const probe = async (mode: string) => {
+    const { stdout } = await exec(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", `
+      import { git } from "./src/workspace.ts";
+      import { mkdir, rename, writeFile } from "node:fs/promises";
+      import path from "node:path";
+      import assert from "node:assert/strict";
+      const [root, attributes] = await Promise.all(["core.hooksPath", "core.attributesFile"].map(key =>
+        git(["config", "--get", key], process.cwd())));
+      assert.equal(path.dirname(root), process.env.TEMP);
+      assert.equal(attributes, path.join(root, "attributes"));
+      if (process.env.PROBE === "replaced") {
+        await rename(root, root + ".saved");
+        await mkdir(root);
+        await writeFile(attributes, "");
+      }
+      if (process.env.PROBE === "modified") await writeFile(attributes, "retained");
+      console.log(root);
+    `], { cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true,
+      env: { ...process.env, TEMP: scratch, TMP: scratch, TMPDIR: scratch, PROBE: mode } });
+    return stdout.trim();
+  };
+  const [owned, replaced, modified] = await Promise.all(["owned", "replaced", "modified"].map(probe));
+  assert.equal(await readFile(path.join(replaced, "attributes"), "utf8"), "");
+  assert.equal(await readFile(path.join(modified, "attributes"), "utf8"), "retained");
+  assert.equal(await readFile(path.join(sibling, "attributes"), "utf8"), "another process");
+  await assert.rejects(access(owned), { code: "ENOENT" });
+});

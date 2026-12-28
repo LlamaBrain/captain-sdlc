@@ -1,3 +1,4 @@
+import { focusedNodeTicket, requireFocusedGreen } from "./focused-node-ticket.js";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckpointGate } from "./metrics/checkpoint-observer.js";
 import { runReleaseIntentChecker, type ReleaseIntentChecker, type NativeCompatibilityDecision } from "./release-intent.js";
@@ -114,11 +115,20 @@ export function effectiveGateDisclosure(run: Run) {
   };
 }
 
+async function iterationTicket(run: Run, scope: string, requested?: string): Promise<{command:string; binding?:TaskTicket; execute?:() => Promise<GateResult>}> {
+  if (scope === "ticket" && (run.taskTicket?.filter.startsWith("node:") || requested?.startsWith("node:"))) {
+    if (run.taskTicket && requested !== undefined && requested !== run.taskTicket.filter)
+      throw new Error("the focused ticket selector is immutable once bound");
+    return focusedNodeTicket(run, requested ?? run.taskTicket!.filter);
+  }
+  return taskTicketCommand(run, scope, requested);
+}
+
 /** Derive a task-owned scalar selector while preserving the captured policy command. */
 function taskTicketCommand(run: Run, scope: string, requestedFilter?: string): { command: string; binding?: TaskTicket } {
   const configured = run.policy.commands[scope];
   if (requestedFilter !== undefined && scope !== "ticket") throw new Error("ticket filter is only supported for the ticket scope");
-  if (scope !== "ticket" || (requestedFilter === undefined && !run.taskTicket)) return { command: configured };
+  if (scope !== "ticket" || (requestedFilter === undefined && (!run.taskTicket || run.taskTicket.filter.startsWith("node:")))) return { command: configured };
   if (run.profile !== "low" || run.policy.profile !== "low") throw new Error("task ticket filters are supported only by the LOW profile");
   const filter = requestedFilter ?? run.taskTicket!.filter;
   if (typeof filter !== "string" || filter.length > 512 || !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(filter)) throw new Error("ticket filter must be one bounded ASCII namespace, class, or method selector");
@@ -1145,7 +1155,7 @@ export class LifecycleStore {
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     if (!configured || (command && command !== configured)) throw new Error("red test must use the trusted ticket command");
     if (run.mutationOperation) throw new Error("An authorized worktree operation is in progress. Finish it before running Red.");
-    const selected = taskTicketCommand(run, "ticket", ticketFilter);
+    const selected = await iterationTicket(run, "ticket", ticketFilter);
     const roots = run.policy.dependencyPreparation?.npmPackageRoots ?? [];
     return this.withOutputProducer(run, async (authority, assertOwner) => {
       const current = run;
@@ -1165,7 +1175,7 @@ export class LifecycleStore {
         }
       }
       const { result, storageIssue } = await this.runOutputScope(current, "ticket", selected.command,
-        () => this.runner(selected.command, current.worktreePath), authority);
+        selected.execute ?? (() => this.runner(selected.command, current.worktreePath)), authority);
       await assertOwner();
       const red = current.policy.redGate;
       if (this.probe) this.assertWorktreeBinding(current, await this.probe(current.worktreePath, current.policy), this.expectedHead(current));
@@ -1254,6 +1264,7 @@ export class LifecycleStore {
   async reserveCommitOperation(intentId: string, request: CommitOperationRequest): Promise<CommitOperation> {
     await this.assertFrozenScope(intentId);
     let run = await this.run(intentId); this.phase(run, "implement"); await assertDocumentationScope(run); const requestSha256 = commitRequestSha256(request);
+    if (request.final) await requireFocusedGreen(run);
     if (run.preparedCommit && !run.commitOperation) throw new Error("signed prepared commit has no operation lease ownership");
     if (run.commitOperation) { if (run.commitOperation.requestSha256 !== requestSha256) throw new Error("another Captain commit operation is already active for this run"); return run.commitOperation; }
     const leaseId = digest(`prepared-commit\0${run.runId}`); let stale: any;
@@ -1474,6 +1485,7 @@ export class LifecycleStore {
     await this.assertFrozenScope(intentId);
     const run = await this.run(intentId); this.phase(run, "implement");
     await assertDocumentationScope(run, commit.head);
+    if (final) await requireFocusedGreen(run);
     const operation = run.commitOperation;
     if (run.targetBranch && (!run.preparedCommit || !operation) && !authorizedRecovery) throw new Error("governed target commits require signed prepared operation ownership");
     if (run.preparedCommit && !operation) throw new Error("signed prepared commit has no operation lease ownership");
@@ -1537,13 +1549,13 @@ export class LifecycleStore {
     if (run.preparedCommit) throw new Error("prepared commit recovery must complete before iteration checks");
     await assertDocumentationScope(run);
     const command = run.policy.commands[scope]; if (!command || !checkpointScope(scope)) throw new Error("iteration check must be a trusted implementation scope");
-    const selected = taskTicketCommand(run, scope, ticketFilter);
+    const selected = await iterationTicket(run, scope, ticketFilter);
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command,
-      () => this.runner(selected.command, run.worktreePath), authority));
+      selected.execute ?? (() => this.runner(selected.command, run.worktreePath)), authority));
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     await assertDocumentationScope(run);
-    const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+    const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.execute ? { outputSha256: digest(result.stdout + "\n" + result.stderr) } : {}), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
     const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
     return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
   }
@@ -1634,6 +1646,7 @@ export class LifecycleStore {
   async prove(intentId: string): Promise<Run> {
     await this.assertFrozenScope(intentId);
     let run = await this.run(intentId);
+    if (run.phase === "implement" || run.phase === "prove") await requireFocusedGreen(run);
     if (isPendingPlanReview(run)) {
       await this.releaseSettledProofProducer(run, digest("worktree-mutation\0" + run.runId));
       if (!this.probe || !run.committedState) throw new Error("HITL requires recorded source proof");

@@ -59,10 +59,15 @@ export function qualificationSnapshot(progress = {}, epoch = Date.now()) {
     lane.ms += progress.pendingWeights?.[file] ?? 0;
     lane.files.push(file);
   }
+  // An active file past its estimate has no defensible time remaining.
+  // Name it explicitly, including while there is work queued on other lanes.
+  const overdueFiles = active.flatMap(({ file, expectedMs }, index) =>
+    activeElapsedMs[index] >= expectedMs ? [{ file, overrunMs: activeElapsedMs[index] - expectedMs }] : []);
   const tail = lanes.sort((a, b) => b.ms - a.ms)[0];
   return {
     workers, counts, pending, active, activeElapsedMs,
-    estimatedRemainingMs: tail?.ms ?? estimatedRemainingMs,
+    overdueFiles,
+    estimatedRemainingMs: overdueFiles.length ? null : tail?.ms ?? estimatedRemainingMs,
     estimatedCriticalPath: tail?.files ?? [],
     completedFiles: completed.length,
     slowest: [...completed].sort((a, b) => b.durationMs - a.durationMs).slice(0, 10),

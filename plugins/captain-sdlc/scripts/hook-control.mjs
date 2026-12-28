@@ -7,15 +7,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const hookNames = Object.freeze(["UserPromptSubmit", "PreToolUse", "Stop"]);
 
 export function authorityRoot(env = process.env) {
-  return path.resolve(env.CAPTAIN_PLUGIN_DATA || env.CODEX_PLUGIN_DATA || env.PLUGIN_DATA ||
-    path.join(env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins/data/captain-sdlc-personal"));
+  const roots = [env.CAPTAIN_PLUGIN_DATA, env.CODEX_PLUGIN_DATA, env.PLUGIN_DATA].filter(Boolean).map(value => path.resolve(value));
+  if (roots.some(root => path.relative(roots[0], root) !== "")) {
+    throw new Error("Conflicting Captain data directories. Align CAPTAIN_PLUGIN_DATA, CODEX_PLUGIN_DATA and PLUGIN_DATA with the authorized profile before changing state.");
+  }
+  return roots[0] ?? path.resolve(env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins/data/captain-sdlc-personal");
 }
 
 function settings(record) {
-  if (record === undefined || (record?.schemaVersion === 1 && typeof record.enabled === "boolean")) {
+  const valid = record && (record.updatedAt === undefined || (typeof record.updatedAt === "string" && Number.isFinite(Date.parse(record.updatedAt)))) &&
+    Object.keys(record).every(key => ["schemaVersion", "updatedAt", record.schemaVersion === 1 ? "enabled" : "hooks"].includes(key));
+  if (record === undefined || (valid && record.schemaVersion === 1 && typeof record.enabled === "boolean")) {
     return Object.fromEntries(hookNames.map(event => [event, record?.enabled !== false]));
   }
-  if (record?.schemaVersion === 2 && hookNames.every(event => typeof record.hooks?.[event] === "boolean")) {
+  if (valid && record.schemaVersion === 2 && Object.keys(record.hooks ?? {}).length === hookNames.length && hookNames.every(event => typeof record.hooks?.[event] === "boolean")) {
     return Object.fromEntries(hookNames.map(event => [event, record.hooks[event]]));
   }
   throw new Error("Invalid Captain hook-control.json. Inspect the control file and restore a valid configuration.");
@@ -25,7 +30,9 @@ export async function readHookControl(data) {
   const raw = await readFile(path.join(data, "hook-control.json"), "utf8").catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
-  const record = raw === undefined ? undefined : JSON.parse(raw);
+  let record;
+  try { record = raw === undefined ? undefined : JSON.parse(raw); }
+  catch { throw new Error("Invalid Captain hook-control.json. Restore the authorized configuration or use hook-control.mjs on to restore all hooks."); }
   const hooks = settings(record);
   return { enabled: Object.values(hooks).every(Boolean), hooks, updatedAt: record?.updatedAt };
 }
@@ -72,9 +79,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   const cache = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins/cache/personal/captain-sdlc");
   const installed = path.dirname(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")) === cache;
-  const dataRoot = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA ||
-    (action === "status" || installed ? authorityRoot() : undefined);
-  if (!dataRoot) throw new Error("Select the authorized PLUGIN_DATA directory before changing hook state");
+  const dataRoot = authorityRoot();
+  if (action !== "status" && !installed && !(process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA)) throw new Error("Select the authorized PLUGIN_DATA directory before changing hook state");
   if (action !== "status") await change(dataRoot, event, action === "on");
   const state = await readHookControl(dataRoot);
   if (event) state.selected = { event, enabled: state.hooks[event] };

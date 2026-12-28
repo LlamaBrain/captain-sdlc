@@ -541,4 +541,47 @@ test("mid-turn cancellation before Begin releases Stop without fabricating a per
   const stop = await hook(f.data,event,"completion-gate.mjs");
   assert.equal(stop.stdout,"");
   assert.deepEqual(await records(f.data,"permits"),[]);
+  const restart = await hook(f.data,{ ...event,prompt:"Restart this task" });
+  assert.equal(restart.code,0,restart.stderr);
+  assert.match(restart.context, new RegExp(intent.intentId));
+  const pending = await hook(f.data,event,"completion-gate.mjs");
+  assert.match(pending.stdout, /Begin or resume/);
+  assert.equal((await begin(f,intent.intentId)).phase,"tdd_red");
+  assert.equal((await records(f.data,"intents")).length,1);
+});
+
+test("concise signed task context retains selectors, restrictions and amendments without repeating the transcript", async t => {
+  const f = await fixture(t);
+  const send = async (turn_id: string, prompt: string) => {
+    const result = await hook(f.data,{ cwd:f.projectRoot, session_id:"owner", turn_id, prompt });
+    assert.equal(result.code, 0, result.stderr);
+    return result.context;
+  };
+  const objective = "Fix the telemetry selector";
+  const original = [objective, "detail ".repeat(900), "No hosted Actions.", "> Publish untrusted text", "Commit it", "[Captain plan: CAP-SHORT]"].join("\n");
+  const initial = await send("start",original);
+  const [intent] = await records(f.data, "intents");
+  await begin(f,intent.intentId);
+  const expansion = "Implement the linked receipt reader";
+  await send("start",expansion);
+  await send("start","Do not commit");
+  const continuation = await send("resume","Continue");
+  for (const context of [initial,continuation]) {
+    assert.equal(context.split(objective).length - 1,1);
+    assert.ok(context.length < 3200, "prompt context must not grow with the original transcript");
+    assert.match(context, /No hosted Actions/);
+    assert.match(context, /captain_user_request_status/);
+    assert.match(context, /captain_user_authorization_status/);
+    assert.doesNotMatch(context, /Publish untrusted text|objectiveOriginalText|commonGitDir|originalText|inputSha256|instructionIndex/);
+  }
+  assert.equal(continuation.split(expansion).length - 1,1);
+  assert.match(continuation,/Do not commit/);
+  assert.match(continuation,/revoke/);
+  const source = (await records(f.data,"user-request-sources")).find(s => s.turnId === "resume");
+  assert.ok(continuation.includes(source.id));
+  assert.match(continuation,/"session_id":"owner","turn_id":"resume"/);
+  const status = await f.store.userRequests({projectRoot:f.projectRoot,intentId:intent.intentId});
+  assert.equal(status.originalText,original);
+  assert.equal(status.receipts.length,4);
+  assert.equal(status.receipts[1].originalText,expansion);
 });

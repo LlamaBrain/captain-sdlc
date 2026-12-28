@@ -293,6 +293,12 @@ export declare function analyzeHostedActions(snapshot: HostedActionsSnapshot, in
         tool?: string | undefined;
         timestamp?: string | undefined;
         elapsedMs?: number | undefined;
+        counts?: {
+            passed: number;
+            failed: number;
+            skipped: number;
+            cancelled: number;
+        } | undefined;
         end?: string | undefined;
         parentId?: string | undefined;
         dependsOn?: string[] | undefined;
@@ -311,12 +317,6 @@ export declare function analyzeHostedActions(snapshot: HostedActionsSnapshot, in
         resources?: {
             peakRssBytes?: number | undefined;
             cpuMs?: number | undefined;
-        } | undefined;
-        counts?: {
-            passed: number;
-            failed: number;
-            skipped: number;
-            cancelled: number;
         } | undefined;
     } | {
         id: string;

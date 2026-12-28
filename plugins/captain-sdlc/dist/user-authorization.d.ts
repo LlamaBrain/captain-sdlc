@@ -74,7 +74,6 @@ export type AuthorizationQuery = {
     externalRetirement?: ExternalRetirementSelection;
     issueProgressDigest?: string;
 };
-/** Only the user's own instruction lines can affect either task scope or operation consent. */
 export declare function directInstructionLines(prompt: string): string[];
 export declare function parseUserAuthorizations(prompt: string): UserAuthorization[];
 export declare function recordUserAuthorizations(data: string, input: RecordInput): Promise<AuthorizationReceipt[]>;

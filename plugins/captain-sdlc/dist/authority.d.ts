@@ -19,6 +19,12 @@ export declare function releaseAuthorizedLease(root: string, id: string, intentI
 export declare function releaseAuthorizedLeaseAtGeneration(root: string, id: string, intentId: string, leaseToken: string, expectedRevision: number, resourceGeneration: string): Promise<void>;
 /** Authenticate existing evidence without bootstrapping keys or checkpoints. */
 export declare function readAuthorizedReadOnly<T>(root: string, bucket: string, id: string, readText?: (file: string, kind: "key" | "envelope") => Promise<string>): Promise<T>;
+/** Keep the key within this scan. Verify all envelopes, including unrelated
+ * entries, before a caller publishes a status result. Preserve input order. */
+export declare function readAuthorizedBatchReadOnly<T>(root: string, bucket: string, ids: readonly string[], readText?: (file: string, kind: "key" | "envelope") => Promise<string>): AsyncGenerator<{
+    id: string;
+    payload: T;
+}>;
 /** Inspect signed lease ownership without migration, watermark publication or recovery. */
 export declare function readAuthorizedLeaseSnapshotReadOnly<T extends LeasePayload>(root: string, id: string): Promise<{
     state: "held" | "released";

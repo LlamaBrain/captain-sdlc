@@ -76,14 +76,14 @@ declare const hostedProposalRequestSchema: z.ZodObject<{
         decision: "accept" | "deny" | "defer";
     }>>;
 }, "strict", z.ZodTypeAny, {
+    scope: {
+        repository: string;
+        files: string[];
+    };
     validation: {
         before: string;
         after: string;
         nextMeasurement: string;
-    };
-    scope: {
-        repository: string;
-        files: string[];
     };
     findingId: string;
     estimate: {
@@ -102,14 +102,14 @@ declare const hostedProposalRequestSchema: z.ZodObject<{
         decision: "accept" | "deny" | "defer";
     } | undefined;
 }, {
+    scope: {
+        repository: string;
+        files: string[];
+    };
     validation: {
         before: string;
         after: string;
         nextMeasurement: string;
-    };
-    scope: {
-        repository: string;
-        files: string[];
     };
     findingId: string;
     estimate: {
@@ -206,16 +206,16 @@ declare const priorReceiptSchema: z.ZodObject<{
     safeguards: z.ZodArray<z.ZodString, "many">;
 }, "strict", z.ZodTypeAny, {
     schema_version: 1;
+    scope: {
+        repository: string;
+        files: string[];
+    };
     validation: {
         before: string;
         after: string;
         nextMeasurement: string;
     };
     evidence: Record<string, unknown>[];
-    scope: {
-        repository: string;
-        files: string[];
-    };
     source: "operator" | "github" | "fixture";
     disposition: {
         comment: string;
@@ -244,16 +244,16 @@ declare const priorReceiptSchema: z.ZodObject<{
     approvalRequired: true;
 }, {
     schema_version: 1;
+    scope: {
+        repository: string;
+        files: string[];
+    };
     validation: {
         before: string;
         after: string;
         nextMeasurement: string;
     };
     evidence: Record<string, unknown>[];
-    scope: {
-        repository: string;
-        files: string[];
-    };
     source: "operator" | "github" | "fixture";
     disposition: {
         comment: string;

@@ -2,8 +2,8 @@ import { assertReleaseIntentChecker, releaseIntentCommand } from "./release-inte
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, createReadStream } from "node:fs";
-import { copyFile, cp, lstat, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { constants, createReadStream, lstatSync, rmdirSync, unlinkSync } from "node:fs";
+import { copyFile, cp, lstat, mkdtemp, open, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,7 +45,52 @@ let isolatedGitControlRoot;
 function scrubbedEnvironment() { const env = { ...process.env }; for (const name of Object.keys(env))
     if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || name === "PLUGIN_DATA" || name === "CAPTAIN_PLUGIN_DATA")
         delete env[name]; return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" }; }
-async function gitControls() { isolatedGitControlRoot ??= (async () => { const root = await mkdtemp(path.join(tmpdir(), "captain-git-controls-")); await writeFile(path.join(root, "attributes"), ""); return root; })(); return isolatedGitControlRoot; }
+async function createGitControls() {
+    const root = await mkdtemp(path.resolve(tmpdir(), "captain-git-controls-"));
+    const attributes = path.join(root, "attributes");
+    const directory = await lstat(root, { bigint: true });
+    const sameEntry = (before, after) => !after.isSymbolicLink() && before.dev === after.dev && before.ino === after.ino &&
+        before.birthtimeNs === after.birthtimeNs;
+    let owned;
+    // The exit event only permits synchronous cleanup. Never scan the temp directory,
+    // follow a replacement path, remove unknown files or mask a Git failure.
+    const cleanup = () => {
+        try {
+            if (!sameEntry(directory, lstatSync(root, { bigint: true })))
+                return;
+            if (owned) {
+                const current = lstatSync(attributes, { bigint: true });
+                if (!sameEntry(owned, current) || !current.isFile() || current.size !== 0n || current.nlink !== 1n)
+                    return;
+                unlinkSync(attributes);
+            }
+            if (sameEntry(directory, lstatSync(root, { bigint: true })))
+                rmdirSync(root);
+        }
+        catch { /* Retain inaccessible, missing or nonempty directories. */ }
+    };
+    try {
+        const file = await open(attributes, "wx", 0o600);
+        try {
+            owned = await file.stat({ bigint: true });
+        }
+        finally {
+            await file.close();
+        }
+        process.once("exit", cleanup);
+        return root;
+    }
+    catch (error) {
+        cleanup();
+        throw error;
+    }
+}
+function gitControls() {
+    return isolatedGitControlRoot ??= createGitControls().catch(error => {
+        isolatedGitControlRoot = undefined;
+        throw error;
+    });
+}
 const readOnlyGit = new AsyncLocalStorage();
 /** Keep nested Git readers offline and avoid optional index refreshes. */
 export function withReadOnlyGit(read) {

@@ -4870,6 +4870,13 @@ var init_aggregate = __esm({
   }
 });
 
+// src/focused-node-ticket.ts
+var init_focused_node_ticket = __esm({
+  "src/focused-node-ticket.ts"() {
+    "use strict";
+  }
+});
+
 // src/run-validation.ts
 import { createHash as createHash5 } from "node:crypto";
 import path4 from "node:path";
@@ -5659,7 +5666,8 @@ var init_repository_native_policy = __esm({
 // src/workspace.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile as execFile4, spawn as spawn2 } from "node:child_process";
-import { copyFile, cp, lstat as lstat3, mkdtemp as mkdtemp2, open as open5, readFile as readFile3, readdir as readdir3, realpath as realpath4, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import { constants as constants3, createReadStream, lstatSync, rmdirSync, unlinkSync } from "node:fs";
+import { copyFile, cp, lstat as lstat3, mkdtemp as mkdtemp2, open as open5, readFile as readFile3, readdir as readdir3, realpath as realpath4, rm as rm2 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
 import path6 from "node:path";
 import { promisify as promisify4 } from "node:util";
@@ -5668,13 +5676,43 @@ function scrubbedEnvironment() {
   for (const name of Object.keys(env)) if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || name === "PLUGIN_DATA" || name === "CAPTAIN_PLUGIN_DATA") delete env[name];
   return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" };
 }
-async function gitControls() {
-  isolatedGitControlRoot ??= (async () => {
-    const root = await mkdtemp2(path6.join(tmpdir2(), "captain-git-controls-"));
-    await writeFile3(path6.join(root, "attributes"), "");
+async function createGitControls() {
+  const root = await mkdtemp2(path6.resolve(tmpdir2(), "captain-git-controls-"));
+  const attributes = path6.join(root, "attributes");
+  const directory = await lstat3(root, { bigint: true });
+  const sameEntry = (before, after) => !after.isSymbolicLink() && before.dev === after.dev && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs;
+  let owned;
+  const cleanup = () => {
+    try {
+      if (!sameEntry(directory, lstatSync(root, { bigint: true }))) return;
+      if (owned) {
+        const current = lstatSync(attributes, { bigint: true });
+        if (!sameEntry(owned, current) || !current.isFile() || current.size !== 0n || current.nlink !== 1n) return;
+        unlinkSync(attributes);
+      }
+      if (sameEntry(directory, lstatSync(root, { bigint: true }))) rmdirSync(root);
+    } catch {
+    }
+  };
+  try {
+    const file = await open5(attributes, "wx", 384);
+    try {
+      owned = await file.stat({ bigint: true });
+    } finally {
+      await file.close();
+    }
+    process.once("exit", cleanup);
     return root;
-  })();
-  return isolatedGitControlRoot;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+function gitControls() {
+  return isolatedGitControlRoot ??= createGitControls().catch((error) => {
+    isolatedGitControlRoot = void 0;
+    throw error;
+  });
 }
 function withReadOnlyGit(read) {
   return readOnlyGit.run(true, read);
@@ -5968,6 +6006,7 @@ var checkpointScopes;
 var init_lifecycle = __esm({
   "src/lifecycle.ts"() {
     "use strict";
+    init_focused_node_ticket();
     init_release_intent();
     init_authority();
     init_begin_diagnostic_adapter();
@@ -9741,7 +9780,7 @@ init_contract();
 import { spawn as spawn3 } from "node:child_process";
 import { createHash as createHash9 } from "node:crypto";
 import { mkdir as mkdir5, open as open6, realpath as realpath5 } from "node:fs/promises";
-import { constants as constants3 } from "node:os";
+import { constants as constants4 } from "node:os";
 import path8 from "node:path";
 var maxCaptureRecordBytes = 32 * 1024;
 var CaptureUnavailable = class extends Error {
@@ -9807,7 +9846,7 @@ async function run(options2) {
       child.once("close", (code, signal) => {
         process.off("SIGINT", forwardSignal);
         process.off("SIGTERM", forwardSignal);
-        resolve(failedStart ?? (signal ? { code: 128 + constants3.signals[signal], outcome: "interrupted" } : { code: code ?? 1, outcome: interrupted ? "interrupted" : code === 0 ? "completed" : "failed" }));
+        resolve(failedStart ?? (signal ? { code: 128 + constants4.signals[signal], outcome: "interrupted" } : { code: code ?? 1, outcome: interrupted ? "interrupted" : code === 0 ? "completed" : "failed" }));
       });
     });
   } catch (error) {

@@ -228,6 +228,12 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     tool?: string | undefined;
     timestamp?: string | undefined;
     elapsedMs?: number | undefined;
+    counts?: {
+        passed: number;
+        failed: number;
+        skipped: number;
+        cancelled: number;
+    } | undefined;
     end?: string | undefined;
     parentId?: string | undefined;
     dependsOn?: string[] | undefined;
@@ -246,12 +252,6 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     resources?: {
         peakRssBytes?: number | undefined;
         cpuMs?: number | undefined;
-    } | undefined;
-    counts?: {
-        passed: number;
-        failed: number;
-        skipped: number;
-        cancelled: number;
     } | undefined;
 }, {
     id: string;
@@ -292,6 +292,12 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     tool?: string | undefined;
     timestamp?: string | undefined;
     elapsedMs?: number | undefined;
+    counts?: {
+        passed: number;
+        failed: number;
+        skipped: number;
+        cancelled: number;
+    } | undefined;
     end?: string | undefined;
     parentId?: string | undefined;
     dependsOn?: string[] | undefined;
@@ -310,12 +316,6 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     resources?: {
         peakRssBytes?: number | undefined;
         cpuMs?: number | undefined;
-    } | undefined;
-    counts?: {
-        passed: number;
-        failed: number;
-        skipped: number;
-        cancelled: number;
     } | undefined;
 }>, z.ZodObject<{
     schemaVersion: z.ZodLiteral<1>;
@@ -694,6 +694,12 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     tool?: string | undefined;
     timestamp?: string | undefined;
     elapsedMs?: number | undefined;
+    counts?: {
+        passed: number;
+        failed: number;
+        skipped: number;
+        cancelled: number;
+    } | undefined;
     end?: string | undefined;
     parentId?: string | undefined;
     dependsOn?: string[] | undefined;
@@ -712,12 +718,6 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     resources?: {
         peakRssBytes?: number | undefined;
         cpuMs?: number | undefined;
-    } | undefined;
-    counts?: {
-        passed: number;
-        failed: number;
-        skipped: number;
-        cancelled: number;
     } | undefined;
 } | {
     id: string;
@@ -834,6 +834,12 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     tool?: string | undefined;
     timestamp?: string | undefined;
     elapsedMs?: number | undefined;
+    counts?: {
+        passed: number;
+        failed: number;
+        skipped: number;
+        cancelled: number;
+    } | undefined;
     end?: string | undefined;
     parentId?: string | undefined;
     dependsOn?: string[] | undefined;
@@ -852,12 +858,6 @@ export declare const observationSchema: z.ZodEffects<z.ZodDiscriminatedUnion<"ki
     resources?: {
         peakRssBytes?: number | undefined;
         cpuMs?: number | undefined;
-    } | undefined;
-    counts?: {
-        passed: number;
-        failed: number;
-        skipped: number;
-        cancelled: number;
     } | undefined;
 } | {
     id: string;
