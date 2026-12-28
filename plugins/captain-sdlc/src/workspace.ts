@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { approvedPlanDigest } from "./lifecycle.js";
 import { isNamedIntentBranch } from "./intent-display.js";
 import type { CommitPolicy, GateRunner, ProjectPolicy, HitlCheck } from "./lifecycle.js";
+import { npmPackageRoot } from "./dependency-preparation.js";
 import { compileSafeRegex, parseStrictSemVer, subjectVersion } from "./validation.js";
 import { bookkeepingCaptured, bookkeepingPathAllowedCore, bookkeepingSubjectAllowed, bookkeepingTextAllowed, validateBookkeepingPolicy } from "./bookkeeping.js";
 import { captureOutputRetention, outputPathExcluded } from "./output-retention.js";
@@ -150,7 +151,7 @@ export async function prepareGitTransaction(cwd: string) {
     })
   };
 }
-export const gateRunner: GateRunner = async (command, cwd) => { try { const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env: scrubbedEnvironment(), maxBuffer: maxGitBuffer }); return { exitCode: 0, stdout: result.stdout, stderr: result.stderr }; } catch (error: any) { return { exitCode: Number(error.code) || 1, stdout: error.stdout ?? "", stderr: error.stderr ?? error.message }; } };
+export const gateRunner: GateRunner = async (command, cwd) => { const env = scrubbedEnvironment(); delete env.NODE_TEST_CONTEXT; try { const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer }); return { exitCode: 0, stdout: result.stdout, stderr: result.stderr }; } catch (error: any) { return { exitCode: Number(error.code) || 1, stdout: error.stdout ?? "", stderr: error.stderr ?? error.message }; } };
 async function hasIndexedGitAttributes(cwd: string): Promise<boolean> {
   return Boolean((await gitInvocation(["ls-files", "--cached", "-z", "--", ":(icase,glob)**/.gitattributes"], cwd)).stdout);
 }
@@ -261,6 +262,17 @@ export async function loadPolicy(projectRoot: string, baseHead: string, planPath
   if (raw.profiles !== undefined) { if (!Array.isArray(raw.profiles) || raw.profiles.some((value: unknown) => value !== "low" && value !== "feature" && value !== "pre-release")) throw new Error("trusted policy profiles are invalid"); parsed.profiles = [...new Set(raw.profiles as Array<"low" | "feature" | "pre-release">)]; }
   if (raw.artifactPaths !== undefined) parsed.artifactPaths = stringRecord(raw.artifactPaths, "trusted artifact paths");
   if (raw.redGate !== undefined) { const red = objectValue(raw.redGate, "trusted red gate"); if (!Array.isArray(red.expectedExitCodes) || red.expectedExitCodes.length === 0 || red.expectedExitCodes.some((value: unknown) => !Number.isInteger(value))) throw new Error("trusted red gate exit codes are invalid"); if (typeof red.outputPattern !== "string") throw new Error("trusted red gate output pattern is invalid"); compileSafeRegex(red.outputPattern, "i", "trusted red gate pattern"); parsed.redGate = { expectedExitCodes: red.expectedExitCodes as number[], outputPattern: red.outputPattern }; }
+  if (raw.dependencyPreparation !== undefined) {
+    const preparation = objectValue(raw.dependencyPreparation, "trusted dependency preparation policy");
+    if (Object.keys(preparation).some(key => key !== "npmPackageRoots")
+      || !Array.isArray(preparation.npmPackageRoots) || preparation.npmPackageRoots.length === 0
+      || preparation.npmPackageRoots.length > 32) throw new Error("Trusted dependency preparation requires 1–32 npm package roots");
+    const npmPackageRoots = preparation.npmPackageRoots.map(npmPackageRoot);
+    if (new Set(npmPackageRoots.map(root => root.toLowerCase())).size !== npmPackageRoots.length) {
+      throw new Error("Trusted dependency preparation package roots must be unique");
+    }
+    parsed.dependencyPreparation = { npmPackageRoots };
+  }
   Object.assign(parsed, await captureCommittedCommitPolicy(projectRoot, baseHead, raw));
   if (parsed.commit?.mode === "branch_driven") {
     if (!raw.releaseIntentChecker) throw new Error("branch-driven policy requires a trusted release-intent checker");
@@ -357,10 +369,44 @@ async function captureCommittedCommitPolicy(projectRoot: string, baseHead: strin
   return captured;
 }
 
+export type HostedBase = { ref: string; expected_oid: string };
+
+export async function verifiedHostedBase(root: string, selection: HostedBase) {
+  const { ref, expected_oid: expected } = selection;
+  if (!ref.startsWith("refs/heads/") || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
+    throw new Error("Supply the exact hosted branch ref and verified full commit ID");
+  await validateTargetBranch(root, ref.slice("refs/heads/".length));
+  const remote = await git(["remote", "get-url", "--all", "origin"], root);
+  const local = path.isAbsolute(remote) && !/^[\\/]{2}/.test(remote);
+  if (/[\r\n]/.test(remote) || (!local && !/^https:\/\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/?$/i.test(remote)))
+    throw new Error("Hosted bootstrap requires one configured HTTPS GitHub or local origin");
+  const fixed = ["-c", "protocol.allow=never", "-c", local ? "protocol.file.allow=always" : "protocol.https.allow=always",
+    "-c", "credential.helper=", ...(!local ? ["-c", "credential.helper=!gh auth git-credential"] : [])];
+  const lookup = async () => {
+    try {
+      const result = await gitInvocation([...fixed, "ls-remote", "--exit-code", "--refs", "origin", ref], root, undefined, 30000);
+      return result.stdout.trim();
+    } catch { throw new Error("Cannot verify hosted branch. Check origin access and the exact branch, then retry issuance."); }
+  };
+  if (await lookup() !== expected + "\t" + ref)
+    throw new Error("Hosted branch changed. Refresh the hosted commit and request the current base.");
+  if (await optionalGit(["cat-file", "-t", expected], root) !== "commit") {
+    try {
+      await gitInvocation([...fixed, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+        "--no-auto-maintenance", "--no-prune", "--no-write-commit-graph", "--refmap=", "origin", expected], root, undefined, 90000);
+    } catch { throw new Error("Hosted object unavailable. Check origin access and refresh the exact hosted pin."); }
+    if (await lookup() !== expected + "\t" + ref) throw new Error("Hosted branch changed while fetching. Refresh the base.");
+  }
+  if (await git(["cat-file", "-t", expected], root) !== "commit") throw new Error("Hosted base must be a commit");
+  await assertSafeGitAttributesAtCommit(root, expected);
+  return expected;
+}
+
 export async function repositoryIdentity(projectRoot: string, targetBranch?: string, targetOid?: string): Promise<{ projectRoot: string; baseHead: string; commonGitDir: string; primaryProjectRoot?: string; invocationWorktree?: string }> {
   const root = path.resolve(await git(["rev-parse", "--show-toplevel"], projectRoot)), commonGitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)), primaryProjectRoot = await primaryRepositoryRoot(root, commonGitDir);
   if (targetBranch) await validateTargetBranch(root, targetBranch);
-  const baseHead = await git(["rev-parse", "--verify", targetBranch ? `refs/heads/${targetBranch}^{commit}` : "HEAD^{commit}"], root);
+  if (!targetBranch && targetOid && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(targetOid)) throw new Error("Invalid signed base commit");
+  const baseHead = await git(["rev-parse", "--verify", targetBranch ? `refs/heads/${targetBranch}^{commit}` : targetOid ? targetOid + "^{commit}" : "HEAD^{commit}"], root);
   if (targetBranch && (!targetOid || baseHead.toLowerCase() !== targetOid.toLowerCase())) throw new Error("signed target branch oid does not match the current ref");
   await assertSafeGitAttributesAtCommit(root, baseHead);
   return { projectRoot: root, baseHead, commonGitDir, primaryProjectRoot, ...(pathKey(root) !== pathKey(primaryProjectRoot) ? { invocationWorktree: root } : {}) };

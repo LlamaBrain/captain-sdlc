@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LifecycleStore } from "../src/lifecycle.js";
-import { captainBegin, captainIssueIntent } from "../src/server.js";
+import { captainBegin, captainIssueIntent, captainPrepareDependencies } from "../src/server.js";
 import { commitAtomic, commitEvidence, git, loadPolicy } from "../src/workspace.js";
 
 const pluginRoot = "plugins/captain-sdlc";
@@ -131,6 +131,12 @@ test("the shipped Captain policy can begin and record a failing ticket without m
   const shippedPolicy = await readFile(policyPath, "utf8");
   await writeFile(path.join(project, ".captain-sdlc", "codex-policy.json"), shippedPolicy);
   await copyReferencedCommitPolicy(project, shippedPolicy);
+  const pkg = { name: "captain-self-host-fixture", version: "1.0.0" };
+  await mkdir(path.join(project, pluginRoot), { recursive: true });
+  await writeFile(path.join(project, pluginRoot, "package.json"), JSON.stringify(pkg));
+  await writeFile(path.join(project, pluginRoot, "package-lock.json"), JSON.stringify({
+    ...pkg, lockfileVersion: 3, packages: { "": pkg },
+  }));
   await writeFile(path.join(project, ".gitignore"), (await readFile(path.join(sourceRoot, ".gitignore"), "utf8")) + "\n.captain-sdlc/worktrees/\n");
   await git(["init", "-b", "main"], project);
   await git(["add", "."], project);
@@ -147,6 +153,10 @@ test("the shipped Captain policy can begin and record a failing ticket without m
   });
   const run = await captainBegin(store, { intent_id: issued.intent_id, project_root: project, objective: "bounded ticket" });
   assert.equal(run.phase, "tdd_red");
+  const receipt = await captainPrepareDependencies(store, {
+    intent_id: issued.intent_id, session_id: "self-host-policy", package_root: pluginRoot,
+  });
+  assert.equal(receipt.head, run.baseHead);
   const red = await store.recordRed(issued.intent_id);
   assert.equal(red.phase, "implement");
   assert.equal(ticketRuns, 1);

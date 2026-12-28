@@ -214,7 +214,7 @@ declare const attemptSchema: z.ZodObject<{
         }[];
     }[];
     readAt: string;
-    source?: "github" | "cache" | undefined;
+    source?: "cache" | "github" | undefined;
     referencedWorkflows?: {
         path: string;
         sha: string;
@@ -251,7 +251,7 @@ declare const attemptSchema: z.ZodObject<{
         }[];
     }[];
     readAt: string;
-    source?: "github" | "cache" | undefined;
+    source?: "cache" | "github" | undefined;
     referencedWorkflows?: {
         path: string;
         sha: string;
@@ -439,7 +439,7 @@ declare const runSchema: z.ZodObject<{
             }[];
         }[];
         readAt: string;
-        source?: "github" | "cache" | undefined;
+        source?: "cache" | "github" | undefined;
         referencedWorkflows?: {
             path: string;
             sha: string;
@@ -476,7 +476,7 @@ declare const runSchema: z.ZodObject<{
             }[];
         }[];
         readAt: string;
-        source?: "github" | "cache" | undefined;
+        source?: "cache" | "github" | undefined;
         referencedWorkflows?: {
             path: string;
             sha: string;
@@ -584,7 +584,7 @@ declare const runSchema: z.ZodObject<{
             }[];
         }[];
         readAt: string;
-        source?: "github" | "cache" | undefined;
+        source?: "cache" | "github" | undefined;
         referencedWorkflows?: {
             path: string;
             sha: string;
@@ -666,7 +666,7 @@ declare const runSchema: z.ZodObject<{
             }[];
         }[];
         readAt: string;
-        source?: "github" | "cache" | undefined;
+        source?: "cache" | "github" | undefined;
         referencedWorkflows?: {
             path: string;
             sha: string;
@@ -901,7 +901,7 @@ declare const repositorySchema: z.ZodObject<{
                 }[];
             }[];
             readAt: string;
-            source?: "github" | "cache" | undefined;
+            source?: "cache" | "github" | undefined;
             referencedWorkflows?: {
                 path: string;
                 sha: string;
@@ -938,7 +938,7 @@ declare const repositorySchema: z.ZodObject<{
                 }[];
             }[];
             readAt: string;
-            source?: "github" | "cache" | undefined;
+            source?: "cache" | "github" | undefined;
             referencedWorkflows?: {
                 path: string;
                 sha: string;
@@ -1046,7 +1046,7 @@ declare const repositorySchema: z.ZodObject<{
                 }[];
             }[];
             readAt: string;
-            source?: "github" | "cache" | undefined;
+            source?: "cache" | "github" | undefined;
             referencedWorkflows?: {
                 path: string;
                 sha: string;
@@ -1128,7 +1128,7 @@ declare const repositorySchema: z.ZodObject<{
                 }[];
             }[];
             readAt: string;
-            source?: "github" | "cache" | undefined;
+            source?: "cache" | "github" | undefined;
             referencedWorkflows?: {
                 path: string;
                 sha: string;
@@ -1248,7 +1248,7 @@ declare const repositorySchema: z.ZodObject<{
                 }[];
             }[];
             readAt: string;
-            source?: "github" | "cache" | undefined;
+            source?: "cache" | "github" | undefined;
             referencedWorkflows?: {
                 path: string;
                 sha: string;
@@ -1343,7 +1343,7 @@ declare const repositorySchema: z.ZodObject<{
                 }[];
             }[];
             readAt: string;
-            source?: "github" | "cache" | undefined;
+            source?: "cache" | "github" | undefined;
             referencedWorkflows?: {
                 path: string;
                 sha: string;
@@ -1599,7 +1599,7 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     }[];
                 }[];
                 readAt: string;
-                source?: "github" | "cache" | undefined;
+                source?: "cache" | "github" | undefined;
                 referencedWorkflows?: {
                     path: string;
                     sha: string;
@@ -1636,7 +1636,7 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     }[];
                 }[];
                 readAt: string;
-                source?: "github" | "cache" | undefined;
+                source?: "cache" | "github" | undefined;
                 referencedWorkflows?: {
                     path: string;
                     sha: string;
@@ -1744,7 +1744,7 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     }[];
                 }[];
                 readAt: string;
-                source?: "github" | "cache" | undefined;
+                source?: "cache" | "github" | undefined;
                 referencedWorkflows?: {
                     path: string;
                     sha: string;
@@ -1826,7 +1826,7 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     }[];
                 }[];
                 readAt: string;
-                source?: "github" | "cache" | undefined;
+                source?: "cache" | "github" | undefined;
                 referencedWorkflows?: {
                     path: string;
                     sha: string;
@@ -1946,7 +1946,7 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     }[];
                 }[];
                 readAt: string;
-                source?: "github" | "cache" | undefined;
+                source?: "cache" | "github" | undefined;
                 referencedWorkflows?: {
                     path: string;
                     sha: string;
@@ -2041,7 +2041,7 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     }[];
                 }[];
                 readAt: string;
-                source?: "github" | "cache" | undefined;
+                source?: "cache" | "github" | undefined;
                 referencedWorkflows?: {
                     path: string;
                     sha: string;
@@ -2157,7 +2157,7 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     }[];
                 }[];
                 readAt: string;
-                source?: "github" | "cache" | undefined;
+                source?: "cache" | "github" | undefined;
                 referencedWorkflows?: {
                     path: string;
                     sha: string;
@@ -2267,7 +2267,7 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     }[];
                 }[];
                 readAt: string;
-                source?: "github" | "cache" | undefined;
+                source?: "cache" | "github" | undefined;
                 referencedWorkflows?: {
                     path: string;
                     sha: string;
@@ -2614,7 +2614,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -2651,7 +2651,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -2759,7 +2759,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -2841,7 +2841,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -2961,7 +2961,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -3056,7 +3056,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -3172,7 +3172,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -3282,7 +3282,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -3410,7 +3410,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -3543,7 +3543,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -3676,7 +3676,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;
@@ -3809,7 +3809,7 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         }[];
                     }[];
                     readAt: string;
-                    source?: "github" | "cache" | undefined;
+                    source?: "cache" | "github" | undefined;
                     referencedWorkflows?: {
                         path: string;
                         sha: string;

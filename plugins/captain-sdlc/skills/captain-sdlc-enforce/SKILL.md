@@ -5,6 +5,33 @@ description: Mandatory workflow for changing an enrolled repository, including c
 
 # Captain SDLC Enforced Implementation
 
+## Hosted starts and recovery
+
+For an authorized start naming `origin/dev` or another exact origin branch, verify the live
+branch through authenticated GitHub access. Supply the original signed request selectors,
+`action=start` and `hosted_base` with the full `refs/heads/...` ref and `expected_oid` to
+`captain_issue_intent`. Omit the local target and resume selectors. Begin uses that commit
+in an isolated worktree. Never move the primary checkout to satisfy this prerequisite.
+
+Before Red, call `captain_prepare_dependencies` for each captured
+`dependencyPreparation.npmPackageRoots` entry using the owner session, intent and exact
+`package_root`. A missing install or invalid dependency receipt is an infrastructure
+failure. Repair the reported input and retry at the same HEAD. Never treat it as Red.
+
+For `captain_link_blocker`, bind the caller's `session_id`, the active blocker's
+`blocker_intent_id` and the existing paused parent's `blocked_intent_id`. Reuse the handoff.
+For closed or interrupted owners, inspect the session and lease generations before recovery.
+If a prerequisite asks for the permit that operation would establish, stop. Keep the exact
+operation, selectors, revision and denial with the handoff. Retry only after a relevant
+change to the prerequisite. Never broaden shell access to resolve a denial.
+
+Emergency suspension is an operator decision. The exact signed instruction
+`Temporarily disable Captain enforcement for emergency recovery.` authorizes the current
+turn to invoke only `node "<installed absolute path>/scripts/hook-control.mjs" off`.
+Coordinate with active workers, restore with `on` immediately after bootstrap and verify
+`status`. The operator can invoke the installed control directly if hooks malfunction.
+An ordinary implementation permit grants no authority to suspend enforcement.
+
 The purpose is clean Git hygiene and preserving authorized work. Saying "commit" is explicit
 approval for the current task; "merge to X" approves that integration target. Preserve this
 authority across turns, models and session handoffs for the same task and target. Consult

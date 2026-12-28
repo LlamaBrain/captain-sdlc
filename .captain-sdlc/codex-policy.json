@@ -5,6 +5,9 @@
     "pre-release"
   ],
   "visualRequired": false,
+  "dependencyPreparation": {
+    "npmPackageRoots": ["plugins/captain-sdlc"]
+  },
   "commands": {
     "build": "npm --prefix plugins/captain-sdlc run build",
     "ticket": "npm --prefix plugins/captain-sdlc test",

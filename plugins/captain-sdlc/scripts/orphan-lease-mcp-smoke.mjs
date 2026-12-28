@@ -53,7 +53,7 @@ await writeFile(path.join(target, notePath), '{"retained":true}\n');
 const before = await tree(target), beforeSource = await tree(source), registry = await git(target, 'worktree', 'list', '--porcelain');
 const client = new Client({ name: 'captain-orphan-lease-smoke', version: '1' });
 const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'dist/server.js')], cwd: root,
-  env: { ...process.env, CAPTAIN_PLUGIN_DATA: dataRoot, CODEX_PLUGIN_ROOT: root, PLUGIN_ROOT: root }, stderr: 'pipe' });
+  env: { ...process.env, CAPTAIN_DIAGNOSTIC_SCOPE: "operator", CAPTAIN_PLUGIN_DATA: dataRoot, CODEX_PLUGIN_ROOT: root, PLUGIN_ROOT: root }, stderr: 'pipe' });
 async function call(name, args, expectError = false) {
   const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 600000 });
   if (expectError) { assert.equal(response.isError, true); return response; }

@@ -11,6 +11,7 @@ import { type OutputRetention } from "./output-retention.js";
 import { type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport } from "./lifecycle-storage.js";
 import { type DocumentationScope } from "./documentation-scope.js";
 import type { RepositoryNativePolicy } from "./repository-native-policy.js";
+import { type DependencyPreparationPolicy, type DependencyReceipt } from "./dependency-preparation.js";
 export type Profile = "low" | "feature" | "pre-release";
 export declare function scopedTaskIntentId(commonGitDir: string, taskId: string, targetBranch?: string): string;
 export type GateResult = {
@@ -101,6 +102,7 @@ export type ProjectPolicy = {
         expectedExitCodes: number[];
         outputPattern: string;
     };
+    dependencyPreparation?: DependencyPreparationPolicy;
     commitPolicyPath?: string;
     commitPolicySha256?: string;
     commit?: CommitPolicy;
@@ -133,6 +135,7 @@ export type Intent = {
     resumeOf?: string;
     targetBranch?: string;
     targetOid?: string;
+    hostedRef?: string;
     commonGitDir?: string;
     planReference?: PlanReference;
     externalTaskReference?: ExternalTaskReference;
@@ -622,6 +625,10 @@ export declare class LifecycleStore {
         milestone?: string;
         resumeOf?: string;
         targetBranch?: string;
+        hostedBase?: {
+            ref: string;
+            expected_oid: string;
+        };
         action?: string;
         requestKind?: "instruction" | "goal";
         sourceRequestId?: string;
@@ -732,7 +739,9 @@ export declare class LifecycleStore {
     }): Promise<PauseHandoff>;
     private pauseWithSessionFence;
     handoffs(): Promise<PauseHandoff[]>;
-    linkBlocker(blockedIntentId: string, blockerIntentId: string): Promise<BlockerLink>;
+    linkBlocker(blockedIntentId: string, blockerIntentId: string, sessionId?: string): Promise<BlockerLink>;
+    ownershipHeads(): Promise<Map<string, number | null>>;
+    readOwnershipRun(intentId: string, legacy: boolean): Promise<Run>;
     doctor(commonGitDir?: string, mode?: "strict" | "diagnostic"): Promise<{
         pausedHandoffs: PauseHandoff[];
         activeRuns: {
@@ -754,6 +763,8 @@ export declare class LifecycleStore {
     }>;
     migratePlanState(intentId: string, planPaths: string[]): Promise<string[]>;
     prepareDocumentation(intentId: string, paths: string[], reason: string, expectedHead: string): Promise<Run>;
+    private preparedDependency;
+    prepareDependencies(intentId: string, sessionId: string, packageRoot: string): Promise<DependencyReceipt>;
     recordRed(intentId: string, command?: string, ticketFilter?: string): Promise<Run>;
     recordPreparedMerge(intentId: string, prepared: PreparedMerge): Promise<Run>;
     discardPreparedMerge(intentId: string, prepared: PreparedMerge): Promise<Run>;

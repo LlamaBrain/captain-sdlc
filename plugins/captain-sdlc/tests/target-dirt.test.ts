@@ -241,7 +241,7 @@ test("MCP CV1 fixture releases its exact orphan, preserves notebook records in a
   const client = new Client({ name: "captain-cv1-fixture", version: "1" });
   const transport = new StdioClientTransport({
     command: process.execPath, args: [path.join(pluginRoot, "dist", "server.js")],
-    cwd: pluginRoot, env: { CAPTAIN_PLUGIN_DATA: data }, stderr: "pipe",
+    cwd: pluginRoot, env: { CAPTAIN_PLUGIN_DATA: data, CAPTAIN_DIAGNOSTIC_SCOPE: "operator" }, stderr: "pipe",
   });
   await client.connect(transport);
   try {

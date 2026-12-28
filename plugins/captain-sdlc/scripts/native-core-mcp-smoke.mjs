@@ -9,9 +9,41 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+const plugin=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const session='native-core-fixture-session';
+
+function fixtureEnvironment(data) {
+  const env=Object.fromEntries(Object.entries(process.env).filter(([name,value])=>typeof value==='string'&&!/^CAPTAIN_.*(?:KEY|AUTHORITY)|^NODE_OPTIONS$/.test(name)));
+  return {...env,PLUGIN_DATA:data,CAPTAIN_PLUGIN_DATA:data,CODEX_PLUGIN_DATA:data,CODEX_PLUGIN_ROOT:plugin,PLUGIN_ROOT:plugin};
+}
+
+export function fixtureReview(root,feedback) {
+  const repo=path.join(root,'repo'),data=path.join(root,'sdk-authority');
+  assert.equal(path.dirname(realpathSync(root)),realpathSync(tmpdir()));
+  assert.match(path.basename(root),/^captain-native-(?:core-mcp|checker)-/);
+  assert.ok(feedback.all_findings);
+  // Capture the review as a new turn inside the disposable fixture's authority.
+  const turn='native-core-fixture-review';
+  const prompt=['Captain compatibility',feedback.intent_id,feedback.choice,feedback.actor,feedback.report_digest,
+    feedback.finding_digest,feedback.reviewed_revision,feedback.compatibility_base,'all'].join(' ')+'\n'+feedback.human_feedback;
+  const hook=JSON.parse(execFileSync(process.execPath,[path.join(plugin,'scripts','user-prompt.mjs')],{
+    cwd:repo,encoding:'utf8',windowsHide:true,env:fixtureEnvironment(data),
+    input:JSON.stringify({hook_event_name:'UserPromptSubmit',cwd:repo,session_id:session,turn_id:turn,prompt})+'\n',
+  }));
+  const prefix='CAPTAIN USER REQUEST SOURCE: ';
+  const line=hook.hookSpecificOutput?.additionalContext?.split('\n').find(value=>value.startsWith(prefix));
+  assert.ok(line,'Expected the review hook to capture a signed fixture request');
+  const receipt=JSON.parse(line.slice(prefix.length));
+  assert.equal(receipt.session_id,session);
+  assert.equal(receipt.turn_id,turn);
+  assert.equal(receipt.originalText,prompt);
+  assert.match(receipt.source_request_id,/^[a-f0-9]{64}$/);
+  return {...feedback,source_request_id:receipt.source_request_id,turn_id:receipt.turn_id};
+}
+
+if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
 const cli=process.env.CAPTAIN_ORCHESTRATOR_CLI,engine=process.env.CAPTAIN_RELEASE_ENGINE;
 if(!cli||!engine)throw new Error('CAPTAIN_ORCHESTRATOR_CLI and CAPTAIN_RELEASE_ENGINE are required');
-const plugin=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const root=mkdtempSync(path.join(realpathSync(tmpdir()),'captain-native-core-mcp-'));
 const repo=path.join(root,'repo'),host=path.join(root,'host'),state=path.join(root,'release-state'),data=path.join(root,'sdk-authority');
 const hash=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
@@ -34,16 +66,15 @@ try {
   git(repo,'init','-q','-b','dev');git(repo,'config','user.name','Native fixture');git(repo,'config','user.email','fixture@example.invalid');git(repo,'config','core.autocrlf','false');
   git(repo,'add','.captain-sdlc/project-policy.json','.captain-sdlc/codex-policy.json','.gitignore','VERSION','CHANGELOG.md','Api.cs','ticket.cjs','build.cjs');git(repo,'commit','-qm','chore(fixture): establish trusted base');
   const base=git(repo,'rev-parse','HEAD');git(repo,'tag','-a','v1.0.0','-m','Disposable fixture baseline');
-  const env=Object.fromEntries(Object.entries(process.env).filter(([name,value])=>typeof value==='string'&&!/^CAPTAIN_.*(?:KEY|AUTHORITY)|^NODE_OPTIONS$/.test(name)));
-  Object.assign(env,{CAPTAIN_PLUGIN_DATA:data,CODEX_PLUGIN_ROOT:plugin,PLUGIN_ROOT:plugin});
+  const env=fixtureEnvironment(data);
   const transport=new StdioClientTransport({command:process.execPath,args:[path.join(plugin,'dist/server.js')],cwd:plugin,stderr:'pipe',env});
   client=new Client({name:'native-core-integration-fixture',version:'1.0.0'});await client.connect(transport);
   const call=async(name,args,expectError=false)=>{
-    const result=await client.callTool({name,arguments:args});
+    const result=await client.callTool({name,arguments:args},undefined,{timeout:180_000});
     if(Boolean(result.isError)!==expectError)throw new Error(name+': '+JSON.stringify(result));
     const text=result.content.filter(x=>x.type==='text').map(x=>x.text).join('\n');try{return JSON.parse(text);}catch(error){if(expectError)return {error:text};throw error;}
   };
-  const issued=await call('captain_issue_intent',{action:'start',project_root:repo,session_id:'native-core-fixture-session',turn_id:'native-core-fixture-turn',task_id:'fixture#native',prompt:'Implement the native fixture API change, commit it and import the pinned dev revision into this task branch.'});
+  const issued=await call('captain_issue_intent',{action:'start',project_root:repo,session_id:session,turn_id:'native-core-fixture-turn',task_id:'fixture#native',prompt:'Implement the native fixture API change, commit it and import the pinned dev revision into this task branch.'});
   const id=issued.intent_id,run=await call('captain_begin_implementation',{intent_id:id,project_root:repo,objective:'Implement the native fixture API change',task_id:'fixture#native'});
   const worktree=run.worktreePath;assert.ok(worktree);await call('captain_record_red',{intent_id:id});
   writeFileSync(path.join(worktree,'Api.cs'),'namespace Fixture { public class Contract {} }\n');writeFileSync(path.join(worktree,'done.txt'),'implemented\n');
@@ -61,8 +92,15 @@ try {
   assert.equal(summary.status,'needs_human',JSON.stringify(summary));assert.equal(summary.bump,'major');assert.equal(summary.policyBase,base);assert.equal(summary.base,target);
   assert.match(readFileSync(summary.humanReportPath,'utf8'),/Before/);const source=git(worktree,'rev-parse','HEAD');
   const feedback={intent_id:id,choice:'reject-major',actor:'disposable fixture operator',human_feedback:'Fixture consumer impact was reviewed; callers use the documented replacement.',all_findings:true,report_digest:summary.reportDigest,finding_digest:summary.findingDigest,reviewed_revision:source,compatibility_base:target};
-  await call('captain_adjudicate_compatibility',feedback);await call('captain_prove',{intent_id:id});
-  const repeated=await call('captain_adjudicate_compatibility',feedback);
+  assert.equal(summary.head,source);
+  assert.equal(summary.tree,git(worktree,'rev-parse','HEAD^{tree}'));
+  const reviewed=fixtureReview(root,feedback);
+  const altered=await call('captain_adjudicate_compatibility',{...reviewed,human_feedback:'Changed fixture review.'},true);
+  assert.match(JSON.stringify(altered),/exact human compatibility decision/);
+  const unchanged=await call('captain_status',{intent_id:id});
+  assert.equal(unchanged.evidence.some(item=>item.kind==='compatibility_feedback'),false);
+  await call('captain_adjudicate_compatibility',reviewed);await call('captain_prove',{intent_id:id});
+  const repeated=await call('captain_adjudicate_compatibility',reviewed);
   assert.equal(repeated.phase,'complete');assert.equal(repeated.status,'green');assert.equal(repeated.evidence.filter(x=>x.kind==='compatibility_feedback').length,1);
   assert.equal(readFileSync(path.join(worktree,'VERSION'),'utf8'),'1.0.0\n');assert.equal(readFileSync(path.join(worktree,'CHANGELOG.md'),'utf8'),'# Fixture changelog\n');assert.equal(git(repo,'rev-parse','HEAD'),target);
   const message=git(worktree,'log','-1','--format=%B');assert.match(message,/Implements: fixture#native/);assert.match(message,/Captain-Run:/);
@@ -71,5 +109,6 @@ try {
 } finally {
   if(client)await client.close();
   assert.ok(path.resolve(root).startsWith(path.resolve(realpathSync(tmpdir()))+path.sep));
-  rmSync(root,{recursive:true,force:true});
+  rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+}
 }
