@@ -53,4 +53,3 @@ export async function loadRetry(file, identity, nextId) {
   await putAuthorizedOnceExact(root, "windows-qualification-retries", report.id, { nextId, digest: saved.digest });
   return report;
 }
-

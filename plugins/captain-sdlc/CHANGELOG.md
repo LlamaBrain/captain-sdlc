@@ -15,6 +15,9 @@
 
 ### Fixed
 
+- Rebuild both Windows launchers byte for byte so signed proof and the installed distribution retain the same package identity (v0.25.8).
+- Apply pending hosted instructions and withdrawals to the exact signed task before admitting changes (v0.25.7).
+- Run signed Windows feature qualification and independent release checks under one deadline, using each measured gate once (v0.25.7).
 - Retain task amendments and enforce withdrawals, explicit restart and ownership across hooks and MCP (v0.25.6).
 - Bind focused Node Red and Green to one assertion and schedule Windows qualification using measured file times (v0.25.6).
 - Resolve hook and service profiles consistently and distinguish unenrolled directories from failed repository probes (v0.25.6).

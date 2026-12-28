@@ -43,7 +43,7 @@ const approvedGeneratedPaths = new Set([
 const approvedGeneratedRootFilePatterns = new Set(["*.csproj", "*.unityproj", "*.sln", "*.suo", "*.tmp", "*.user", "*.userprefs", "*.pidb", "*.booproj", "*.svd", "*.pdb", "*.mdb", "*.opendb", "*.vc.db", "*.dotsettings", "*.dotsettings.user", "sysinfo.txt", "crashlytics-build.properties", "doxygen_warnings.log"]);
 let isolatedGitControlRoot;
 function scrubbedEnvironment() { const env = { ...process.env }; for (const name of Object.keys(env))
-    if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || name === "PLUGIN_DATA" || name === "CAPTAIN_PLUGIN_DATA")
+    if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || /^(?:PLUGIN_DATA|CAPTAIN_PLUGIN_DATA|CODEX_PLUGIN_DATA|CAPTAIN_SIGNED_WINDOWS_PROGRESS|CAPTAIN_SIGNED_WINDOWS_BUILD)$/i.test(name))
         delete env[name]; return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" }; }
 async function createGitControls() {
     const root = await mkdtemp(path.resolve(tmpdir(), "captain-git-controls-"));
@@ -201,13 +201,22 @@ export async function prepareGitTransaction(cwd) {
         })
     };
 }
-export const gateRunner = async (command, cwd) => { const env = scrubbedEnvironment(); delete env.NODE_TEST_CONTEXT; try {
-    const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
-    return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
-}
-catch (error) {
-    return { exitCode: Number(error.code) || 1, stdout: error.stdout ?? "", stderr: error.stderr ?? error.message };
-} };
+export const gateRunner = async (command, cwd, signedTicket) => {
+    const env = scrubbedEnvironment();
+    delete env.NODE_TEST_CONTEXT;
+    if (signedTicket) {
+        env.CAPTAIN_SIGNED_WINDOWS_PROGRESS = signedTicket.progress;
+        env.CAPTAIN_QUALIFICATION_PRODUCER = signedTicket.producerId;
+        env.CAPTAIN_SIGNED_WINDOWS_BUILD = signedTicket.buildSha256;
+    }
+    try {
+        const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer });
+        return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
+    }
+    catch (error) {
+        return { exitCode: Number(error.code) || 1, stdout: error.stdout ?? "", stderr: error.stderr ?? error.message };
+    }
+};
 async function hasIndexedGitAttributes(cwd) {
     return Boolean((await gitInvocation(["ls-files", "--cached", "-z", "--", ":(icase,glob)**/.gitattributes"], cwd)).stdout);
 }

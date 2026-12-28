@@ -106,3 +106,23 @@ test('cancelling launcher terminates Node and its descendant', async () => {
   }
   assert.fail('hook process survived launcher cancellation');
 });
+
+test("Windows release launchers reproduce exactly across two clean build directories", {skip:process.platform !== "win32"}, async t => {
+  const {mkdtempSync,mkdirSync,copyFileSync,rmSync} = await import("node:fs");
+  const {tmpdir}=await import("node:os");
+  const {createHash}=await import("node:crypto");
+  const compile=()=>{
+    const fixture=mkdtempSync(path.join(tmpdir(),"captain-launcher-"));
+    t.after(()=>rmSync(fixture,{force:true,recursive:true}));
+    const scripts=path.join(fixture,"scripts");
+    mkdirSync(scripts);
+    for(const file of ["build-windows-launcher.mjs","windows-hook-launcher.cs","windows-filesystem-helper.cs"])
+      copyFileSync(path.join(root,"scripts",file),path.join(scripts,file));
+    const result=spawnSync(process.execPath,[path.join(scripts,"build-windows-launcher.mjs")],
+      {cwd:fixture,windowsHide:true,encoding:"utf8"});
+    assert.equal(result.status,0,result.stdout+result.stderr);
+    return ["captain-hook.exe","captain-filesystem.exe"].map(name=>
+      createHash("sha256").update(readFileSync(path.join(fixture,"bin",name))).digest("hex"));
+  };
+  assert.deepEqual(compile(),compile());
+});

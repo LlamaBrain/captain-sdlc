@@ -139,7 +139,7 @@ test("native smoke captures a fresh signed compatibility turn for the exact repo
   const decision={intent_id:"native",choice:"reject-major",actor:"fixture operator",
     human_feedback:"Review the fixture replacement.",all_findings:true,report_digest:"1".repeat(64),
     finding_digest:"2".repeat(64),reviewed_revision:context.head,compatibility_base:context.base};
-  const signed=fixtureReview(root,decision);
+  const signed=await fixtureReview(root,decision);
   assert.equal(signed.turn_id,"native-core-fixture-review");
   assert.match(signed.source_request_id,/^[a-f0-9]{64}$/);
   const evidence=await readUserRequestSource(data,{projectRoot:repo,sessionId:"native-core-fixture-session",

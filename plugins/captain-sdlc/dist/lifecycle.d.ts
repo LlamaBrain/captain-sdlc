@@ -19,7 +19,12 @@ export type GateResult = {
     stdout: string;
     stderr: string;
 };
-export type GateRunner = (command: string, cwd: string) => Promise<GateResult>;
+type SignedWindowsTicket = {
+    progress: string;
+    producerId: string;
+    buildSha256: string;
+};
+export type GateRunner = (command: string, cwd: string, signedTicket?: SignedWindowsTicket) => Promise<GateResult>;
 type ProofArtifact = {
     path: string;
     sha256: string;
@@ -643,6 +648,8 @@ export declare class LifecycleStore {
     }>;
     draftPublicationRun(intentId: string, sessionId: string): Promise<Run>;
     recordUserRequest(input: UserRequestInput): Promise<import("./user-request.js").UserRequestReceipt>;
+    private applyHostedAmendments;
+    private hostedAmendment;
     userRequests(query: UserRequestQuery): Promise<UserRequestStatus>;
     userRequestSource(query: UserRequestSourceQuery): Promise<import("./user-request-source.js").UserRequestSourceReceipt | undefined>;
     validateIntent(intentId: string, projectRoot: string): Promise<Intent>;

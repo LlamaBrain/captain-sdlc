@@ -1,6 +1,6 @@
 // Cross-repository integration smoke. Build Captain Orchestrator and claude-release
 // first, then provide CAPTAIN_ORCHESTRATOR_CLI and CAPTAIN_RELEASE_ENGINE paths.
-import { recordUserRequestSource } from "../dist/user-request-source.js";
+import { recordUserRequestSource, readUserRequestSource } from "../dist/user-request-source.js";
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -18,7 +18,7 @@ function fixtureEnvironment(data) {
   return {...env,PLUGIN_DATA:data,CAPTAIN_PLUGIN_DATA:data,CODEX_PLUGIN_DATA:data,CODEX_PLUGIN_ROOT:plugin,PLUGIN_ROOT:plugin};
 }
 
-export function fixtureReview(root,feedback) {
+export async function fixtureReview(root,feedback) {
   const repo=path.join(root,'repo'),data=path.join(root,'sdk-authority');
   assert.equal(path.dirname(realpathSync(root)),realpathSync(tmpdir()));
   assert.match(path.basename(root),/^captain-native-(?:core-mcp|checker)-/);
@@ -37,7 +37,8 @@ export function fixtureReview(root,feedback) {
   const receipt=JSON.parse(line.slice(prefix.length));
   assert.equal(receipt.session_id,session);
   assert.equal(receipt.turn_id,turn);
-  assert.equal(receipt.originalText,prompt);
+  const signed=await readUserRequestSource(data,{projectRoot:repo,sessionId:session,turnId:turn,sourceId:receipt.source_request_id});
+  assert.equal(signed?.originalText,prompt);
   assert.match(receipt.source_request_id,/^[a-f0-9]{64}$/);
   return {...feedback,source_request_id:receipt.source_request_id,turn_id:receipt.turn_id};
 }
@@ -98,7 +99,7 @@ try {
   const feedback={intent_id:id,choice:'reject-major',actor:'disposable fixture operator',human_feedback:'Fixture consumer impact was reviewed; callers use the documented replacement.',all_findings:true,report_digest:summary.reportDigest,finding_digest:summary.findingDigest,reviewed_revision:source,compatibility_base:target};
   assert.equal(summary.head,source);
   assert.equal(summary.tree,git(worktree,'rev-parse','HEAD^{tree}'));
-  const reviewed=fixtureReview(root,feedback);
+  const reviewed=await fixtureReview(root,feedback);
   const altered=await call('captain_adjudicate_compatibility',{...reviewed,human_feedback:'Changed fixture review.'},true);
   assert.match(JSON.stringify(altered),/exact human compatibility decision/);
   const unchanged=await call('captain_status',{intent_id:id});

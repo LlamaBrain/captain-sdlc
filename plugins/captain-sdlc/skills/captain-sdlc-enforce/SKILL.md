@@ -363,3 +363,5 @@ repository instructions for an adopted Orchestrator lifecycle. Follow that
 lifecycle for its task worktree, verification, release intent and promotion.
 Use the ordinary storage helper for agent-owned worktrees outside an Orchestrator
 run. Preserve Git LFS and repository attribute guards during either setup.
+
+A hosted task awaiting issuance retains each matching instruction, including withdrawals. Use its original selectors. If a later target conflicts, keep it separate and resolve the target before proceeding. For an isolated self-host feature release use the [single signed Windows run](../../docs/release-activation.md#one-signed-windows-qualification) in place of separate proof and qualification invocations.

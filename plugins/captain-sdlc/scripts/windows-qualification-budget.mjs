@@ -99,4 +99,3 @@ export function stopOwnedTree(child, cooperative) {
   const fallback = setTimeout(() => stop(true), 3000);
   child.once("close", () => clearTimeout(fallback));
 }
-
