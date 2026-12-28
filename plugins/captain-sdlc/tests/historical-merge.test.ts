@@ -53,6 +53,31 @@ async function historicalTask(f: Awaited<ReturnType<typeof fixture>>) {
   return { intentId, commonGitDir, done, append };
 }
 
+test("supervisor accepts completed DG documentation for ownership without blocking another worker", async t => {
+  const f = await fixture();
+  t.after(() => rm(f.container, { recursive: true, force: true }));
+  const h = await historicalTask(f);
+  const script = "../skills/captain-supervisor/scripts/supervisor.mjs";
+  const { refresh } = await import(script);
+  const scope = { id: "historical", repositories: [f.target] };
+  const reader = new LifecycleStore(f.data, async () => ok);
+  assert.equal((await refresh(f.data, scope)).gaps, 1, "an active historical scope cannot be trusted");
+  await h.append(h.done);
+  await assert.rejects(reader.readHistoricalRun(h.intentId), /schema|unsupported/i);
+  const peer = { ...h.done, intentId: "peer", runId: "peer-run", sessionId: "peer-session",
+    revision: 0, schemaVersion: 1, previousRevisionSha256: undefined, documentationScope: undefined,
+    status: "running", phase: "implement", branch: "peer", taskId: "peer", evidence: [] };
+  await writeAuthorized(f.data, "run-revisions", "peer-0", peer);
+  await writeAuthorized(f.data, "run-watermarks", "peer-0", {
+    schemaVersion: 1, intentId: peer.intentId, runId: peer.runId, revision: 0, runSha256: digest(peer),
+  });
+  const report = await refresh(f.data, scope);
+  assert.equal(report.gaps, 0);
+  assert.equal(report.workers.find((w: any) => w.intentId === h.intentId).state, "completed");
+  assert.equal(report.workers.find((w: any) => w.intentId === peer.intentId).dispatchBlocked, false);
+  assert.deepEqual((await refresh(f.data, scope)).changed, []);
+});
+
 test("DG Merge Prep keeps the original operation and verifies historical hydration only for completed ownership", async t => {
   const f = await fixture();
   t.after(() => rm(f.container, { recursive: true, force: true }));

@@ -740,6 +740,8 @@ export declare class LifecycleStore {
     private pauseWithSessionFence;
     handoffs(): Promise<PauseHandoff[]>;
     linkBlocker(blockedIntentId: string, blockerIntentId: string, sessionId?: string): Promise<BlockerLink>;
+    ownershipHeads(): Promise<Map<string, number | null>>;
+    readOwnershipRun(intentId: string, legacy: boolean): Promise<Run>;
     doctor(commonGitDir?: string, mode?: "strict" | "diagnostic"): Promise<{
         pausedHandoffs: PauseHandoff[];
         activeRuns: {

@@ -94,14 +94,7 @@ async function names(data,bucket) {
   try { return (await readdir(path.join(data,bucket))).filter(n=>n.endsWith(".json")).map(n=>n.slice(0,-5)).sort(); }
   catch (error) { if (error.code==="ENOENT") return []; throw error; }
 }
-async function heads(data) {
-  const result = new Map();
-  for (const bucket of ["run-revisions","run-watermarks"]) for (const id of await names(data,bucket)) {
-    const match = /^([a-z0-9_-]+)-(\d+)$/i.exec(id);
-    if (match) result.set(match[1],Math.max(result.get(match[1]) ?? -1,Number(match[2])));
-  }
-  return result;
-}
+const binding = (data,id,head) => head===null ? read(data,"runs",id) : read(data,"run-revisions",id+"-0");
 
 export async function refresh(data,scope,{persist=true}={}) {
   const store = new LifecycleStore(data,async()=>{throw Error("Observation cannot run gates");});
@@ -112,28 +105,30 @@ export async function refresh(data,scope,{persist=true}={}) {
   if (previous && (previous.key!==cursorKey || last!==cursorKey+"-"+String(previous.sequence).padStart(12,"0")))
     throw Error("Invalid refresh cursor");
   const known = new Map((previous?.workers ?? []).map(w=>[w.intentId,w]));
-  const start = await heads(data), runs=[], handoffs=[], links=[], diagnostics=[];
+  const start = await store.ownershipHeads(), runs=[], handoffs=[], links=[], diagnostics=[];
+  const projections = new Map();
   let gaps=0;
   const issues=[], unavailable=new Set();
-  for (const [id,n] of start) {
+  async function observe([id,head]) {
+    const legacy=head===null, n=head??0;
     let initial,stage="initial binding";
     try {
-      initial = await read(data,"run-revisions",id+"-0");
-      if (!rootFor(scope,initial)) continue;
-      stage="revision chain";
+      initial = await binding(data,id,head);
       if (initial.intentId!==id) throw Error("Invalid run binding");
+      if (!rootFor(scope,initial)) return;
+      stage="revision chain";
       const key = id+"-"+n, prior=known.get(id);
-      let run;
-      if (prior?.revision===n && prior.digest) {
-        run = await read(data,"run-revisions",key);
-        if (hash(run)!==prior.digest) throw Error("Changed signed revision");
-      } else run = await store.readHistoricalRun(id);
-      stage="watermark";
-      const mark=await read(data,"run-watermarks",key);
-      if (run.intentId!==id || run.runId!==initial.runId || run.revision!==n ||
-          !rootFor(scope,run) || mark.runId!==run.runId || mark.intentId!==id ||
-          mark.revision!==n || mark.runSha256!==hash(run) || (prior && n<prior.revision))
-        throw Error("Stale run or watermark");
+      const observed=await store.readOwnershipRun(id,legacy);
+      if (legacy) {
+        if (hash(observed)!==hash(initial) || (prior?.digest && !prior.legacy))
+          throw Error("Changed legacy binding or lost revision history");
+        projections.set(id,hash(observed));
+      }
+      const run=legacy ? {...observed,revision:n} : observed;
+      if (run.runId!==initial.runId || run.revision!==n || rootFor(scope,run)!==rootFor(scope,initial) ||
+          (prior && (prior.revision>n || prior.runId!==run.runId ||
+            (prior.revision===n && prior.digest && prior.digest!==hash(run)))))
+        throw Error("Stale run or changed binding");
       if (run.status==="paused") {
         stage="pause handoff";
         const handoff=await read(data,"pause-handoffs",key).catch(e=>{
@@ -143,14 +138,14 @@ export async function refresh(data,scope,{persist=true}={}) {
           gaps++;
           issues.push({stage,intentId:id});
           runs.push({...run,unverified:true});
-          continue;
+          return;
         }
         if (handoff.runId!==run.runId || handoff.revision!==n || handoff.intentId!==id || handoff.sessionId!==run.sessionId)
           throw Error("Stale pause handoff");
         handoffs.push(handoff);
       } else if (run.status!=="green") {
         try {
-          if (!run.sessionLeaseId) throw Error("Missing signed lease");
+          if (legacy || !run.sessionLeaseId) throw Error("Missing signed lease");
           const diagnostic = await store.sessionInterruptionStatus(id,run.sessionId);
           if (diagnostic.selectors?.expectedRunRevision!==n) throw Error("Session changed");
           diagnostics.push(diagnostic);
@@ -167,6 +162,10 @@ export async function refresh(data,scope,{persist=true}={}) {
         runs.push({...initial,unverified:true,revision:Math.max(n,known.get(id)?.revision??0)});
     }
   }
+  // Authenticate complete histories even on refresh. Bound concurrent reads
+  // so a large repository does not exhaust the host's file handles.
+  const entries=[...start];
+  for (let i=0;i<entries.length;i+=8) await Promise.all(entries.slice(i,i+8).map(observe));
   const linkNames = await names(data,"blocker-links");
   for (const id of linkNames) {
     try {
@@ -182,10 +181,13 @@ export async function refresh(data,scope,{persist=true}={}) {
       for (const repository of scope.repositories) unavailable.add(repository);
     }
   }
-  const end = await heads(data);
+  const end = await store.ownershipHeads();
+  // A legacy projection can change without advancing a revision number.
+  for (const [id,digest] of projections) if (end.get(id)===null &&
+      await read(data,"runs",id).then(row=>hash(row)!==digest,()=>true)) end.delete(id);
   const linksChanged=hash(linkNames)!==hash(await names(data,"blocker-links"));
   for (const [id,revision] of end) if (!start.has(id)) {
-    const newRun=await read(data,"run-revisions",id+"-0").catch(()=>null);
+    const newRun=await binding(data,id,revision).catch(()=>null);
     const root=newRun && rootFor(scope,newRun);
     if (root || !newRun) {
       gaps++;
@@ -214,7 +216,8 @@ export async function refresh(data,scope,{persist=true}={}) {
           digest:prior.revision===w.revision ? prior.digest : undefined};
       }
       return {intentId:w.intentId,runId:w.runId,revision:w.revision,sessionId:w.sessionId,
-        fingerprint:hash(w),...(!run.unverified ? {digest:hash(run)} : {})};
+        fingerprint:hash(w),...(projections.has(w.intentId) ? {legacy:true} : {}),
+        ...(!run.unverified ? {digest:hash(run)} : {})};
     });
     for (const missing of report.removed) workers.push(known.get(missing));
     await put(data,"supervisor-cursors",cursorKey+"-"+String(sequence).padStart(12,"0"),{key:cursorKey,sequence,workers});
@@ -246,8 +249,14 @@ export async function coordinate(data,scope,report,request) {
   if (!instruction || instruction.length>800 || sender!==scope.supervisor || !scope.recipients.includes(recipient))
     throw Error("Unapproved supervisor or recipient");
   const worker = report.workers.find(w=>w.intentId===intentId);
-  const id=hash([scope.id,runId,recipient,instruction]);
-  const prior=(await receipts(data,scope)).find(x=>x.id===id);
+  const identity=[scope.id,runId,recipient,instruction];
+  const currentId=hash([...identity,intentId,revision]);
+  const log=await receipts(data,scope);
+  // Finish pre-upgrade delivery trails under their original signed key.
+  const legacyId=hash(identity);
+  const prior=log.find(x=>x.id===currentId) ??
+    log.find(x=>x.id===legacyId && x.intentId===intentId && x.revision===revision);
+  const id=prior?.id??currentId;
   if (action==="drafted" && prior) {
     if (prior.intentId!==intentId || prior.recipient!==recipient || prior.runId!==runId)
       throw Error("The recorded message belongs to a different task");

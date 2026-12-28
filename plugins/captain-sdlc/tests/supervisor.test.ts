@@ -4,6 +4,7 @@ import path from "node:path";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { putAuthorizedOnceExact } from "../src/authority.js";
+import { LifecycleStore } from "../src/lifecycle.js";
 import { createHash } from "node:crypto";
 
 const modulePath = "../skills/captain-supervisor/scripts/supervisor.mjs";
@@ -109,6 +110,61 @@ test("signed receipts reconstruct messages and prevent repeated dispatch across 
   await assert.rejects(apply({instruction:"replacement"},await snapshot([a,{...b,branch:a.branch}])));
 });
 
+test("supervisor discovers the same legacy runs-only owner as Doctor without granting dispatch",async t=>{
+  const data=await mkdtemp(path.join(tmpdir(),"captain-legacy-owner-"));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const { refresh }=await api();
+  const legacy={...a,revision:undefined};
+  await putAuthorizedOnceExact(data,"runs","a",legacy);
+  await putAuthorizedOnceExact(data,"runs","c",{...c,revision:0});
+  const doctor=await new LifecycleStore(data,async()=>{throw Error("unexpected gate");}).doctor(a.commonGitDir);
+  const local={...scope,repositories:[project]};
+  const report=await refresh(data,local);
+  assert.deepEqual(report.workers.map((w:any)=>w.intentId),doctor.activeRuns.map(w=>w.intentId));
+  assert.equal(byId(report,"a").revision,0);
+  assert.equal(byId(report,"a").sessionId,a.sessionId);
+  assert.equal(byId(report,"a").state,"unknown");
+  assert.deepEqual(report.parallel,[]);
+  assert.deepEqual((await refresh(data,local)).changed,[]);
+  await putAuthorizedOnceExact(data,"run-watermarks","a-1",{intentId:"a",revision:1});
+  assert.ok((await refresh(data,local)).gaps>0,"orphaned watermark forbids legacy fallback");
+});
+
+test("proof requests deduplicate across restarts only for the same worker revision",async t=>{
+  const data=await mkdtemp(path.join(tmpdir(),"captain-proof-request-"));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const {coordinate,receipts}=await api();
+  const request={sender:scope.supervisor,recipient:a.sessionId,intentId:a.intentId,runId:a.runId,
+    revision:3,instruction:"Check the existing proof.",action:"drafted"};
+  const old=await snapshot([a]);
+  const first=await coordinate(data,scope,old,request);
+  for (const action of ["dispatching","sent","acknowledged"])
+    await coordinate(data,scope,old,{...request,action,evidence:"event-3"});
+  const current=await snapshot([{...a,revision:4}]);
+  const next={...request,revision:4};
+  const second=await coordinate(data,scope,current,next);
+  assert.equal(second.action,"drafted");
+  assert.notEqual(second.id,first.id);
+  assert.equal((await coordinate(data,{...scope},current,next)).id,second.id);
+  assert.deepEqual((await receipts(data,scope)).map((m:any)=>m.revision).sort(),[3,4]);
+});
+
+test("pre-upgrade receipts retain their original key only at the recorded revision",async t=>{
+  const data=await mkdtemp(path.join(tmpdir(),"captain-existing-receipts-"));
+  t.after(()=>rm(data,{recursive:true,force:true}));
+  const {coordinate,hash}=await api();
+  const request={sender:scope.supervisor,recipient:a.sessionId,intentId:a.intentId,runId:a.runId,
+    revision:3,instruction:"Check the existing proof.",action:"drafted"};
+  const id=hash([scope.id,a.runId,a.sessionId,request.instruction]);
+  await putAuthorizedOnceExact(data,"supervisor-messages",hash(scope.id)+"-"+id+"-0",
+    {...request,id,scope:scope.id,repository:project,sequence:0});
+  const report=await snapshot([a]);
+  assert.equal((await coordinate(data,scope,report,request)).id,id);
+  assert.equal((await coordinate(data,scope,report,{...request,action:"dispatching"})).id,id);
+  const next=await snapshot([{...a,revision:4}]);
+  assert.notEqual((await coordinate(data,scope,next,{...request,revision:4})).id,id);
+});
+
 test("installed reader authenticates scoped revisions, catches stale observations and reconstructs refresh",async t=>{
   const {refresh}=await api();
   const data=await mkdtemp(path.join(tmpdir(),"captain-inventory-"));
@@ -116,7 +172,7 @@ test("installed reader authenticates scoped revisions, catches stale observation
   const write=async (row:any)=>{
     const key=row.intentId+"-"+row.revision;
     await putAuthorizedOnceExact(data,"run-revisions",key,row);
-    await putAuthorizedOnceExact(data,"run-watermarks",key,{intentId:row.intentId,runId:row.runId,revision:row.revision,
+    await putAuthorizedOnceExact(data,"run-watermarks",key,{schemaVersion:1,intentId:row.intentId,runId:row.runId,revision:row.revision,
       runSha256:createHash("sha256").update(JSON.stringify(row)).digest("hex"),previousRevisionSha256:row.previousRevisionSha256});
   };
   await write({...a,revision:0});
@@ -158,7 +214,7 @@ test("a missing observation must retain its revision floor after restart",async 
   const row={...a,revision:0};
   const sha=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
   await putAuthorizedOnceExact(data,"run-revisions","a-0",row);
-  await putAuthorizedOnceExact(data,"run-watermarks","a-0",{intentId:"a",runId:a.runId,revision:0,runSha256:sha(row)});
+  await putAuthorizedOnceExact(data,"run-watermarks","a-0",{schemaVersion:1,intentId:"a",runId:a.runId,revision:0,runSha256:sha(row)});
   await refresh(data,scope);
   await putAuthorizedOnceExact(data,"run-watermarks","a-1",{intentId:"a",revision:1});
   await refresh(data,scope);

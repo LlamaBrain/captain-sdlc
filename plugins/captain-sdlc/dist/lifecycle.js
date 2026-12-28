@@ -1259,9 +1259,9 @@ export class LifecycleStore {
         }
         return link;
     }
-    async doctor(commonGitDir, mode = "strict") {
-        const gaps = [];
-        const handoffs = await this.handoffs();
+    // Null denotes a legacy projection only. Any history, including an orphaned
+    // watermark, requires a complete authenticated chain instead.
+    async ownershipHeads() {
         // An orphaned watermark or missing revision zero must not make an owner disappear.
         const names = async (bucket) => readdir(path.join(this.dataRoot, bucket)).catch(error => {
             if (error.code === "ENOENT")
@@ -1269,16 +1269,35 @@ export class LifecycleStore {
             throw error;
         });
         const [revisions, marks, projections] = await Promise.all(["run-revisions", "run-watermarks", "runs"].map(names));
-        const histories = new Set([...revisions, ...marks].filter(name => name.endsWith(".json")).map(name => {
-            const id = /^(.+)-\d+\.json$/.exec(name)?.[1];
-            if (!id)
+        const heads = new Map();
+        for (const name of [...revisions, ...marks]) {
+            if (!name.endsWith(".json"))
+                continue;
+            const match = /^(.+)-(\d+)\.json$/.exec(name);
+            if (!match)
                 throw new Error("invalid signed run revision name");
-            return safeId(id);
-        }));
-        const ids = new Set([...histories, ...projections.filter(name => name.endsWith(".json")).map(name => safeId(name.slice(0, -5)))]);
-        const runs = (await Promise.all([...ids].map(async (id) => {
+            const id = safeId(match[1]);
+            heads.set(id, Math.max(heads.get(id) ?? 0, Number(match[2])));
+        }
+        for (const name of projections) {
+            if (!name.endsWith(".json"))
+                continue;
+            const id = safeId(name.slice(0, -5));
+            if (!heads.has(id))
+                heads.set(id, null);
+        }
+        return heads;
+    }
+    async readOwnershipRun(intentId, legacy) {
+        return this.interruptionRunReadOnly(intentId, legacy, "ownership");
+    }
+    async doctor(commonGitDir, mode = "strict") {
+        const gaps = [];
+        const handoffs = await this.handoffs();
+        const heads = await this.ownershipHeads();
+        const runs = (await Promise.all([...heads].map(async ([id, revision]) => {
             try {
-                const legacy = !histories.has(id);
+                const legacy = revision === null;
                 if (commonGitDir) {
                     const initial = await readAuthorizedReadOnly(this.dataRoot, legacy ? "runs" : "run-revisions", legacy ? id : `${id}-0`);
                     if (initial.intentId !== id)
@@ -1287,7 +1306,7 @@ export class LifecycleStore {
                         return;
                 }
                 // Ownership discovery never creates missing watermarks or reopens old work.
-                return await this.interruptionRunReadOnly(id, legacy, "ownership");
+                return await this.readOwnershipRun(id, legacy);
             }
             catch (error) {
                 if (mode === "strict")

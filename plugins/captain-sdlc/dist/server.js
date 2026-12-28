@@ -4007,23 +4007,39 @@ var init_lifecycle = __esm({
         }
         return link9;
       }
-      async doctor(commonGitDir, mode = "strict") {
-        const gaps = [];
-        const handoffs = await this.handoffs();
+      // Null denotes a legacy projection only. Any history, including an orphaned
+      // watermark, requires a complete authenticated chain instead.
+      async ownershipHeads() {
         const names2 = async (bucket6) => readdir8(path16.join(this.dataRoot, bucket6)).catch((error2) => {
           if (error2.code === "ENOENT") return [];
           throw error2;
         });
         const [revisions, marks, projections] = await Promise.all(["run-revisions", "run-watermarks", "runs"].map(names2));
-        const histories = new Set([...revisions, ...marks].filter((name2) => name2.endsWith(".json")).map((name2) => {
-          const id6 = /^(.+)-\d+\.json$/.exec(name2)?.[1];
-          if (!id6) throw new Error("invalid signed run revision name");
-          return safeId2(id6);
-        }));
-        const ids = /* @__PURE__ */ new Set([...histories, ...projections.filter((name2) => name2.endsWith(".json")).map((name2) => safeId2(name2.slice(0, -5)))]);
-        const runs = (await Promise.all([...ids].map(async (id6) => {
+        const heads = /* @__PURE__ */ new Map();
+        for (const name2 of [...revisions, ...marks]) {
+          if (!name2.endsWith(".json")) continue;
+          const match = /^(.+)-(\d+)\.json$/.exec(name2);
+          if (!match) throw new Error("invalid signed run revision name");
+          const id6 = safeId2(match[1]);
+          heads.set(id6, Math.max(heads.get(id6) ?? 0, Number(match[2])));
+        }
+        for (const name2 of projections) {
+          if (!name2.endsWith(".json")) continue;
+          const id6 = safeId2(name2.slice(0, -5));
+          if (!heads.has(id6)) heads.set(id6, null);
+        }
+        return heads;
+      }
+      async readOwnershipRun(intentId, legacy) {
+        return this.interruptionRunReadOnly(intentId, legacy, "ownership");
+      }
+      async doctor(commonGitDir, mode = "strict") {
+        const gaps = [];
+        const handoffs = await this.handoffs();
+        const heads = await this.ownershipHeads();
+        const runs = (await Promise.all([...heads].map(async ([id6, revision2]) => {
           try {
-            const legacy = !histories.has(id6);
+            const legacy = revision2 === null;
             if (commonGitDir) {
               const initial = await readAuthorizedReadOnly(
                 this.dataRoot,
@@ -4033,7 +4049,7 @@ var init_lifecycle = __esm({
               if (initial.intentId !== id6) throw new Error("signed run ownership binding is invalid");
               if (typeof initial.commonGitDir === "string" && initial.commonGitDir && !samePath5(initial.commonGitDir, commonGitDir)) return;
             }
-            return await this.interruptionRunReadOnly(id6, legacy, "ownership");
+            return await this.readOwnershipRun(id6, legacy);
           } catch (error2) {
             if (mode === "strict") throw error2;
             gaps.push({
@@ -47001,7 +47017,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.2" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.25.3" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
