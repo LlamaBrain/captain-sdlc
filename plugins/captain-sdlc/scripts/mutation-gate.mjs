@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { mutationDecision, frozenPlanMutationReason, repositoryDiagnosticsSelection } from "../dist/policy.js";
 import { git, withReadOnlyGit } from "../dist/workspace.js";
-import { validPermit, permitDiagnostic } from "./authoritative-state.mjs";
+import { validPermit, permitDiagnostic, latestRun } from "./authoritative-state.mjs";
+import { readUserRequestSource } from "../dist/user-request-source.js";
 import { repositoryIsGoverned, repositoryUsesLowStrictness } from "./governed-repository.mjs";
 import { hooksEnabled } from "./hook-control.mjs";
 import { lstat, realpath } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { captainCapability } from "../dist/capabilities.js";
 import path from "node:path";
 let raw = ""; for await (const chunk of process.stdin) raw += chunk;
 const input = JSON.parse(raw || "{}"), data = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA;
@@ -17,20 +19,73 @@ if (data && !await hooksEnabled(data)) process.exit(0);
 const diagnosticsScript = fileURLToPath(new URL("./repository-diagnostics.mjs", import.meta.url));
 const toolName = input.tool_name || "";
 const shell = /^(Bash|exec_command|shell_command)$/i.test(toolName);
+if ((toolName === "mcp__codex_tui__send_message_to_thread" && typeof input.tool_input?.prompt === "string" &&
+      input.tool_input.prompt.startsWith("[Captain ")) ||
+    (shell && typeof auditedInput === "string" && auditedInput.startsWith('node "') &&
+      auditedInput.includes("/captain-supervisor/scripts/supervisor.mjs"))) {
+  const result = await import("../skills/captain-supervisor/scripts/transport.mjs")
+    .then(module => module.supervisorDecision(data,input))
+    .catch(() => ({allow:false,reason:"Captain SDLC: missing or stale supervisor scope. Refresh or use operator relay."}));
+  if (!result.allow) process.stdout.write(JSON.stringify({hookSpecificOutput:{
+    hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:result.reason,
+  }}));
+  process.exit(0);
+}
+const capability = captainCapability(toolName);
+const operation = capability && toolName.split("__").at(-1).toLowerCase();
+const control = fileURLToPath(new URL("./hook-control.mjs", import.meta.url)).replaceAll("\\", "/");
+if (shell && auditedInput === 'node "' + control + '" off') {
+  const receipt = data && await readUserRequestSource(data, {
+    projectRoot: cwd, sessionId: input.session_id, turnId: input.turn_id,
+  }).catch(() => undefined);
+  if (receipt && /^temporarily disable captain enforcement for emergency recovery\.?$/i.test(receipt.originalText.trim()))
+    process.exit(0);
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny",
+    permissionDecisionReason: "Captain SDLC: emergency suspension requires this session's signed operator request 'Temporarily disable Captain enforcement for emergency recovery.' or direct operator control." } }));
+  process.exit(0);
+}
 const diagnosticTool = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(merge_target_diagnose|project_task_evidence|read_task_evidence)$/i.exec(toolName);
 const selection = shell
   ? repositoryDiagnosticsSelection(auditedInput, diagnosticsScript) : diagnosticTool && {
     checkout: diagnosticTool[1].toLowerCase() === "merge_target_diagnose" ? input.tool_input?.target_worktree : input.tool_input?.checkout,
     inventoryRoots: [],
   };
-const request = { toolName, cwd, sessionId: input.session_id || "", command: auditedInput,
+const request = { toolName, toolArgs: input.tool_input, cwd, sessionId: input.session_id || "", command: auditedInput,
   intentId: input.tool_input?.intent_id || input.tool_input?.resume_intent_id,
   diagnosticsScript, codexExecutable: process.env.CAPTAIN_CODEX_EXECUTABLE };
 let decision = mutationDecision({ ...request, permit: null });
+if (decision.allow && capability?.route === "session") {
+  const roots = ["project_root", "worktree", "target_worktree"].flatMap(key =>
+    typeof input.tool_input?.[key] === "string" ? [input.tool_input[key]] : []);
+  if (["captain_prepare_dependencies", "captain_recover_interrupted_session", "captain_reconcile_merge_implementation"].includes(operation)) {
+    const run = await latestRun(data, input.tool_input.intent_id).catch(() => null);
+    if (!run || run.sessionId !== input.session_id ||
+        (operation === "captain_prepare_dependencies" && (run.phase !== "tdd_red" || run.status !== "running"))) {
+      decision.allow = false;
+      decision.reason = "Captain SDLC: refresh captain_status for the exact signed owner and phase. Use signed resume for a replacement session.";
+    } else roots.push(run.worktreePath);
+  }
+  if (roots.length) {
+    const commonDirectory = async cwd => realpath(await git(
+      ["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd,
+    ));
+    const sameRepository = await (async () => {
+      const current = await commonDirectory(input.cwd || process.cwd());
+      for (const root of roots) {
+        if (!path.isAbsolute(root) || path.relative(current, await commonDirectory(root)) !== "") return false;
+      }
+      return true;
+    })().catch(() => false);
+    if (!sameRepository) {
+      decision.allow = false;
+      decision.reason = "Captain SDLC: scoped recovery requires the current authorized Git repository. Use the operator transport for a verified external repository.";
+    }
+  }
+}
 if (decision.allow && !selection) process.exit(0);
 
 let permit = null;
-if (!decision.allow) {
+if (!decision.allow && !['session', 'operator', 'trusted-client', 'deferred'].includes(capability?.route)) {
   try {
     ({ permit } = await validPermit(data, input.session_id, input.turn_id));
   } catch (error) {
@@ -39,7 +94,7 @@ if (!decision.allow) {
   if (permit) decision = mutationDecision({ ...request, permit });
 }
 const frozenReason = frozenPlanMutationReason({ ...request, permit });
-if (!frozenReason && (await repositoryUsesLowStrictness(cwd) || !await repositoryIsGoverned(cwd))) process.exit(0);
+if (!capability && !frozenReason && (await repositoryUsesLowStrictness(cwd) || !await repositoryIsGoverned(cwd))) process.exit(0);
 if (selection) {
   const sameRepository = await withReadOnlyGit(async () => {
     if (typeof selection.checkout !== "string" || !path.isAbsolute(selection.checkout)) return false;

@@ -1,21 +1,38 @@
 import path from "node:path";
+import { captainCapability } from "./capabilities.js";
+import { bindingError } from "./operation-bindings.js";
 export type Permit = { sessionId: string; turnId?: string; worktreePath: string; phase: string; intentId?: string; frozenPlanPaths?: string[] };
 export type MutationInput = {
   toolName: string; cwd: string; sessionId: string; permit: Permit | null;
-  command?: string; intentId?: string; diagnosticsScript?: string; codexExecutable?: string;
+  toolArgs?: Record<string, unknown>; command?: string; intentId?: string; diagnosticsScript?: string; codexExecutable?: string;
 };
 // Codex reports these built-ins by their PreToolUse names. Keep the full name
 // so an MCP tool with the same suffix cannot inherit the exemption.
 const sessionInspection = new Set(["get_goal", "clockcurr_time", "list_agent_models", "collaborationlist_agents"]);
 const readTools = /^(?:view_image|update_plan|request_user_input(?:_async)?|list_mcp_resources|list_mcp_resource_templates|read_mcp_resource|mcp__codex_tui__(?:list_threads|read_thread))$/i;
-const captainReads = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(?:status|user_authorization_status|user_request_status|merge_status|doctor|repository_audit|intent_lookup|merge_target_diagnose|project_task_evidence|read_task_evidence|runtime_identity|runtime_task_compatibility|begin_diagnose|branch_lease_diagnose|failed_begin_lease_diagnose|session_interruption_status|merge_diagnose|bookkeeping_status)$/i;
-const entryTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(issue_intent|begin_implementation|resume_implementation|merge_prep|merge_back|merge_begin|merge_finish|recover_merge_lease|publish_draft)$/i;
-const governedTools = /^(?:mcp__|tools\.)?captain[-_]sdlc__captain_(prepare_documentation|record_red|run_check|prepare_merge|abort_merge|commit|record_commit|prove|migrate_plan_state|record_plan_review|record_hitl_feedback|pause_implementation)$/i;
+
+
+
 export function mutationDecision(input: MutationInput): { allow: boolean; reason?: string } {
   const frozenReason = frozenPlanMutationReason(input); if (frozenReason) return deny(frozenReason);
   if (input.toolName === "send_message_to_user_async") return { allow: true };
-  if (sessionInspection.has(input.toolName) || readTools.test(input.toolName) || captainReads.test(input.toolName)) return { allow: true };
-  if (entryTools.test(input.toolName)) return { allow: true };
+  if (sessionInspection.has(input.toolName) || readTools.test(input.toolName)) return { allow: true };
+  const capability = captainCapability(input.toolName);
+  if (capability?.route === "read" || capability?.route === "signed-entry") return { allow: true };
+  if (capability?.route === "trusted-client" || capability?.route === "operator" || capability?.route === "deferred") {
+    return deny(capability.recovery);
+  }
+  const args = input.toolArgs ?? {};
+  const operation = capability ? input.toolName.split("__").at(-1)!.toLowerCase().slice("captain_".length) : "";
+  const error = bindingError(operation, args);
+  if (error) return deny(error);
+  if (capability?.route === "session") {
+    if (!input.sessionId || args.session_id !== input.sessionId) return deny("supply the current authenticated Codex session_id for this scoped operation");
+    if (capability.identity.some(key => typeof args[key] !== "string" || !args[key])) {
+      return deny("supply the exact signed recovery or bootstrap selectors returned by Captain");
+    }
+    return { allow: true };
+  }
   if (/^(Bash|exec_command|shell_command)$/i.test(input.toolName)) {
     const command = input.command ?? "";
     if (isStrictReadShell(command) || isInstalledCommand(input) ||
@@ -23,8 +40,18 @@ export function mutationDecision(input: MutationInput): { allow: boolean; reason
   }
   if (!input.permit) return deny("mutation denied until captain_begin_implementation consumes this session's implementation intent");
   if (input.permit.sessionId !== input.sessionId) return deny("implementation permit belongs to another Codex session");
-  const governed = governedTools.exec(input.toolName);
-  if (governed) { if (!input.intentId || input.intentId !== input.permit.intentId) return deny("governed tool intent does not match the active permit"); const operation = governed[1].toLowerCase(), expected: Record<string, string> = { prepare_documentation: "tdd_red", record_red: "tdd_red", run_check: "implement", prepare_merge: "implement", abort_merge: "implement", commit: "implement", record_commit: "implement", prove: "prove", migrate_plan_state: "implement", record_plan_review: "hitl" }; if (operation === "pause_implementation" || operation === "record_hitl_feedback") return ["tdd_red", "implement", "prove", "hitl"].includes(input.permit.phase) ? { allow: true } : deny(`${operation} is closed during ${input.permit.phase}`); if (operation === "prepare_documentation" && input.permit.phase === "implement") return { allow: true }; if (operation === "commit" && input.permit.phase === "prove") return { allow: true }; return input.permit.phase === expected[operation] ? { allow: true } : deny(`${governed[1]} is closed during ${input.permit.phase}`); }
+  if (capability?.route === "permit") {
+    const intent = capability.intentKey ? args[capability.intentKey] : args.intent_id ?? input.intentId;
+    if (operation === "adjudicate_compatibility" && args.turn_id !== input.permit.turnId)
+      return deny("Supply the current signed human feedback turn for this report");
+    if (!intent || intent !== input.permit.intentId) return deny("governed tool intent does not match the active permit");
+    if (capability.callerSession && (args.session_id !== input.sessionId
+      || typeof args.blocked_intent_id !== "string" || !args.blocked_intent_id || args.blocked_intent_id === intent)) {
+      return deny("supply a distinct paused parent, the active blocker, and the owning caller session");
+    }
+    return capability.phases.some(phase => phase === input.permit?.phase)
+      ? { allow: true } : deny(`${input.toolName.split("__").at(-1)} is closed during ${input.permit.phase}`);
+  }
   const owned = path.resolve(input.permit.worktreePath);
   if (/^(apply_patch|Edit|Write)$/i.test(input.toolName)) {
     const targets = patchTargets(input.command ?? "").map(target => path.resolve(input.cwd, target)); if (targets.length === 0) return deny("mutation target could not be proven");
@@ -116,7 +143,7 @@ function isInstalledCommand(input: MutationInput): boolean {
   const [node, script, action, ...args] = literalArguments(input.command ?? "") ?? [];
   if (!/^node(?:\.exe)?$/.test(node ?? "")) return false;
   const scripts = path.dirname(input.diagnosticsScript).replaceAll("\\", "/");
-  if (script === scripts + "/hook-control.mjs") return action === "status" && args.length === 0;
+  if (script === scripts + "/hook-control.mjs") return (action === "status" || action === "on") && args.length === 0;
   const cli = scripts + "/release-activation.mjs";
   if (script !== cli) return false;
   if (action === "identity") return args.length === 0;

@@ -1,3 +1,5 @@
+import { verifiedHostedBase, type HostedBase } from "./workspace.js";
+import { readUserRequestSource } from "./user-request-source.js";
 import { createCheckpointObserver } from "./metrics/checkpoint-runtime.js";
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
 import { projectCaptainEvidenceAttempt } from "./captain-evidence-projection.js";
@@ -44,7 +46,7 @@ export const taskIdSchema = z.string().regex(/^[A-Za-z0-9._#-]+$/);
 export type CaptainBeginStage = "reservation" | "lease-acquired" | "worktree-created" | "run" | "permit" | "active";
 export type ClientOwnerArgs = { client_pid?: number; close_token_hash?: string };
 export type CaptainBeginArgs = ClientOwnerArgs & { intent_id: string; objective: string; project_root: string; task_id?: string; plan_paths?: string[]; hitl_checks?: HitlCheck[] };
-export type CaptainIssueIntentArgs = { session_id: string; turn_id: string; project_root: string; prompt: string; task_id?: string; task_title?: string; milestone?: string; resume_of?: string; target_branch?: string; action?: "start" | "resume"; request_kind?: "instruction" | "goal"; source_request_id?: string; plan_reference?: PlanReference; external_task_ref?: ExternalTaskReference };
+export type CaptainIssueIntentArgs = { session_id: string; turn_id: string; project_root: string; prompt: string; task_id?: string; task_title?: string; milestone?: string; resume_of?: string; target_branch?: string; hosted_base?: HostedBase; action?: "start" | "resume"; request_kind?: "instruction" | "goal"; source_request_id?: string; plan_reference?: PlanReference; external_task_ref?: ExternalTaskReference };
 const nativeGitHub = createGitHubHostTransport();
 const nativeTaskReaders = nativeGitHub.tasks;
 const defaultNativeIssueReader = nativeTaskReaders.readIssue;
@@ -188,6 +190,12 @@ export async function captainBegin(store: LifecycleStore, { intent_id, objective
   });
 }
 export { captainCancelFailedBegin };
+export async function captainPrepareDependencies(store: LifecycleStore, args: {
+  intent_id: string; session_id: string; package_root: string;
+}) {
+  return store.prepareDependencies(args.intent_id, args.session_id, args.package_root);
+}
+
 export async function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>, offset = 0) {
   const discovery = await store.doctor(undefined, "diagnostic");
   const display = async (item: Parameters<typeof formatIntentDisplay>[0]) =>
@@ -209,7 +217,7 @@ export async function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Part
 }
 
 
-export async function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string) {
+export async function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, hosted_base, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string) {
   if (task_title !== undefined && !safeTaskTitle(task_title)) throw new Error("task_title must be a concise public label without sensitive text or paths");
   if (milestone !== undefined && !safeTaskTitle(milestone)) throw new Error("milestone must be a concise public label");
   const source = await store.userRequestSource({ projectRoot: project_root, sessionId: session_id, turnId: turn_id, sourceId: source_request_id });
@@ -222,8 +230,16 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
   if (resume_of && directiveResume && resume_of !== directiveResume) throw new Error("resume selectors conflict");
   target_branch ??= directiveTarget; resume_of ??= directiveResume;
   if (action === "start" && resume_of) throw new Error("start action conflicts with resume selector");
+  if (hosted_base) {
+    const branch = hosted_base.ref.replace(/^refs\/heads\//, "");
+    if (!source || !source_request_id || action !== "start" || target_branch || resume_of ||
+        !source.originalText.split(/[\s,;:()"']+/).some(word => word.replace(/[.!?]$/, "") === "origin/" + branch))
+      throw new Error("Hosted bootstrap requires a signed start naming origin/<branch> without a local target or resume");
+  }
+  let verified: Promise<string> | undefined;
+  const hostedHead = () => verified ??= verifiedHostedBase(project_root, hosted_base!);
   const intakeRepository = async () => {
-    const head = target_branch ? await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root) : undefined;
+    const head = hosted_base ? await hostedHead() : target_branch ? await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root) : undefined;
     const pinned = await repositoryIdentity(project_root, target_branch, head);
     const hasPolicy = await git(["ls-tree", pinned.baseHead, "--", ".captain-sdlc/codex-policy.json"], pinned.projectRoot);
     const policy = hasPolicy ? (await loadPolicy(pinned.projectRoot, pinned.baseHead)).repositoryNative : undefined;
@@ -257,7 +273,7 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
     }
   }
   const references = { ...(plan_reference ? { planReference: plan_reference } : {}), ...(external_task_ref ? { externalTaskReference: external_task_ref } : {}) };
-  const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, action, requestKind: request_kind, sourceRequestId: source_request_id, ...references, ...(source ? { adapterPrompt } : {}) }, async () => {
+  const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, ...(hosted_base ? { hostedBase: hosted_base } : {}), action, requestKind: request_kind, sourceRequestId: source_request_id, ...references, ...(source ? { adapterPrompt } : {}) }, async () => {
   if (!resume_of && task_id && action !== "start") {
     const commonGitDir = path.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
     const selected = (await store.doctor(commonGitDir)).activeRuns.filter(run => run.taskId === task_id && path.resolve(run.projectRoot) === path.resolve(project_root));
@@ -304,7 +320,7 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
         nextSteps: ["Resume the same run and worktree from its signed handoff; preserve unfinished task work and prior evidence"] });
     }
   }
-  let targetOid: string | undefined;
+  let targetOid: string | undefined = hosted_base ? await hostedHead() : undefined;
   if (target_branch && !resume_of) {
     targetOid = await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root);
     await repositoryIdentity(project_root, target_branch, targetOid);
@@ -313,7 +329,7 @@ export async function captainIssueIntent(store: LifecycleStore, { session_id, tu
   const intentId = commonGitDir && task_id ? scopedTaskIntentId(commonGitDir, task_id, target_branch) : `intent-${randomUUID()}`;
   const selected = { intentId, issuedAt: source?.recordedAt ?? new Date().toISOString(), sessionId: session_id, turnId: turn_id, projectRoot: path.resolve(project_root), prompt,
     ...(task_id ? { taskId: task_id } : {}), ...(resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId, task_id, task_title, milestone)),
-    ...(targetOid ? { targetBranch: target_branch, targetOid } : {}), ...references };
+    ...(hosted_base ? { hostedRef: hosted_base.ref, targetOid } : targetOid ? { targetBranch: target_branch, targetOid } : {}), ...references };
   return commonGitDir ? store.claimScopedTaskIntent({ ...selected, commonGitDir }) : selected;
   });
   const intentId = issued.intentId; resume_of = issued.resumeOf;
@@ -527,7 +543,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.24.8" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -603,7 +619,7 @@ const externalTaskReferenceSchema = z.object({
 }).strict().refine(({ provider, key }) => provider === "github" && key.includes("/")
   ? /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}#[1-9][0-9]{0,15}$/.test(key)
   : /^[A-Za-z0-9._#-]{1,120}$/.test(key), "Invalid external task selector");
-server.registerTool("captain_issue_intent", { description: "Issue one signed start or resume intent for the supplied client session and turn. Supply a concise public task_title suitable for display and a generated Git ref. Use task_id, a canonical configured GitHub issue or resume_of to resume the existing run.", inputSchema: { session_id: z.string().min(1).max(256), turn_id: z.string().min(1).max(256), project_root: z.string().min(1), prompt: z.string().min(1).max(65_536), plan_reference: z.object({ label: z.string().min(1).max(180), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(), external_task_ref: externalTaskReferenceSchema.optional(), task_id: taskIdSchema.optional(), task_title: z.string().max(72).optional(), milestone: z.string().max(72).optional(), resume_of: z.string().optional(), target_branch: z.string().min(1).optional(), action: z.enum(["start", "resume"]).optional(), request_kind: z.enum(["instruction", "goal"]).optional(), source_request_id: z.string().regex(/^[a-f0-9]{64}$/).optional() } }, async args => guarded(() => captainIssueIntent(store, args, dataRoot)));
+server.registerTool("captain_issue_intent", { description: "Issue one signed start or resume intent for the supplied client session and turn. Supply a concise public task_title suitable for display and a generated Git ref. Use task_id, a canonical configured GitHub issue or resume_of to resume the existing run.", inputSchema: { session_id: z.string().min(1).max(256), turn_id: z.string().min(1).max(256), project_root: z.string().min(1), prompt: z.string().min(1).max(65_536), plan_reference: z.object({ label: z.string().min(1).max(180), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(), external_task_ref: externalTaskReferenceSchema.optional(), task_id: taskIdSchema.optional(), task_title: z.string().max(72).optional(), milestone: z.string().max(72).optional(), resume_of: z.string().optional(), target_branch: z.string().min(1).optional(), hosted_base: z.object({ ref: z.string().min(1), expected_oid: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) }).strict().optional(), action: z.enum(["start", "resume"]).optional(), request_kind: z.enum(["instruction", "goal"]).optional(), source_request_id: z.string().regex(/^[a-f0-9]{64}$/).optional() } }, async args => guarded(() => captainIssueIntent(store, args, dataRoot)));
 const interruptionSchema = {
   intent_id: z.string(), session_id: z.string().min(1).max(256),
   expected_run_revision: z.number().int().nonnegative(),
@@ -649,6 +665,14 @@ server.registerTool("captain_prepare_documentation", {
   description: "Classify an exact planned or already-dirty documentation scope on the existing owned run. Pin HEAD, preserve captured policy and every proof gate, and record documentation evidence instead of fabricating a failing code test. Code/control changes remain prohibited.",
   inputSchema: { intent_id: z.string(), paths: z.array(z.string().min(1).max(2000)).min(1).max(100), reason: z.string().min(1).max(4000), expected_head: z.string().regex(/^[0-9a-f]{40,64}$/) }
 }, async ({ intent_id, paths, reason, expected_head }) => guarded(() => store.prepareDocumentation(intent_id, paths, reason, expected_head)));
+server.registerTool("captain_prepare_dependencies", {
+  description: "Prepare exact npm dependencies from the owned worktree's committed lockfile before Red. The captured policy selects eligible package roots. Returns a signed verification receipt.",
+  inputSchema: {
+    intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    session_id: z.string().min(1).max(256),
+    package_root: z.string().min(1).max(512),
+  },
+}, async args => guarded(() => captainPrepareDependencies(store, args)));
 server.registerTool("captain_record_red", { description: "Run the trusted ticket test and require it to fail before implementation.", inputSchema: { intent_id: z.string(), ticket_filter: z.string().min(1).max(512).regex(/^[A-Za-z_][A-Za-z0-9_.]*$/).optional() } }, async ({ intent_id, ticket_filter }) => guarded(() => store.recordRed(intent_id, undefined, ticket_filter)));
 server.registerTool("captain_run_check", { description: "Run a trusted ticket/smoke/regression check during the implementation loop.", inputSchema: { intent_id: z.string(), scope: z.enum(["ticket", "feature-smoke", "affected-regression"]), ticket_filter: z.string().min(1).max(512).regex(/^[A-Za-z_][A-Za-z0-9_.]*$/).optional() } }, async ({ intent_id, scope, ticket_filter }) => guarded(() => store.runCheck(intent_id, scope, ticket_filter)));
 server.registerTool("captain_verify_checkpoint", {
@@ -680,7 +704,14 @@ server.registerTool("captain_verify_checkpoint", {
     return { ...handoff, local_checkpoint: handoff.checkpoint ?? checkpointStatus(run, handoff.worktreeState),
       ...(draft ? { draft_publication: draft } : {}) };
   }));
-server.registerTool("captain_link_blocker", { description: "Append a signed dependency from a paused run to the active blocker run that must be completed before it can resume.", inputSchema: { blocked_intent_id: z.string(), blocker_intent_id: z.string() } }, async ({ blocked_intent_id, blocker_intent_id }) => guarded(() => store.linkBlocker(blocked_intent_id, blocker_intent_id)));
+server.registerTool("captain_link_blocker", {
+  description: "As the active blocker owner, associate the exact paused parent and active same-repository blocker. Reuses an existing signed link on retry.",
+  inputSchema: {
+    blocked_intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    blocker_intent_id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+    session_id: z.string().min(1).max(256),
+  },
+}, async args => guarded(() => store.linkBlocker(args.blocked_intent_id, args.blocker_intent_id, args.session_id)));
 server.registerTool("captain_doctor", {
   description: "List unfinished Captain runs and a page of paused handoffs. Pass next_handoff_offset as handoff_offset for more. Use captain_user_request_status for a selected task's original request.",
   inputSchema: { handoff_offset: z.number().int().nonnegative().optional() },
@@ -728,7 +759,10 @@ server.registerTool("captain_repossess_failed_begin", {
     expected_head: z.string().regex(/^[0-9a-f]{40,64}$/i),
     reason: z.string().trim().min(1).max(4000), user_authorization: z.string().trim().min(1).max(4096)
   }
-}, async args => guarded(() => branchLeases.repossessFailedBegin(args)));
+}, async args => guarded(() => {
+  if (!operatorDiagnostics) throw new Error("Failed Begin repossession requires the operator server and explicit direction.");
+  return branchLeases.repossessFailedBegin(args);
+}));
 server.registerTool("captain_repossess_branch_lease", {
   description: "Record explicit operator-directed repossession and release only the diagnosed orphan legacy branch reservation generation. Preserve the same worktrees, Git refs/files and old evidence. Never assert an unknown owner stopped; refuse surviving ownership and stale selectors, and fence the retired intent from later Begin.",
   inputSchema: { ...branchLeaseBindingSchema,
@@ -738,7 +772,10 @@ server.registerTool("captain_repossess_branch_lease", {
     expected_head: z.string().regex(/^[0-9a-f]{40,64}$/i),
     reason: z.string().trim().min(1).max(4000), user_authorization: z.string().trim().min(1).max(4096)
   }
-}, async args => guarded(() => branchLeases.repossess(args)));
+}, async args => guarded(() => {
+  if (!operatorDiagnostics) throw new Error("Branch repossession requires the operator server and explicit direction.");
+  return branchLeases.repossess(args);
+}));
 
 server.registerTool("captain_merge_diagnose", {
   description: "Find this caller session's signed merge operations for one exact source/target pair. Use captain_merge_target_diagnose first for a blocked destination or a queue sharing one destination. A miss here does not establish absence of an owning operation.",
@@ -1024,9 +1061,18 @@ server.registerTool("captain_record_commit", { description: "Validate the exact 
 server.registerTool("captain_reconcile_authorized_commit", { description: "Reconcile one externally-created commit only when the same active task has a signed discarded Captain commit operation and matching expressed user request. Accepts only an exact clean single-parent task commit on its own task branch; unprepared merge-target commits remain forbidden.", inputSchema: { intent_id: z.string(), paths: z.array(z.string()).min(1), subject: z.string().min(1), task_outcome: z.enum(["Implements", "Completes", "Needs-QA"]).optional(), breaking_description: z.string().min(1).max(2000).regex(/^[^\r\n\x00-\x1f\x7f]+$/).optional(), final: z.boolean().default(true) } }, async args => guarded(() => captainReconcileAuthorizedCommit(store, args)));
 server.registerTool("captain_adjudicate_compatibility", {
   description: "Record actual human compatibility feedback for the latest exact needs_human release report. Reuse the pinned native host and existing signed decision authority; never infer human acceptance from tests. Repeated unchanged feedback is idempotent and stale revisions are rejected.",
-  inputSchema: { intent_id: z.string(), choice: z.enum(["confirm-major", "reject-major", "revise"]), actor: z.string().trim().min(1).max(200),
+  inputSchema: { intent_id: z.string(), source_request_id: z.string().regex(/^[0-9a-f]{64}$/), turn_id: z.string().min(1),
+    choice: z.enum(["confirm-major", "reject-major", "revise"]), actor: z.string().trim().min(1).max(200),
     human_feedback: z.string().trim().min(1).max(12000), all_findings: z.boolean(), report_digest: z.string().regex(/^[0-9a-f]{64}$/i), finding_digest: z.string().regex(/^[0-9a-f]{64}$/i), reviewed_revision: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i), compatibility_base: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i) }
-}, async ({ intent_id, choice, actor, human_feedback, all_findings, report_digest, finding_digest, reviewed_revision, compatibility_base }) => guarded(async () => {
+}, async ({ intent_id, source_request_id, turn_id, choice, actor, human_feedback, all_findings, report_digest, finding_digest, reviewed_revision, compatibility_base }) => guarded(async () => {
+  const owner = await store.status(intent_id);
+  const source = await readUserRequestSource(dataRoot, {
+    sourceId: source_request_id, turnId: turn_id, sessionId: owner.sessionId, projectRoot: owner.projectRoot,
+  });
+  const instruction = ["Captain compatibility", intent_id, choice, actor, report_digest, finding_digest,
+    reviewed_revision, compatibility_base, all_findings ? "all" : "selected"].join(" ") + "\n" + human_feedback;
+  if (!source || source.originalText.trim() !== instruction)
+    throw new Error("Obtain the exact human compatibility decision for this report and revision. Expected UserPromptSubmit format: " + instruction);
   const run = await store.adjudicateCompatibility(intent_id, { choice, actor, humanFeedback: human_feedback, allFindings: all_findings, reportDigest: report_digest, findingDigest: finding_digest, reviewedRevision: reviewed_revision, compatibilityBase: compatibility_base });
   return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run) };
 }));

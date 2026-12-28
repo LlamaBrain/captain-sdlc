@@ -258,7 +258,7 @@ test("the first signed intermediate commit preserves unrelated staged, unstaged,
   const client = await mcp(f.data);
   let result: Awaited<ReturnType<typeof captainCommit>>;
   try {
-    const response = await client.callTool({ name: "captain_commit", arguments: checkpoint });
+    const response = await client.callTool({ name: "captain_commit", arguments: checkpoint }, undefined, { timeout: 120_000 });
     assert.equal(response.isError, undefined, JSON.stringify(response.content));
     result = response.structuredContent as typeof result;
   } finally {

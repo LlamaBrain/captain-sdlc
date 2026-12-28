@@ -591,6 +591,21 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 };
             };
         }[];
+        phases: {
+            phase: string;
+            elapsedMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            observations: number;
+            processMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+        }[];
         activities: {
             elapsedMs: {
                 samples: number;
@@ -611,21 +626,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             overflow: boolean;
         };
         scopeCount: 1;
-        phases: {
-            phase: string;
-            elapsedMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-            observations: number;
-            processMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-        }[];
         omittedPhaseGroups: number;
         omittedUsageGroups: number;
         omittedUsageObservations: number;
@@ -667,6 +667,21 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 };
             };
         }[];
+        phases: {
+            phase: string;
+            elapsedMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            observations: number;
+            processMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+        }[];
         activities: {
             elapsedMs: {
                 samples: number;
@@ -687,21 +702,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             overflow: boolean;
         };
         scopeCount: 1;
-        phases: {
-            phase: string;
-            elapsedMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-            observations: number;
-            processMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-        }[];
         omittedPhaseGroups: number;
         omittedUsageGroups: number;
         omittedUsageObservations: number;
@@ -780,6 +780,21 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 };
             };
         }[];
+        phases: {
+            phase: string;
+            elapsedMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            observations: number;
+            processMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+        }[];
         activities: {
             elapsedMs: {
                 samples: number;
@@ -800,21 +815,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             overflow: boolean;
         };
         scopeCount: 1;
-        phases: {
-            phase: string;
-            elapsedMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-            observations: number;
-            processMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-        }[];
         omittedPhaseGroups: number;
         omittedUsageGroups: number;
         omittedUsageObservations: number;
@@ -893,6 +893,21 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 };
             };
         }[];
+        phases: {
+            phase: string;
+            elapsedMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            observations: number;
+            processMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+        }[];
         activities: {
             elapsedMs: {
                 samples: number;
@@ -913,21 +928,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             overflow: boolean;
         };
         scopeCount: 1;
-        phases: {
-            phase: string;
-            elapsedMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-            observations: number;
-            processMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-        }[];
         omittedPhaseGroups: number;
         omittedUsageGroups: number;
         omittedUsageObservations: number;
@@ -1006,6 +1006,21 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 };
             };
         }[];
+        phases: {
+            phase: string;
+            elapsedMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            observations: number;
+            processMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+        }[];
         activities: {
             elapsedMs: {
                 samples: number;
@@ -1026,21 +1041,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             overflow: boolean;
         };
         scopeCount: 1;
-        phases: {
-            phase: string;
-            elapsedMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-            observations: number;
-            processMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-        }[];
         omittedPhaseGroups: number;
         omittedUsageGroups: number;
         omittedUsageObservations: number;
@@ -1119,6 +1119,21 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
                 };
             };
         }[];
+        phases: {
+            phase: string;
+            elapsedMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
+            observations: number;
+            processMs: {
+                samples: number;
+                total: number | null;
+                overflow: boolean;
+            };
+        }[];
         activities: {
             elapsedMs: {
                 samples: number;
@@ -1139,21 +1154,6 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
             overflow: boolean;
         };
         scopeCount: 1;
-        phases: {
-            phase: string;
-            elapsedMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-            activity: "verification" | "design" | "implementation" | "build" | "rework" | "lifecycle" | "tool-friction" | "waiting" | "human-attention";
-            observations: number;
-            processMs: {
-                samples: number;
-                total: number | null;
-                overflow: boolean;
-            };
-        }[];
         omittedPhaseGroups: number;
         omittedUsageGroups: number;
         omittedUsageObservations: number;

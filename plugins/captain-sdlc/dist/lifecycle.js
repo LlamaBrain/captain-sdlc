@@ -17,6 +17,7 @@ import { readWorktreeRegistration, storageRegistrationId } from "./worktree-stor
 import { assertDocumentationScope, captureDocumentationScope } from "./documentation-scope.js";
 import { isPendingPlanReview, assertOwnershipRunTail, assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
 import { namedIntentBranch } from "./intent-display.js";
+import { dependencyPreparationInput, matchesDependencyInput, prepareLockedDependencies, verifyPreparedDependencies, } from "./dependency-preparation.js";
 function deterministicIntentId(binding) {
     const scope = digest(JSON.stringify(binding));
     return `intent-${scope.slice(0, 8)}-${scope.slice(8, 12)}-${scope.slice(12, 16)}-${scope.slice(16, 20)}-${scope.slice(20, 32)}`;
@@ -785,7 +786,7 @@ export class LifecycleStore {
         // Index before publication so a crash cannot leave a new reservation unlisted.
         // A reference is only a lookup hint. The signed operation still owns recovery.
         await putAuthorizedOnceExact(this.dataRoot, path.join("begin-by-session", digest(`session-active\0${intent.sessionId}`)), safeId(intent.intentId), { schemaVersion: 1, sessionId: intent.sessionId, intentId: intent.intentId });
-        const candidate = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: new Date().toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path.resolve(intent.projectRoot), objective: input.objective, ...(input.taskId ? { taskId: input.taskId } : {}), ...(intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}), ...(intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : {}) };
+        const candidate = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: new Date().toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path.resolve(intent.projectRoot), objective: input.objective, ...(input.taskId ? { taskId: input.taskId } : {}), ...(intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}), ...(intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : intent.hostedRef ? { targetOid: intent.targetOid } : {}) };
         let operation;
         try {
             operation = await putAuthorizedOnceExact(this.dataRoot, "begin-operations", safeId(input.intentId), candidate);
@@ -1218,12 +1219,49 @@ export class LifecycleStore {
         if (error.code !== "ENOENT")
             throw error;
     } return (await Promise.all(names.filter(name => name.endsWith(".json")).map(name => readAuthorizedReadOnly(this.dataRoot, "pause-handoffs", safeId(name.slice(0, -5)))))).sort((left, right) => right.revision - left.revision); }
-    async linkBlocker(blockedIntentId, blockerIntentId) { const blocked = await this.run(blockedIntentId), blocker = await this.run(blockerIntentId); if (blocked.status !== "paused" || blocker.status === "green" || !samePath(blocked.projectRoot, blocker.projectRoot))
-        throw new Error("blocker link requires a paused parent and an active same-project blocker"); const candidate = { schemaVersion: 1, blockedIntentId: blocked.intentId, blockerIntentId: blocker.intentId, blockedRunId: blocked.runId, blockerRunId: blocker.runId, projectRoot: blocked.projectRoot, createdAt: new Date().toISOString() }, link = await putAuthorizedOnceExact(this.dataRoot, "blocker-links", `${blocked.intentId}-${blocker.intentId}`, candidate); const handoff = (await this.handoffs()).find(candidate => candidate.intentId === blocked.intentId && candidate.planPath); if (handoff?.planPath)
-        await this.projectPlanState(blocked, handoff.planPath, { status: "blocked", phase: handoff.phaseLabel ?? blocked.phase, handoff: `${handoff.intentId}-${handoff.revision}`, blocker: blockerIntentId, next: handoff.nextSteps }); return link; }
-    async doctor(commonGitDir, mode = "strict") {
-        const gaps = [];
-        const handoffs = await this.handoffs();
+    async linkBlocker(blockedIntentId, blockerIntentId, sessionId) {
+        const blocked = await this.run(blockedIntentId), blocker = await this.run(blockerIntentId);
+        if (blocked.intentId === blocker.intentId || blocked.status !== "paused"
+            || !["running", "red"].includes(blocker.status) || blocker.phase === "complete"
+            || !samePath(blocked.commonGitDir, blocker.commonGitDir)) {
+            throw new Error("Blocker link requires a paused parent and an active same-repository blocker");
+        }
+        if (sessionId !== undefined && sessionId !== blocker.sessionId)
+            throw new Error("Blocker link requires the active blocker's owning session");
+        await this.assertSessionLease(blocker);
+        const candidate = {
+            schemaVersion: 1, blockedIntentId: blocked.intentId, blockerIntentId: blocker.intentId,
+            blockedRunId: blocked.runId, blockerRunId: blocker.runId, projectRoot: blocked.projectRoot, createdAt: new Date().toISOString(),
+        };
+        const key = `${blocked.intentId}-${blocker.intentId}`;
+        let link;
+        try {
+            link = await putAuthorizedOnceExact(this.dataRoot, "blocker-links", key, candidate);
+        }
+        catch (error) {
+            try {
+                link = await readAuthorizedReadOnly(this.dataRoot, "blocker-links", key);
+            }
+            catch {
+                throw error;
+            }
+            if (link.schemaVersion !== 1 || link.blockedIntentId !== candidate.blockedIntentId
+                || link.blockerIntentId !== candidate.blockerIntentId || link.blockedRunId !== candidate.blockedRunId
+                || link.blockerRunId !== candidate.blockerRunId || !samePath(link.projectRoot, candidate.projectRoot))
+                throw error;
+        }
+        const handoff = (await this.handoffs()).find(item => item.intentId === blocked.intentId && item.planPath);
+        if (handoff?.planPath) {
+            await this.projectPlanState(blocked, handoff.planPath, {
+                status: "blocked", phase: handoff.phaseLabel ?? blocked.phase,
+                handoff: `${handoff.intentId}-${handoff.revision}`, blocker: blockerIntentId, next: handoff.nextSteps,
+            });
+        }
+        return link;
+    }
+    // Null denotes a legacy projection only. Any history, including an orphaned
+    // watermark, requires a complete authenticated chain instead.
+    async ownershipHeads() {
         // An orphaned watermark or missing revision zero must not make an owner disappear.
         const names = async (bucket) => readdir(path.join(this.dataRoot, bucket)).catch(error => {
             if (error.code === "ENOENT")
@@ -1231,16 +1269,35 @@ export class LifecycleStore {
             throw error;
         });
         const [revisions, marks, projections] = await Promise.all(["run-revisions", "run-watermarks", "runs"].map(names));
-        const histories = new Set([...revisions, ...marks].filter(name => name.endsWith(".json")).map(name => {
-            const id = /^(.+)-\d+\.json$/.exec(name)?.[1];
-            if (!id)
+        const heads = new Map();
+        for (const name of [...revisions, ...marks]) {
+            if (!name.endsWith(".json"))
+                continue;
+            const match = /^(.+)-(\d+)\.json$/.exec(name);
+            if (!match)
                 throw new Error("invalid signed run revision name");
-            return safeId(id);
-        }));
-        const ids = new Set([...histories, ...projections.filter(name => name.endsWith(".json")).map(name => safeId(name.slice(0, -5)))]);
-        const runs = (await Promise.all([...ids].map(async (id) => {
+            const id = safeId(match[1]);
+            heads.set(id, Math.max(heads.get(id) ?? 0, Number(match[2])));
+        }
+        for (const name of projections) {
+            if (!name.endsWith(".json"))
+                continue;
+            const id = safeId(name.slice(0, -5));
+            if (!heads.has(id))
+                heads.set(id, null);
+        }
+        return heads;
+    }
+    async readOwnershipRun(intentId, legacy) {
+        return this.interruptionRunReadOnly(intentId, legacy, "ownership");
+    }
+    async doctor(commonGitDir, mode = "strict") {
+        const gaps = [];
+        const handoffs = await this.handoffs();
+        const heads = await this.ownershipHeads();
+        const runs = (await Promise.all([...heads].map(async ([id, revision]) => {
             try {
-                const legacy = !histories.has(id);
+                const legacy = revision === null;
                 if (commonGitDir) {
                     const initial = await readAuthorizedReadOnly(this.dataRoot, legacy ? "runs" : "run-revisions", legacy ? id : `${id}-0`);
                     if (initial.intentId !== id)
@@ -1249,7 +1306,7 @@ export class LifecycleStore {
                         return;
                 }
                 // Ownership discovery never creates missing watermarks or reopens old work.
-                return await this.interruptionRunReadOnly(id, legacy, "ownership");
+                return await this.readOwnershipRun(id, legacy);
             }
             catch (error) {
                 if (mode === "strict")
@@ -1316,6 +1373,48 @@ export class LifecycleStore {
         this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), expectedHead);
         return this.update({ ...run, schemaVersion: 2, documentationScope, phase: "implement", evidence: [...run.evidence, { kind: "documentation_scope", ...documentationScope }] });
     }
+    preparedDependency(run, root) {
+        return run.evidence.filter(item => item.kind === "dependency_preparation_verified"
+            && item.receipt?.package_root === root).at(-1)?.receipt;
+    }
+    async prepareDependencies(intentId, sessionId, packageRoot) {
+        const run = await this.run(intentId);
+        this.phase(run, "tdd_red");
+        if (run.status !== "running" || run.sessionId !== sessionId)
+            throw new Error("Dependency preparation requires the active worktree owner's session");
+        await this.assertSessionLease(run);
+        const input = await dependencyPreparationInput(run, packageRoot);
+        return this.withOutputProducer(run, async (_authority, assertOwner) => {
+            const current = run;
+            try {
+                await assertOwner();
+                const previous = this.preparedDependency(current, packageRoot);
+                if (previous && matchesDependencyInput(previous, input)) {
+                    try {
+                        await verifyPreparedDependencies(input);
+                        return previous;
+                    }
+                    catch { /* An absent or invalid install can be repaired at the same commit. */ }
+                }
+                const confirmed = await dependencyPreparationInput(current, packageRoot);
+                if (!matchesDependencyInput({ ...input, status: "verified", cache: "offline" }, confirmed)) {
+                    throw new Error("Committed dependency inputs changed before preparation");
+                }
+                const receipt = await prepareLockedDependencies(current, confirmed);
+                await assertOwner();
+                await this.update({ ...current, evidence: [...current.evidence, { kind: "dependency_preparation_verified", receipt }] });
+                return receipt;
+            }
+            catch (error) {
+                await assertOwner();
+                await this.update({ ...current, evidence: [...current.evidence, {
+                            kind: "dependency_preparation_infrastructure_failure", packageRoot, head: input.head,
+                            lockfileSha256: input.lockfile_sha256, diagnostic: error instanceof Error ? error.message : "Dependency preparation failed",
+                        }] });
+                throw error;
+            }
+        });
+    }
     async recordRed(intentId, command, ticketFilter) {
         await this.assertFrozenScope(intentId);
         const run = await this.run(intentId);
@@ -1325,15 +1424,50 @@ export class LifecycleStore {
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
         if (!configured || (command && command !== configured))
             throw new Error("red test must use the trusted ticket command");
+        if (run.mutationOperation)
+            throw new Error("An authorized worktree operation is in progress. Finish it before running Red.");
         const selected = taskTicketCommand(run, "ticket", ticketFilter);
-        const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, "ticket", selected.command, () => this.runner(selected.command, run.worktreePath), authority));
-        const red = run.policy.redGate;
-        if (this.probe)
-            this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
-        if (!red || !red.expectedExitCodes.includes(result.exitCode) || !compileSafeRegex(red.outputPattern, "i", "trusted red gate pattern").test(`${result.stdout}\n${result.stderr}`.slice(0, 1024 * 1024)))
-            throw new Error("TDD red gate must be an expected failing test result, not an infrastructure failure");
-        const checked = await this.update({ ...run, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...run.evidence, { kind: "tdd_red", commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(`${result.stdout}\n${result.stderr}`) }] });
-        return storageIssue ? { ...checked, storage_compaction: storageIssue } : checked;
+        const roots = run.policy.dependencyPreparation?.npmPackageRoots ?? [];
+        return this.withOutputProducer(run, async (authority, assertOwner) => {
+            const current = run;
+            for (const packageRoot of roots) {
+                try {
+                    const input = await dependencyPreparationInput(current, packageRoot), receipt = this.preparedDependency(current, packageRoot);
+                    if (!receipt || !matchesDependencyInput(receipt, input)) {
+                        throw new Error("Dependency infrastructure is unprepared. Use captain_prepare_dependencies at this worktree and retry Red.");
+                    }
+                    await verifyPreparedDependencies(input);
+                }
+                catch (error) {
+                    await this.update({ ...current, evidence: [...current.evidence, {
+                                kind: "tdd_infrastructure_failure", packageRoot, head: current.baseHead,
+                                diagnostic: error instanceof Error ? error.message : "Dependency verification failed",
+                            }] });
+                    throw error;
+                }
+            }
+            const { result, storageIssue } = await this.runOutputScope(current, "ticket", selected.command, () => this.runner(selected.command, current.worktreePath), authority);
+            await assertOwner();
+            const red = current.policy.redGate;
+            if (this.probe)
+                this.assertWorktreeBinding(current, await this.probe(current.worktreePath, current.policy), this.expectedHead(current));
+            const output = `${result.stdout}\n${result.stderr}`;
+            const missingInfrastructure = roots.length && /(?:^|\n)\s*(?:#\s*)?(?:(?:code|error):\s*['"]?|Error \[)(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ENOTCACHED)\b/.test(output);
+            if (result.exitCode === 0)
+                throw new Error("TDD red gate requires an expected failing test result. The selected tests passed.");
+            if (missingInfrastructure || !red || !red.expectedExitCodes.includes(result.exitCode)
+                || !compileSafeRegex(red.outputPattern, "i", "trusted red gate pattern").test(output.slice(0, 1024 * 1024))) {
+                if (roots.length)
+                    await this.update({ ...current, evidence: [...current.evidence, {
+                                kind: "tdd_infrastructure_failure", head: current.baseHead,
+                                exitCode: result.exitCode, outputSha256: digest(output),
+                            }] });
+                throw new Error("TDD red gate must be an expected failing test result, not an infrastructure failure");
+            }
+            await this.update({ ...current, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(output) }] });
+            const checked = await this.run(intentId);
+            return storageIssue ? { ...checked, storage_compaction: storageIssue } : checked;
+        });
     }
     async recordPreparedMerge(intentId, prepared) {
         if ((await this.run(intentId)).documentationScope)

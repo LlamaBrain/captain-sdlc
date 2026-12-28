@@ -1,3 +1,4 @@
+import { type HostedBase } from "./workspace.js";
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
 import { z } from "zod";
 import { LifecycleStore, checkpointStatus, type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
@@ -28,6 +29,7 @@ export type CaptainIssueIntentArgs = {
     milestone?: string;
     resume_of?: string;
     target_branch?: string;
+    hosted_base?: HostedBase;
     action?: "start" | "resume";
     request_kind?: "instruction" | "goal";
     source_request_id?: string;
@@ -139,7 +141,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
     } | {
         issue: IssueIdentity;
         issue_identity_source: "signed_publication_receipt";
-        state: "local-only" | "blocked" | "open" | "pending" | "closed" | "offline" | "denied" | "awaiting-verification";
+        state: "local-only" | "blocked" | "open" | "offline" | "pending" | "closed" | "denied" | "awaiting-verification";
         operationId?: string;
         reason?: string;
     } | {
@@ -274,6 +276,11 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
     evidence: Array<Record<string, unknown>>;
 }>;
 export { captainCancelFailedBegin };
+export declare function captainPrepareDependencies(store: LifecycleStore, args: {
+    intent_id: string;
+    session_id: string;
+    package_root: string;
+}): Promise<import("./dependency-preparation.js").DependencyReceipt>;
 export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Partial<Pick<LifecycleStore, "intentRecord">>, offset?: number): Promise<{
     pausedHandoffs: {
         worktreeState?: {
@@ -333,7 +340,7 @@ export declare function captainDoctor(store: Pick<LifecycleStore, "doctor"> & Pa
         next_action: string;
     }[] | undefined;
 }>;
-export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string): Promise<{
+export declare function captainIssueIntent(store: LifecycleStore, { session_id, turn_id, project_root, prompt, task_id, task_title, milestone, resume_of, target_branch, hosted_base, action, request_kind, source_request_id, plan_reference, external_task_ref }: CaptainIssueIntentArgs, authorityRoot?: string): Promise<{
     intent_id: string;
     intent: {
         intent_id: string;
@@ -454,7 +461,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
     } | {
         issue: IssueIdentity;
         issue_identity_source: "signed_publication_receipt";
-        state: "local-only" | "blocked" | "open" | "pending" | "closed" | "offline" | "denied" | "awaiting-verification";
+        state: "local-only" | "blocked" | "open" | "offline" | "pending" | "closed" | "denied" | "awaiting-verification";
         operationId?: string;
         reason?: string;
     } | {

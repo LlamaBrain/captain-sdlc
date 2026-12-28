@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
+import { fileURLToPath } from "node:url";
 
 
 export async function hooksEnabled(data) {
@@ -11,8 +13,10 @@ export async function hooksEnabled(data) {
 const action = process.argv[2];
 if (action) {
   if (!["on", "off", "status"].includes(action)) throw new Error("usage: hook-control.mjs <on|off|status>");
-  const dataRoot = action === "status" ? (await import("./release-activation.mjs")).authorityRoot()
-    : process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA;
+  const cache = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins/cache/personal/captain-sdlc");
+  const installed = path.dirname(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")) === cache;
+  const dataRoot = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA ||
+    (action === "status" || installed ? (await import("./release-activation.mjs")).authorityRoot() : undefined);
   if (!dataRoot) throw new Error("Select the authorized PLUGIN_DATA directory before changing hook state");
   const statePath = path.join(dataRoot, "hook-control.json");
   const enabled = action === "status" ? await hooksEnabled(dataRoot) : action === "on";

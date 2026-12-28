@@ -125,6 +125,29 @@ test("native adjudication rejects empty feedback and a stale reviewed revision",
   await assert.rejects((f.store as any).adjudicateCompatibility(f.intent,input),/source|revision|committed|binding/i);
 });
 
+test("native smoke captures a fresh signed compatibility turn for the exact report and revision",async()=>{
+  const root=await temporary(), repo=path.join(root,"repo"), data=path.join(root,"sdk-authority");
+  await mkdir(repo);
+  await git(["init","-b","dev"],repo);
+  await mkdir(path.join(repo,".captain-sdlc"));
+  await writeFile(path.join(repo,".captain-sdlc/codex-policy.json"),"{}");
+  await git(["add","--",".captain-sdlc/codex-policy.json"],repo);
+  await git(["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","test: enroll disposable repository"],repo);
+  const modulePath="../scripts/native-core-mcp-smoke.mjs";
+  const {fixtureReview}=await import(modulePath);
+  const {readUserRequestSource}=await import("../src/user-request-source.js");
+  const decision={intent_id:"native",choice:"reject-major",actor:"fixture operator",
+    human_feedback:"Review the fixture replacement.",all_findings:true,report_digest:"1".repeat(64),
+    finding_digest:"2".repeat(64),reviewed_revision:context.head,compatibility_base:context.base};
+  const signed=fixtureReview(root,decision);
+  assert.equal(signed.turn_id,"native-core-fixture-review");
+  assert.match(signed.source_request_id,/^[a-f0-9]{64}$/);
+  const evidence=await readUserRequestSource(data,{projectRoot:repo,sessionId:"native-core-fixture-session",
+    turnId:signed.turn_id,sourceId:signed.source_request_id});
+  assert.equal(evidence?.originalText,
+    `Captain compatibility native reject-major fixture operator ${decision.report_digest} ${decision.finding_digest} ${context.head} ${context.base} all\n${decision.human_feedback}`);
+});
+
 test("public MCP advertises bounded compatibility adjudication and rejects unbound decisions",async()=>{
   const {Client}=await import("@modelcontextprotocol/sdk/client/index.js");
   const {StdioClientTransport}=await import("@modelcontextprotocol/sdk/client/stdio.js");
@@ -137,7 +160,14 @@ test("public MCP advertises bounded compatibility adjudication and rejects unbou
     await client.connect(transport);
     const tool=(await client.listTools()).tools.find(tool=>tool.name==="captain_adjudicate_compatibility");
     assert.ok(tool,"actual public MCP must expose compatibility adjudication");
-    const result=await client.callTool({name:tool.name,arguments:{intent_id:"missing-fixture-run",choice:"reject-major",actor:"fixture human",human_feedback:"Fixture feedback",all_findings:true,report_digest:"1".repeat(64),finding_digest:"2".repeat(64),reviewed_revision:context.head,compatibility_base:context.base}});
+    for(const field of ["source_request_id","turn_id"]) {
+      assert.ok(tool.inputSchema.required?.includes(field),field+" must bind the review to a signed user turn");
+    }
+    const decision={intent_id:"missing-fixture-run",choice:"reject-major",actor:"fixture human",human_feedback:"Fixture feedback",all_findings:true,report_digest:"1".repeat(64),finding_digest:"2".repeat(64),reviewed_revision:context.head,compatibility_base:context.base};
+    const unsigned=await client.callTool({name:tool.name,arguments:decision});
+    assert.equal(unsigned.isError,true);
+    for(const field of ["source_request_id","turn_id"]) assert.match(JSON.stringify(unsigned.content),new RegExp(field));
+    const result=await client.callTool({name:tool.name,arguments:{...decision,source_request_id:"3".repeat(64),turn_id:"fixture-review"}});
     assert.equal(result.isError,true,"unbound run cannot manufacture a compatibility decision");
   } finally {await client.close();}
 });

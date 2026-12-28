@@ -11,6 +11,7 @@ export type MutationInput = {
     cwd: string;
     sessionId: string;
     permit: Permit | null;
+    toolArgs?: Record<string, unknown>;
     command?: string;
     intentId?: string;
     diagnosticsScript?: string;
