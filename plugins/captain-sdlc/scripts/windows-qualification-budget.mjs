@@ -6,6 +6,10 @@ import { performance } from "node:perf_hooks";
 
 export const warningMs = 25 * 60_000;
 export const limitMs = 30 * 60_000;
+const graceMs = 3_000;
+const reapMs = 5_000;
+// The runner owns teardown and the final evidence write inside the wall clock.
+export const workLimitMs = limitMs - graceMs - reapMs - 2_000;
 
 // Includes setup and, on an explicit retry, time already spent on the same candidate.
 // Use a monotonic clock after sampling the caller's wall-clock start exactly once.
@@ -21,9 +25,10 @@ export function startQualificationBudget({ now = () => performance.now(), carrie
   const start = now();
   const elapsed = () => Math.ceil(carriedMs + now() - start);
   const warning = setTimeout(onWarning, Math.max(0, warningMs - elapsed()));
-  const expiry = setTimeout(onExpiry, Math.max(0, limitMs - elapsed()));
+  const expiry = setTimeout(onExpiry, Math.max(0, workLimitMs - elapsed()));
   return {
     elapsed,
+    workExpired: () => elapsed() >= workLimitMs,
     expired: () => elapsed() >= limitMs,
     close() { clearTimeout(warning); clearTimeout(expiry); },
   };
@@ -84,7 +89,7 @@ export function stopOwnedTree(child, cooperative) {
     if (process.platform === "win32") {
       execFile(path.join(process.env.SystemRoot, "System32/taskkill.exe"),
         ["/T", "/PID", String(child.pid), ...(force ? ["/F"] : [])],
-        { windowsHide: true, timeout: 5000 }, error => {
+        { windowsHide: true, timeout: reapMs }, error => {
           if (force && error && alive()) {
             console.error("Could not reap the entire qualification tree", child.pid, error.message);
             child.kill();
@@ -96,6 +101,6 @@ export function stopOwnedTree(child, cooperative) {
     }
   }
   if (!cooperative) stop(false);
-  const fallback = setTimeout(() => stop(true), 3000);
+  const fallback = setTimeout(() => stop(true), graceMs);
   child.once("close", () => clearTimeout(fallback));
 }

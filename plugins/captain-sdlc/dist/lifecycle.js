@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
-import { runAuthorizedNativeReleaseIntentChecker, acquireAuthorizedLease, assertIntentNotRepossessed, ensureAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration, writeAuthorized } from "./authority.js";
+import { readRunCheckpoints, runAuthorizedNativeReleaseIntentChecker, acquireAuthorizedLease, assertIntentNotRepossessed, ensureAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration, writeAuthorized } from "./authority.js";
 import { createBeginDiagnosticAdapter } from "./begin-diagnostic-adapter.js";
 import { probeSessionOwner, validateSessionOwner } from "./session-interruption.js";
 import { compileSafeRegex, subjectVersion } from "./validation.js";
@@ -2717,39 +2717,63 @@ export class LifecycleStore {
     permit(run) { return { schemaVersion: 1, sessionId: run.sessionId, turnId: run.turnId, worktreePath: run.worktreePath, phase: run.phase, intentId: run.intentId, runId: run.runId, runRevision: run.revision, operationToken: run.operationToken, activationToken: run.activationToken ?? run.operationToken, sessionLeaseId: run.sessionLeaseId, sessionLeaseToken: run.sessionLeaseToken, frozenPlanPaths: run.policy.approvedPlans?.map(plan => plan.path) ?? [], activated: true }; }
     phase(run, expected) { if (run.phase !== expected)
         throw new Error(`expected ${expected} phase, found ${run.phase}`); }
-    async run(id) { const safe = safeId(id), prefix = `${safe}-`; let names = []; try {
-        names = await readdir(path.join(this.dataRoot, "run-revisions"));
+    async run(id) {
+        const safe = safeId(id), prefix = `${safe}-`;
+        let names = [];
+        try {
+            names = await readdir(path.join(this.dataRoot, "run-revisions"));
+        }
+        catch (error) {
+            if (error.code !== "ENOENT")
+                throw error;
+        }
+        const revisions = names.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match) => Boolean(match)).map(match => Number(match[1])).sort((a, b) => a - b);
+        if (!revisions.length) {
+            const legacy = await this.load("runs", safe), normalized = { ...legacy, revision: legacy.revision ?? 0 };
+            if (normalized.schemaVersion !== 1 || normalized.documentationScope)
+                throw new Error("legacy run cannot inject documentation schema without its audited revision chain");
+            await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${safe}-0`, normalized);
+            await this.writeRunWatermark(normalized);
+            return normalized;
+        }
+        for (let index = 0; index < revisions.length; index++)
+            if (revisions[index] !== index)
+                throw new Error("signed run revision sequence is not contiguous");
+        let latest, previous;
+        const missing = [];
+        for await (const { revision, run, watermark } of readRunCheckpoints(this.dataRoot, safe, revisions.length)) {
+            latest = run;
+            if (latest.intentId !== id || latest.revision !== revision ||
+                (revision === 0 ? latest.previousRevisionSha256 !== undefined : latest.previousRevisionSha256 !== digest(JSON.stringify(previous))))
+                throw new Error("signed run revision binding is invalid");
+            assertRunRevisionTransition(previous, latest);
+            if (watermark === undefined)
+                missing.push(latest);
+            else if (JSON.stringify(watermark) !== JSON.stringify(this.runWatermark(latest)))
+                throw new Error("signed authorized checkpoint does not match the existing operation");
+            previous = latest;
+        }
+        for (const run of missing)
+            await this.writeRunWatermark(run);
+        let watermarkNames = [];
+        try {
+            watermarkNames = await readdir(path.join(this.dataRoot, "run-watermarks"));
+        }
+        catch (error) {
+            if (error.code !== "ENOENT")
+                throw error;
+        }
+        const watermarks = watermarkNames.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match) => Boolean(match)).map(match => Number(match[1]));
+        if (watermarks.some(revision => revision > latest.revision))
+            throw new Error("signed run revision tail regressed behind its monotonic watermark");
+        return latest;
     }
-    catch (error) {
-        if (error.code !== "ENOENT")
-            throw error;
-    } const revisions = names.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match) => Boolean(match)).map(match => Number(match[1])).sort((a, b) => a - b); if (!revisions.length) {
-        const legacy = await this.load("runs", safe), normalized = { ...legacy, revision: legacy.revision ?? 0 };
-        if (normalized.schemaVersion !== 1 || normalized.documentationScope)
-            throw new Error("legacy run cannot inject documentation schema without its audited revision chain");
-        await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${safe}-0`, normalized);
-        await this.writeRunWatermark(normalized);
-        return normalized;
-    } for (let index = 0; index < revisions.length; index++)
-        if (revisions[index] !== index)
-            throw new Error("signed run revision sequence is not contiguous"); let latest, previous; for (const revision of revisions) {
-        latest = await this.load("run-revisions", `${safe}-${revision}`);
-        if (latest.intentId !== id || latest.revision !== revision || (revision === 0 ? latest.previousRevisionSha256 !== undefined : latest.previousRevisionSha256 !== digest(JSON.stringify(previous))))
-            throw new Error("signed run revision binding is invalid");
-        assertRunRevisionTransition(previous, latest);
-        await this.writeRunWatermark(latest);
-        previous = latest;
-    } let watermarkNames = []; try {
-        watermarkNames = await readdir(path.join(this.dataRoot, "run-watermarks"));
-    }
-    catch (error) {
-        if (error.code !== "ENOENT")
-            throw error;
-    } const watermarks = watermarkNames.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match) => Boolean(match)).map(match => Number(match[1])); if (watermarks.some(revision => revision > latest.revision))
-        throw new Error("signed run revision tail regressed behind its monotonic watermark"); return latest; }
     async update(run) { const current = await this.run(run.intentId); if (current.revision !== run.revision || current.runId !== run.runId)
         throw new Error("Captain run changed concurrently; retry from authoritative status"); const { user_request: _context, storage_compaction: _storage, checkpoint: _checkpoint, ...persistedRun } = run; const next = { ...persistedRun, revision: current.revision + 1, previousRevisionSha256: digest(JSON.stringify(current)) }; const stored = await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${run.intentId}-${next.revision}`, next); await this.writeRunWatermark(stored); await this.hooks?.afterRunRevision?.(stored); await this.reconcileRunProjections(await this.run(run.intentId)); return stored; }
-    async writeRunWatermark(run) { await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", `${run.intentId}-${run.revision}`, { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 }); }
+    runWatermark(run) { return { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 }; }
+    async writeRunWatermark(run) {
+        await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", run.intentId + "-" + run.revision, this.runWatermark(run));
+    }
     async reconcileRunProjections(run) { const latest = await this.run(run.intentId); await this.project("runs", latest.intentId, latest); if (latest.status !== "green" && latest.status !== "paused" && latest.sessionLeaseId && latest.sessionLeaseToken)
         try {
             const activated = await this.load("begin-activated", latest.operationToken);

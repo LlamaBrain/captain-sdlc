@@ -15,22 +15,25 @@ export const readJson = async file => JSON.parse((await readFile(file, "utf8")).
 const pathKey = value => process.platform === "win32" ? path.resolve(value).replace(/^\\\\\?\\/, "").toLowerCase() : path.resolve(value);
 export const samePath = (a, b) => typeof a === "string" && typeof b === "string" && pathKey(a) === pathKey(b);
 
-async function packageFiles(root, relative = "", filter) {
+async function packageFiles(root, relative = "", filter, signal) {
+  signal?.throwIfAborted();
   const entries = await readdir(path.join(root, relative), { withFileTypes: true });
   const files = [];
   for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name))) {
     if (!relative && filter && !filter.has(entry.name)) continue;
     const name = relative ? relative + "/" + entry.name : entry.name;
-    if (entry.isDirectory()) files.push(...await packageFiles(root, name));
-    else if (entry.isFile()) files.push([name, sha256(await readFile(path.join(root, name)))]);
+    if (entry.isDirectory()) files.push(...await packageFiles(root, name, undefined, signal));
+    else if (entry.isFile()) files.push([name, sha256(await readFile(path.join(root, name), { signal }))]);
     else throw new Error("Captain package contains a linked or unsupported entry: " + name);
   }
   return files;
 }
 
-export async function packageIdentity(directory, developmentCheckout = false) {
+export async function packageIdentity(directory, developmentCheckout = false, signal) {
+  signal?.throwIfAborted();
   const root = await realpath(directory);
-  const files = await packageFiles(root, "", developmentCheckout ? distributionEntries : undefined);
+  const files = await packageFiles(root, "", developmentCheckout ? distributionEntries : undefined, signal);
+  signal?.throwIfAborted();
   const hashes = new Map(files);
   for (const name of ["package.json", ".codex-plugin/plugin.json", "dist/server.js", "hooks/hooks.json"]) {
     if (!hashes.has(name)) throw new Error("Incomplete Captain package. Missing " + name);

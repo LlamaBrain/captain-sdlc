@@ -133,21 +133,50 @@ async function leaseState(root, id) {
     }
     if (revisions[0] !== 0 || revisions.some((revision, index) => revision !== index))
         throw new Error("authorized lease revision chain is not contiguous");
+    // A complete immutable chain needs one key snapshot, verified again before
+    // returning. Incomplete chains still publish through the original atomic path.
+    const complete = revisions.length > 1 && watermarks.length === revisions.length &&
+        watermarks.every((revision, index) => revision === index);
+    const keyFile = path.join(root, "authority.key");
+    // ENOENT means a free lease to callers. Losing evidence during a scan must fail closed.
+    const existing = (file) => readFile(file, "utf8").catch((error) => {
+        if (error.code === "ENOENT")
+            throw new Error("signed lease evidence disappeared during lookup", { cause: error });
+        throw error;
+    });
+    const snapshot = complete ? await existing(keyFile) : undefined;
+    const scan = snapshot === undefined ? undefined : async (file, kind) => kind === "key" ? snapshot : existing(file);
     let previous;
     for (const revision of revisions) {
-        const current = await readAuthorized(root, "lease-revisions", `${leaseId}-${revision}`);
+        const entry = `${leaseId}-${revision}`;
+        const current = scan
+            ? await readAuthorizedReadOnly(root, "lease-revisions", entry, scan)
+            : await readAuthorized(root, "lease-revisions", entry);
         if (current.schemaVersion !== 1 || current.leaseId !== leaseId || current.revision !== revision || (revision === 0 ? current.previousSha256 !== undefined : current.previousSha256 !== digest(previous)))
             throw new Error("authorized lease revision chain is invalid");
         if (!current.payload || typeof current.payload.intentId !== "string" || typeof current.payload.leaseToken !== "string" || !["held", "released"].includes(current.state))
             throw new Error("authorized lease revision payload is invalid");
-        await writeLeaseWatermark(root, current);
+        if (scan) {
+            const mark = await readAuthorizedReadOnly(root, "lease-watermarks", entry, scan);
+            if (JSON.stringify(mark) !== JSON.stringify(leaseWatermark(current)))
+                throw new Error("signed authorized checkpoint does not match the existing operation");
+        }
+        else
+            await writeLeaseWatermark(root, current);
         previous = current;
     }
+    if (snapshot !== undefined && !timingSafeEqual(decodeKey(snapshot), decodeKey(await existing(keyFile))))
+        throw new Error("Captain authority key changed during lookup. Retry against the current authority.");
     if (watermarks.some(revision => revision > previous.revision))
         throw new Error("authorized lease revision tail regressed behind its signed watermark");
     return previous;
 }
-async function writeLeaseWatermark(root, revision) { const value = { schemaVersion: 1, leaseId: revision.leaseId, revision: revision.revision, revisionSha256: digest(revision), ...(revision.previousSha256 ? { previousSha256: revision.previousSha256 } : {}) }; await putAuthorizedOnceExact(root, "lease-watermarks", `${revision.leaseId}-${revision.revision}`, value); }
+function leaseWatermark(revision) {
+    return { schemaVersion: 1, leaseId: revision.leaseId, revision: revision.revision, revisionSha256: digest(revision), ...(revision.previousSha256 ? { previousSha256: revision.previousSha256 } : {}) };
+}
+async function writeLeaseWatermark(root, revision) {
+    await putAuthorizedOnceExact(root, "lease-watermarks", `${revision.leaseId}-${revision.revision}`, leaseWatermark(revision));
+}
 async function appendLeaseRevision(root, id, previous, state, payload) {
     const revision = (previous?.revision ?? -1) + 1, value = { schemaVersion: 1, leaseId: safe(id), revision, ...(previous ? { previousSha256: digest(previous) } : {}), state, payload };
     const stored = await putAuthorizedOnceExact(root, "lease-revisions", `${safe(id)}-${revision}`, value);
@@ -310,10 +339,48 @@ export async function inspectInterruptedRelease(root, id) {
     });
     return { lease, finish };
 }
+async function openChainScan(root) {
+    const file = path.join(root, "authority.key");
+    const readKey = () => readFile(file, "utf8").catch(error => {
+        if (error.code === "ENOENT")
+            throw new Error("Captain authority key disappeared during lookup", { cause: error });
+        throw error;
+    });
+    const text = await readKey(), initial = decodeKey(text);
+    return {
+        scan: async (name, kind) => kind === "key" ? text : readFile(name, "utf8"),
+        async verify() {
+            if (!timingSafeEqual(initial, decodeKey(await readKey())))
+                throw new Error("Captain authority key changed during lookup. Retry against the current authority.");
+        },
+    };
+}
+// Consume the entire scan before publishing or repairing a checkpoint. Missing
+// watermarks are distinct from a missing revision, corrupt tag or lost key.
+export async function* readRunCheckpoints(root, intent, count) {
+    const { scan, verify } = await openChainScan(root);
+    for (let revision = 0; revision < count; revision++) {
+        const id = intent + "-" + revision;
+        const [run, watermark] = await Promise.all([
+            readAuthorizedReadOnly(root, "run-revisions", id, scan).catch(error => {
+                if (error.code === "ENOENT")
+                    throw new Error("signed run revision disappeared during lookup", { cause: error });
+                throw error;
+            }),
+            readAuthorizedReadOnly(root, "run-watermarks", id, scan).catch(error => {
+                if (error.code !== "ENOENT")
+                    throw error;
+                return undefined;
+            }),
+        ]);
+        yield { revision, run, watermark };
+    }
+    await verify();
+}
 async function inspectLeaseChain(root, id, incomplete) {
     const leaseId = safe(id);
     // Absence is meaningful only in an existing authenticated authority store.
-    decodeKey(await readFile(path.join(root, "authority.key"), "utf8"));
+    const { scan, verify } = await openChainScan(root);
     const expression = new RegExp(`^${leaseId}-([0-9]+)\\.json$`);
     const names = async (bucket) => {
         try {
@@ -333,13 +400,15 @@ async function inspectLeaseChain(root, id, incomplete) {
             throw new Error("authorized lease revision tail regressed behind its signed watermark");
         let legacy;
         try {
-            legacy = await readAuthorizedReadOnly(root, "leases", leaseId);
+            legacy = await readAuthorizedReadOnly(root, "leases", leaseId, scan);
         }
         catch (error) {
             if (error.code !== "ENOENT")
                 throw error;
+            await verify();
             return undefined;
         }
+        await verify();
         if (!validPayload(legacy))
             throw new Error("authorized legacy lease payload is invalid");
         return { state: "held", payload: legacy, revision: null, legacy: true };
@@ -350,7 +419,7 @@ async function inspectLeaseChain(root, id, incomplete) {
         throw new Error("authorized lease revision tail regressed behind its signed watermark");
     let previous;
     for (const revision of revisions) {
-        const current = await readAuthorizedReadOnly(root, "lease-revisions", `${leaseId}-${revision}`);
+        const current = await readAuthorizedReadOnly(root, "lease-revisions", `${leaseId}-${revision}`, scan);
         if (current.schemaVersion !== 1 || current.leaseId !== leaseId || current.revision !== revision || (revision === 0 ? current.previousSha256 !== undefined : current.previousSha256 !== digest(previous)))
             throw new Error("authorized lease revision chain is invalid");
         if (!validPayload(current.payload) || !["held", "released"].includes(current.state))
@@ -362,12 +431,13 @@ async function inspectLeaseChain(root, id, incomplete) {
             previous = current;
             continue;
         }
-        const existing = await readAuthorizedReadOnly(root, "lease-watermarks", `${leaseId}-${revision}`);
+        const existing = await readAuthorizedReadOnly(root, "lease-watermarks", `${leaseId}-${revision}`, scan);
         const expected = { schemaVersion: 1, leaseId, revision, revisionSha256: digest(current), ...(current.previousSha256 ? { previousSha256: current.previousSha256 } : {}) };
         if (JSON.stringify(existing) !== JSON.stringify(expected))
             throw new Error("signed lease watermark checkpoint does not match its revision");
         previous = current;
     }
+    await verify();
     return { state: previous.state, payload: previous.payload, revision: previous.revision, legacy: false };
 }
 /** Preserve the existing public read-only lease result shape. */

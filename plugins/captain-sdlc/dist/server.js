@@ -393,20 +393,37 @@ async function leaseState(root, id6) {
     }
   }
   if (revisions[0] !== 0 || revisions.some((revision2, index) => revision2 !== index)) throw new Error("authorized lease revision chain is not contiguous");
+  const complete = revisions.length > 1 && watermarks.length === revisions.length && watermarks.every((revision2, index) => revision2 === index);
+  const keyFile = path3.join(root, "authority.key");
+  const existing = (file) => readFile3(file, "utf8").catch((error2) => {
+    if (error2.code === "ENOENT") throw new Error("signed lease evidence disappeared during lookup", { cause: error2 });
+    throw error2;
+  });
+  const snapshot3 = complete ? await existing(keyFile) : void 0;
+  const scan = snapshot3 === void 0 ? void 0 : async (file, kind) => kind === "key" ? snapshot3 : existing(file);
   let previous;
   for (const revision2 of revisions) {
-    const current2 = await readAuthorized(root, "lease-revisions", `${leaseId2}-${revision2}`);
+    const entry2 = `${leaseId2}-${revision2}`;
+    const current2 = scan ? await readAuthorizedReadOnly(root, "lease-revisions", entry2, scan) : await readAuthorized(root, "lease-revisions", entry2);
     if (current2.schemaVersion !== 1 || current2.leaseId !== leaseId2 || current2.revision !== revision2 || (revision2 === 0 ? current2.previousSha256 !== void 0 : current2.previousSha256 !== digest(previous))) throw new Error("authorized lease revision chain is invalid");
     if (!current2.payload || typeof current2.payload.intentId !== "string" || typeof current2.payload.leaseToken !== "string" || !["held", "released"].includes(current2.state)) throw new Error("authorized lease revision payload is invalid");
-    await writeLeaseWatermark(root, current2);
+    if (scan) {
+      const mark = await readAuthorizedReadOnly(root, "lease-watermarks", entry2, scan);
+      if (JSON.stringify(mark) !== JSON.stringify(leaseWatermark(current2)))
+        throw new Error("signed authorized checkpoint does not match the existing operation");
+    } else await writeLeaseWatermark(root, current2);
     previous = current2;
   }
+  if (snapshot3 !== void 0 && !timingSafeEqual(decodeKey(snapshot3), decodeKey(await existing(keyFile))))
+    throw new Error("Captain authority key changed during lookup. Retry against the current authority.");
   if (watermarks.some((revision2) => revision2 > previous.revision)) throw new Error("authorized lease revision tail regressed behind its signed watermark");
   return previous;
 }
+function leaseWatermark(revision2) {
+  return { schemaVersion: 1, leaseId: revision2.leaseId, revision: revision2.revision, revisionSha256: digest(revision2), ...revision2.previousSha256 ? { previousSha256: revision2.previousSha256 } : {} };
+}
 async function writeLeaseWatermark(root, revision2) {
-  const value = { schemaVersion: 1, leaseId: revision2.leaseId, revision: revision2.revision, revisionSha256: digest(revision2), ...revision2.previousSha256 ? { previousSha256: revision2.previousSha256 } : {} };
-  await putAuthorizedOnceExact(root, "lease-watermarks", `${revision2.leaseId}-${revision2.revision}`, value);
+  await putAuthorizedOnceExact(root, "lease-watermarks", `${revision2.leaseId}-${revision2.revision}`, leaseWatermark(revision2));
 }
 async function appendLeaseRevision(root, id6, previous, state, payload) {
   const revision2 = (previous?.revision ?? -1) + 1, value = { schemaVersion: 1, leaseId: safe(id6), revision: revision2, ...previous ? { previousSha256: digest(previous) } : {}, state, payload };
@@ -525,9 +542,42 @@ async function* readAuthorizedBatchReadOnly(root, bucket7, ids, readText = (file
 async function readAuthorizedLeaseSnapshotReadOnly(root, id6) {
   return inspectLeaseChain(root, id6);
 }
+async function openChainScan(root) {
+  const file = path3.join(root, "authority.key");
+  const readKey = () => readFile3(file, "utf8").catch((error2) => {
+    if (error2.code === "ENOENT") throw new Error("Captain authority key disappeared during lookup", { cause: error2 });
+    throw error2;
+  });
+  const text3 = await readKey(), initial = decodeKey(text3);
+  return {
+    scan: async (name2, kind) => kind === "key" ? text3 : readFile3(name2, "utf8"),
+    async verify() {
+      if (!timingSafeEqual(initial, decodeKey(await readKey())))
+        throw new Error("Captain authority key changed during lookup. Retry against the current authority.");
+    }
+  };
+}
+async function* readRunCheckpoints(root, intent, count4) {
+  const { scan, verify } = await openChainScan(root);
+  for (let revision2 = 0; revision2 < count4; revision2++) {
+    const id6 = intent + "-" + revision2;
+    const [run, watermark] = await Promise.all([
+      readAuthorizedReadOnly(root, "run-revisions", id6, scan).catch((error2) => {
+        if (error2.code === "ENOENT") throw new Error("signed run revision disappeared during lookup", { cause: error2 });
+        throw error2;
+      }),
+      readAuthorizedReadOnly(root, "run-watermarks", id6, scan).catch((error2) => {
+        if (error2.code !== "ENOENT") throw error2;
+        return void 0;
+      })
+    ]);
+    yield { revision: revision2, run, watermark };
+  }
+  await verify();
+}
 async function inspectLeaseChain(root, id6, incomplete) {
   const leaseId2 = safe(id6);
-  decodeKey(await readFile3(path3.join(root, "authority.key"), "utf8"));
+  const { scan, verify } = await openChainScan(root);
   const expression = new RegExp(`^${leaseId2}-([0-9]+)\\.json$`);
   const names2 = async (bucket7) => {
     try {
@@ -544,11 +594,13 @@ async function inspectLeaseChain(root, id6, incomplete) {
     if (watermarks.length) throw new Error("authorized lease revision tail regressed behind its signed watermark");
     let legacy;
     try {
-      legacy = await readAuthorizedReadOnly(root, "leases", leaseId2);
+      legacy = await readAuthorizedReadOnly(root, "leases", leaseId2, scan);
     } catch (error2) {
       if (error2.code !== "ENOENT") throw error2;
+      await verify();
       return void 0;
     }
+    await verify();
     if (!validPayload(legacy)) throw new Error("authorized legacy lease payload is invalid");
     return { state: "held", payload: legacy, revision: null, legacy: true };
   }
@@ -556,7 +608,7 @@ async function inspectLeaseChain(root, id6, incomplete) {
   if (watermarks.some((revision2) => revision2 > revisions[revisions.length - 1])) throw new Error("authorized lease revision tail regressed behind its signed watermark");
   let previous;
   for (const revision2 of revisions) {
-    const current2 = await readAuthorizedReadOnly(root, "lease-revisions", `${leaseId2}-${revision2}`);
+    const current2 = await readAuthorizedReadOnly(root, "lease-revisions", `${leaseId2}-${revision2}`, scan);
     if (current2.schemaVersion !== 1 || current2.leaseId !== leaseId2 || current2.revision !== revision2 || (revision2 === 0 ? current2.previousSha256 !== void 0 : current2.previousSha256 !== digest(previous))) throw new Error("authorized lease revision chain is invalid");
     if (!validPayload(current2.payload) || !["held", "released"].includes(current2.state)) throw new Error("authorized lease revision payload is invalid");
     if (incomplete && revision2 === revisions.at(-1) && current2.state === "released" && previous?.state === "held" && JSON.stringify(current2.payload) === JSON.stringify(previous.payload) && !watermarks.includes(revision2)) {
@@ -564,11 +616,12 @@ async function inspectLeaseChain(root, id6, incomplete) {
       previous = current2;
       continue;
     }
-    const existing = await readAuthorizedReadOnly(root, "lease-watermarks", `${leaseId2}-${revision2}`);
+    const existing = await readAuthorizedReadOnly(root, "lease-watermarks", `${leaseId2}-${revision2}`, scan);
     const expected = { schemaVersion: 1, leaseId: leaseId2, revision: revision2, revisionSha256: digest(current2), ...current2.previousSha256 ? { previousSha256: current2.previousSha256 } : {} };
     if (JSON.stringify(existing) !== JSON.stringify(expected)) throw new Error("signed lease watermark checkpoint does not match its revision");
     previous = current2;
   }
+  await verify();
   return { state: previous.state, payload: previous.payload, revision: previous.revision, legacy: false };
 }
 async function readAuthorizedLeaseStateReadOnly(root, id6) {
@@ -5967,13 +6020,18 @@ ${result.stderr}`;
         }
         for (let index = 0; index < revisions.length; index++) if (revisions[index] !== index) throw new Error("signed run revision sequence is not contiguous");
         let latest, previous;
-        for (const revision2 of revisions) {
-          latest = await this.load("run-revisions", `${safe2}-${revision2}`);
-          if (latest.intentId !== id6 || latest.revision !== revision2 || (revision2 === 0 ? latest.previousRevisionSha256 !== void 0 : latest.previousRevisionSha256 !== digest6(JSON.stringify(previous)))) throw new Error("signed run revision binding is invalid");
+        const missing7 = [];
+        for await (const { revision: revision2, run, watermark } of readRunCheckpoints(this.dataRoot, safe2, revisions.length)) {
+          latest = run;
+          if (latest.intentId !== id6 || latest.revision !== revision2 || (revision2 === 0 ? latest.previousRevisionSha256 !== void 0 : latest.previousRevisionSha256 !== digest6(JSON.stringify(previous))))
+            throw new Error("signed run revision binding is invalid");
           assertRunRevisionTransition(previous, latest);
-          await this.writeRunWatermark(latest);
+          if (watermark === void 0) missing7.push(latest);
+          else if (JSON.stringify(watermark) !== JSON.stringify(this.runWatermark(latest)))
+            throw new Error("signed authorized checkpoint does not match the existing operation");
           previous = latest;
         }
+        for (const run of missing7) await this.writeRunWatermark(run);
         let watermarkNames = [];
         try {
           watermarkNames = await readdir7(path19.join(this.dataRoot, "run-watermarks"));
@@ -5995,8 +6053,11 @@ ${result.stderr}`;
         await this.reconcileRunProjections(await this.run(run.intentId));
         return stored;
       }
+      runWatermark(run) {
+        return { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest6(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 };
+      }
       async writeRunWatermark(run) {
-        await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", `${run.intentId}-${run.revision}`, { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest6(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 });
+        await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", run.intentId + "-" + run.revision, this.runWatermark(run));
       }
       async reconcileRunProjections(run) {
         const latest = await this.run(run.intentId);
@@ -9216,9 +9277,39 @@ async function preparedMergeState(worktree, prepared) {
 async function reconcilePreparedMerge(worktree, prepared) {
   if (await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) || await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree) !== prepared.preMergeHead || await git(["status", "--porcelain"], worktree)) throw new Error("stale merge authorization can be discarded only from its clean unchanged pre-merge state");
 }
+async function readWorktreeIdentity(worktree) {
+  const branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? void 0;
+  const selectors = [["--show-toplevel"], ["--git-dir"], ["--git-common-dir"]];
+  if (process.platform !== "win32") {
+    const [topLevel2, gitDir2, commonGitDir2] = await readGitPaths(worktree, git, selectors);
+    const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree);
+    const branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : void 0;
+    return { topLevel: topLevel2, gitDir: gitDir2, commonGitDir: commonGitDir2, head, branch, branchHead };
+  }
+  const ref = branch ? `refs/heads/${branch}` : void 0;
+  const lines2 = (await git([
+    "rev-parse",
+    "--path-format=absolute",
+    ...selectors.flat(),
+    "--revs-only",
+    "HEAD^{commit}",
+    ...ref ? [`${ref}^{commit}`] : [],
+    "--symbolic-full-name",
+    "HEAD",
+    "--"
+  ], worktree)).split(/\r?\n/);
+  const paths = lines2.slice(0, 3), commits = lines2.slice(3, -1);
+  if (lines2.length !== (ref ? 6 : 5) || !paths.every((value) => path27.isAbsolute(value)) || !commits.every((value) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value))) {
+    throw new Error("invalid Git worktree identity");
+  }
+  if (lines2.at(-1) !== (ref ?? "HEAD")) throw new Error("worktree symbolic target branch binding diverged");
+  const [topLevel, gitDir, commonGitDir] = paths.map((value) => path27.resolve(value));
+  return { topLevel, gitDir, commonGitDir, head: commits[0], branch, branchHead: commits[1] };
+}
 async function sourceState(worktree, policy) {
-  const [topLevel, gitDir, commonGitDir] = await readGitPaths(worktree, git, [["--show-toplevel"], ["--git-dir"], ["--git-common-dir"]]);
-  const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? void 0, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : void 0, initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree)), tree2 = await git(["rev-parse", `${head}^{tree}`], worktree);
+  const { topLevel, gitDir, commonGitDir, head, branch, branchHead } = await readWorktreeIdentity(worktree);
+  const initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
+  const tree2 = await git(["rev-parse", `${head}^{tree}`], worktree);
   const manifests = await sourceManifest(worktree, policy?.sourceManifestExcludes ?? [], policy?.sourceManifestRootFileExcludes ?? [], policy?.commit && bookkeepingCaptured(policy.commit) ? policy.commit : void 0, policy);
   const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
   return { head, tree: tree2, status: initialStatus || finalStatus || (head === finalHead ? "" : "HEAD changed during source-state capture"), ...manifests, branch, branchHead, commonGitDir, topLevel, gitDir };
@@ -9226,14 +9317,11 @@ async function sourceState(worktree, policy) {
 async function assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, expectedHead, requireClean = false, expectedGitDir) {
   const real = await realpath10(worktree), owned = path27.resolve(worktree);
   if (path27.resolve(real).toLowerCase() !== owned.toLowerCase()) throw new Error("worktree path resolves through a reparse point");
-  const topLevel = path27.resolve(await git(["rev-parse", "--show-toplevel"], worktree));
+  const { topLevel, gitDir, commonGitDir, head, branch, branchHead } = await readWorktreeIdentity(worktree);
   if (topLevel.toLowerCase() !== owned.toLowerCase()) throw new Error("Git top-level does not match the owned worktree");
-  const branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree);
   if (!branch || expectedBranch && branch !== expectedBranch) throw new Error("worktree symbolic target branch binding diverged");
-  const [commonGitDir, gitDir] = await readGitPaths(worktree, git, [["--git-common-dir"], ["--git-dir"]]);
   if (expectedCommonGitDir && commonGitDir.toLowerCase() !== path27.resolve(expectedCommonGitDir).toLowerCase()) throw new Error("worktree common Git directory binding diverged");
   if (expectedGitDir && gitDir.toLowerCase() !== path27.resolve(expectedGitDir).toLowerCase()) throw new Error("linked worktree Git directory binding diverged");
-  const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branchHead = await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree);
   if (head !== branchHead || expectedHead && head !== expectedHead) throw new Error("worktree target branch ref binding diverged");
   if (requireClean && await git(["status", "--porcelain"], worktree)) throw new Error("target branch worktree must be clean before Captain uses it");
   return { branch, commonGitDir, gitDir, topLevel, head };
@@ -47806,7 +47894,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.12" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.25.13" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

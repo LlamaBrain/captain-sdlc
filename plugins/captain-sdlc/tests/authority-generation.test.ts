@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -89,5 +91,54 @@ test("repeated signed watermark checks authenticate without temporary writes", a
     for (const owner of consumers) assert.deepEqual(owner, payload);
     assert.equal(await readFile(file, "utf8"), original);
     assert.deepEqual(await readdir(folder), [id + "-0.json"]);
+  });
+});
+
+test("complete lease scans read the authority key twice and authenticate every generation", async () => {
+  await fixture(async (root, id) => {
+    await authority.releaseAuthorizedLease(root, id, payload.intentId, payload.leaseToken);
+    await authority.acquireAuthorizedLease(root, id, payload);
+    const key = path.join(root, "authority.key"), original = await readFile(key, "utf8");
+    const mark = path.join(root, "lease-watermarks", id + "-1.json");
+    const revision = path.join(root, "lease-revisions", id + "-1.json");
+    const nativeRead = fs.promises.readFile;
+    let reads = 0, rotate = false;
+    fs.promises.readFile = (async (name: string, encoding: "utf8") => {
+      if (name === key) reads++;
+      if (rotate && name === revision) await writeFile(key, Buffer.alloc(32, 7).toString("base64"));
+      return nativeRead(name, encoding);
+    }) as typeof nativeRead;
+    syncBuiltinESMExports();
+    try {
+      assert.deepEqual(await authority.readAuthorizedLease(root, id), payload);
+      assert.equal(reads, 2);
+      reads = 0;
+      assert.equal((await authority.readAuthorizedLeaseSnapshotReadOnly(root, id))?.revision, 2);
+      assert.equal(reads, 2);
+      rotate = true;
+      await assert.rejects(authority.readAuthorizedLeaseSnapshotReadOnly(root, id), /authority key changed/);
+      await writeFile(key, original);
+      await assert.rejects(authority.readAuthorizedLease(root, id), /authority key changed/);
+    } finally {
+      fs.promises.readFile = nativeRead;
+      syncBuiltinESMExports();
+      await writeFile(key, original);
+    }
+
+    await unlink(key);
+    await assert.rejects(authority.readAuthorizedLease(root, id), /signed lease evidence disappeared/);
+    await writeFile(key, original);
+    for (const file of [mark, revision]) {
+      const bytes = await readFile(file, "utf8");
+      await writeFile(file, JSON.stringify({ ...JSON.parse(bytes), tag: "0".repeat(64) }));
+      await assert.rejects(authority.readAuthorizedLease(root, id), /tag is invalid/);
+      await writeFile(file, bytes);
+    }
+    const bytes = await readFile(mark, "utf8");
+    await unlink(mark);
+    assert.deepEqual(await authority.readAuthorizedLease(root, id), payload);
+    assert.equal(await readFile(mark, "utf8"), bytes);
+    await authority.writeAuthorized(root, "lease-watermarks", id + "-1", { ...JSON.parse(bytes).payload, revision: 0 });
+    await assert.rejects(authority.readAuthorizedLease(root, id), /checkpoint does not match/);
   });
 });

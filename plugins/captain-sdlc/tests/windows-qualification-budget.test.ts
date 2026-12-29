@@ -184,3 +184,24 @@ test("qualification keeps an overrun visible instead of predicting zero remainin
   assert.equal(qualificationSnapshot({ workers: 1, active }, 500).estimatedRemainingMs, null);
   assert.equal(qualificationSnapshot({ workers: 1, active: [] }, 500).estimatedRemainingMs, 0);
 });
+
+test("reserve shutdown inside the hard qualification deadline", async t => {
+  const { startQualificationBudget } = await budgetHelpers();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const stops: number[] = [];
+  const budget = startQualificationBudget({
+    carriedMs: 1_789_999, now: Date.now, onWarning() {},
+    onExpiry: () => stops.push(budget.elapsed()),
+  });
+  t.after(() => budget.close());
+  t.mock.timers.tick(1);
+  assert.deepEqual(stops, [1_790_000]);
+  assert.equal(budget.workExpired(), true);
+  assert.equal(budget.expired(), false);
+  t.mock.timers.tick(3309);
+  assert.equal(budget.elapsed(), 1_793_309);
+  assert.equal(budget.expired(), false);
+  t.mock.timers.tick(6691);
+  assert.equal(budget.expired(), true);
+  assert.equal(stops.length, 1);
+});

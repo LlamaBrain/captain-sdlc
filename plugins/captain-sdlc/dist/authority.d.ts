@@ -43,6 +43,11 @@ export declare function inspectInterruptedRelease(root: string, id: string): Pro
     } | undefined;
     finish: (() => Promise<void>) | undefined;
 }>;
+export declare function readRunCheckpoints<T>(root: string, intent: string, count: number): AsyncGenerator<{
+    revision: number;
+    run: Awaited<T>;
+    watermark: unknown;
+}, void, unknown>;
 /** Preserve the existing public read-only lease result shape. */
 export declare function readAuthorizedLeaseStateReadOnly<T extends LeasePayload>(root: string, id: string): Promise<{
     state: "held" | "released";

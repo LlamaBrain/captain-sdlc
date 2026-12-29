@@ -841,6 +841,7 @@ export declare class LifecycleStore {
     private phase;
     private run;
     private update;
+    private runWatermark;
     private writeRunWatermark;
     private reconcileRunProjections;
     private assertStableRun;

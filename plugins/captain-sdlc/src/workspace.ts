@@ -774,15 +774,55 @@ export async function abortMerge(worktree: string, prepared: PreparedMerge, vali
 export async function preparedMergeState(worktree: string, prepared: PreparedMerge): Promise<"clean" | "pinned" | "diverged"> { const mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree), currentHead = await optionalGit(["rev-parse", "--verify", "HEAD^{commit}"], worktree); if (currentHead !== prepared.preMergeHead) return "diverged"; if (mergeHead?.toLowerCase() === prepared.targetOid.toLowerCase()) return "pinned"; if (mergeHead) return "diverged"; return await git(["status", "--porcelain"], worktree) ? "diverged" : "clean"; }
 export async function reconcilePreparedMerge(worktree: string, prepared: PreparedMerge) { if (await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) || await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree) !== prepared.preMergeHead || await git(["status", "--porcelain"], worktree)) throw new Error("stale merge authorization can be discarded only from its clean unchanged pre-merge state"); }
 const normalizeSourceStatus = (status: string) => status.split(/\r?\n/).filter(line => line && !(line.startsWith("?? ") && line.slice(3).trim().toLowerCase().endsWith(".meta"))).join("\n");
+async function readWorktreeIdentity(worktree: string) {
+  const branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? undefined;
+  const selectors = [["--show-toplevel"], ["--git-dir"], ["--git-common-dir"]];
+  if (process.platform !== "win32") {
+    // Git paths can contain literal newlines on these systems.
+    const [topLevel, gitDir, commonGitDir] = await readGitPaths(worktree, git, selectors);
+    const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree);
+    const branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : undefined;
+    return { topLevel, gitDir, commonGitDir, head, branch, branchHead };
+  }
+
+  // Windows paths cannot contain newlines. Validate each answer and resolve HEAD's
+  // symbolic name again to catch a switch even when the two branches share an OID.
+  const ref = branch ? `refs/heads/${branch}` : undefined;
+  const lines = (await git([
+    "rev-parse", "--path-format=absolute", ...selectors.flat(), "--revs-only",
+    "HEAD^{commit}", ...(ref ? [`${ref}^{commit}`] : []), "--symbolic-full-name", "HEAD", "--",
+  ], worktree)).split(/\r?\n/);
+  const paths = lines.slice(0, 3), commits = lines.slice(3, -1);
+  if (lines.length !== (ref ? 6 : 5) || !paths.every(value => path.isAbsolute(value))
+    || !commits.every(value => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value))) {
+    throw new Error("invalid Git worktree identity");
+  }
+  if (lines.at(-1) !== (ref ?? "HEAD")) throw new Error("worktree symbolic target branch binding diverged");
+  const [topLevel, gitDir, commonGitDir] = paths.map(value => path.resolve(value));
+  return { topLevel, gitDir, commonGitDir, head: commits[0], branch, branchHead: commits[1] };
+}
+
 export async function sourceState(worktree: string, policy?: ProjectPolicy) {
-  const [topLevel, gitDir, commonGitDir] = await readGitPaths(worktree, git, [["--show-toplevel"], ["--git-dir"], ["--git-common-dir"]]);
-  const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? undefined, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : undefined, initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree)), tree = await git(["rev-parse", `${head}^{tree}`], worktree);
+  const { topLevel, gitDir, commonGitDir, head, branch, branchHead } = await readWorktreeIdentity(worktree);
+  const initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
+  const tree = await git(["rev-parse", `${head}^{tree}`], worktree);
   const manifests = await sourceManifest(worktree, policy?.sourceManifestExcludes ?? [], policy?.sourceManifestRootFileExcludes ?? [], policy?.commit && bookkeepingCaptured(policy.commit) ? policy.commit : undefined, policy);
   const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
   return { head, tree, status: initialStatus || finalStatus || (head === finalHead ? "" : "HEAD changed during source-state capture"), ...manifests, branch, branchHead, commonGitDir, topLevel, gitDir };
 }
 
-export async function assertWorktreeBinding(worktree: string, expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, requireClean = false, expectedGitDir?: string) { const real = await realpath(worktree), owned = path.resolve(worktree); if (path.resolve(real).toLowerCase() !== owned.toLowerCase()) throw new Error("worktree path resolves through a reparse point"); const topLevel = path.resolve(await git(["rev-parse", "--show-toplevel"], worktree)); if (topLevel.toLowerCase() !== owned.toLowerCase()) throw new Error("Git top-level does not match the owned worktree"); const branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree); if (!branch || (expectedBranch && branch !== expectedBranch)) throw new Error("worktree symbolic target branch binding diverged"); const [commonGitDir, gitDir] = await readGitPaths(worktree, git, [["--git-common-dir"], ["--git-dir"]]); if (expectedCommonGitDir && commonGitDir.toLowerCase() !== path.resolve(expectedCommonGitDir).toLowerCase()) throw new Error("worktree common Git directory binding diverged"); if (expectedGitDir && gitDir.toLowerCase() !== path.resolve(expectedGitDir).toLowerCase()) throw new Error("linked worktree Git directory binding diverged"); const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branchHead = await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree); if (head !== branchHead || (expectedHead && head !== expectedHead)) throw new Error("worktree target branch ref binding diverged"); if (requireClean && await git(["status", "--porcelain"], worktree)) throw new Error("target branch worktree must be clean before Captain uses it"); return { branch, commonGitDir, gitDir, topLevel, head }; }
+export async function assertWorktreeBinding(worktree: string, expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, requireClean = false, expectedGitDir?: string) {
+  const real = await realpath(worktree), owned = path.resolve(worktree);
+  if (path.resolve(real).toLowerCase() !== owned.toLowerCase()) throw new Error("worktree path resolves through a reparse point");
+  const { topLevel, gitDir, commonGitDir, head, branch, branchHead } = await readWorktreeIdentity(worktree);
+  if (topLevel.toLowerCase() !== owned.toLowerCase()) throw new Error("Git top-level does not match the owned worktree");
+  if (!branch || (expectedBranch && branch !== expectedBranch)) throw new Error("worktree symbolic target branch binding diverged");
+  if (expectedCommonGitDir && commonGitDir.toLowerCase() !== path.resolve(expectedCommonGitDir).toLowerCase()) throw new Error("worktree common Git directory binding diverged");
+  if (expectedGitDir && gitDir.toLowerCase() !== path.resolve(expectedGitDir).toLowerCase()) throw new Error("linked worktree Git directory binding diverged");
+  if (head !== branchHead || (expectedHead && head !== expectedHead)) throw new Error("worktree target branch ref binding diverged");
+  if (requireClean && await git(["status", "--porcelain"], worktree)) throw new Error("target branch worktree must be clean before Captain uses it");
+  return { branch, commonGitDir, gitDir, topLevel, head };
+}
 
 async function optionalGit(args: string[], cwd: string): Promise<string | null> { try { return await git(args, cwd); } catch { return null; } }
 async function validateTargetBranch(root: string, branch: string) { if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) || branch.includes("..") || branch.includes("//") || branch.includes("@{") || branch.endsWith("/") || branch.endsWith(".") || branch.toLowerCase().endsWith(".lock")) throw new Error("target branch name is unsafe"); await git(["check-ref-format", "--branch", branch], root); }

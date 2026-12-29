@@ -67,3 +67,34 @@ test("Windows smoke workers share the package Git toolchain preparation", async 
   const { prepareWorkers } = await import("../scripts/package-test-runner.mjs");
   assert.equal(typeof prepareWorkers, "function");
 });
+
+test("delayed publication cannot leave a passing qualification receipt", async t => {
+  const { publishReceipt } = await import("../scripts/windows-qualification-runner.mjs");
+  const { mkdtemp, readFile, readdir, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const root = await mkdtemp(path.join(tmpdir(), "captain-publication-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const destination = path.join(root, "receipt.json");
+  let checks = 0;
+  assert.equal(publishReceipt(destination, {}, () => false), false);
+  assert.equal(publishReceipt(destination, {}, () => ++checks === 1), false);
+  assert.deepEqual(await readdir(root), []);
+  assert.equal(publishReceipt(destination, { id: 1 }, () => true), true);
+  assert.throws(() => publishReceipt(destination, { id: 2 }, () => true), /EEXIST/);
+  assert.equal(JSON.parse(await readFile(destination, "utf8")).id, 1);
+  assert.deepEqual(await readdir(root), ["receipt.json"]);
+});
+
+test("expired qualification cancels package identity before hashing", async () => {
+  const { packageIdentity } = await import("../scripts/release-package.mjs");
+  await assert.rejects(packageIdentity(process.cwd(), true, AbortSignal.abort()), { name: "AbortError" });
+});
+
+test("precharged retries cannot admit a worker in the shutdown reserve", async t => {
+  const { startQualificationBudget } = await import("../scripts/windows-qualification-budget.mjs");
+  const clock = startQualificationBudget({ carriedMs: 1_799_975, now: () => 0, onWarning() {}, onExpiry() {} });
+  t.after(() => clock.close());
+  assert.equal(clock.workExpired(), true);
+  assert.equal(clock.expired(), false);
+});

@@ -1,7 +1,7 @@
 import { spawn, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, existsSync, globSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { linkSync, statSync, unlinkSync, closeSync, existsSync, globSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs, promisify } from "node:util";
 import { windowsTestWorkers } from "./package-test-runner.mjs";
 import { packageIdentity, qualificationChecks, sha256 } from "./release-package.mjs";
-import { acquireQualificationLock, elapsedBeforeLaunch, limitMs, qualificationSnapshot,
+import { acquireQualificationLock, elapsedBeforeLaunch, limitMs, workLimitMs, qualificationSnapshot,
   startQualificationBudget, stopOwnedTree } from "./windows-qualification-budget.mjs";
 import { loadRetry, retainFailure } from "./windows-qualification-recovery.mjs";
 
@@ -64,9 +64,9 @@ export function assertPackageCoverage(progress, files) {
   }
 }
 
-async function cleanHead(receiptPath) {
+async function cleanHead(receiptPath, signal) {
   const git = async (...args) => (await exec("git", ["--no-optional-locks", ...args],
-    { windowsHide: true, timeout: 30_000 })).stdout.trim();
+    { windowsHide: true, timeout: 30_000, signal })).stdout.trim();
   const checkout = await git("rev-parse", "--show-toplevel");
   const output = await realpath(path.dirname(receiptPath));
   const relative = path.relative(checkout, output);
@@ -100,6 +100,22 @@ function readProgress(file) {
 
 const save = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
 
+// Write outside the public name. A colliding destination is never overwritten.
+export function publishReceipt(destination, receipt, withinBudget) {
+  const staged = destination + "." + randomUUID() + ".tmp";
+  save(staged, receipt);
+  try {
+    if (!withinBudget()) return false;
+    linkSync(staged, destination);
+    if (withinBudget()) return true;
+    const original = statSync(staged, { bigint: true }), published = statSync(destination, { bigint: true });
+    if (original.dev === published.dev && original.ino === published.ino) unlinkSync(destination);
+    return false;
+  } finally {
+    unlinkSync(staged);
+  }
+}
+
 export async function runWindowsQualification(args = process.argv.slice(2)) {
   const began = performance.now();
   const setupMs = elapsedBeforeLaunch(process.env.CAPTAIN_QUALIFICATION_STARTED_MS);
@@ -124,30 +140,29 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
     throw new Error("Windows qualification requires the complete duration-ordered suite with bounded worker capacity");
   }
   const release = await acquireQualificationLock();
+  let released = false;
   try {
     await mkdir(scratch, { recursive: true });
     const directory = await mkdtemp(path.join(scratch, "qualification-"));
     const reportFile = path.join(directory, "report.json");
     const progressFile = path.join(directory, "progress.json");
     const files = globSync("tests/*.test.ts");
-    const head = receiptPath ? await cleanHead(receiptPath) : undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let head, tree, identity, previous;
     const identityOf = async () => ({
-      ...await packageIdentity(process.cwd(), true),
-      sourceHead: head, node: process.version, npm: sha256(await readFile(npm)),
+      ...await packageIdentity(process.cwd(), true, signal),
+      sourceHead: head, node: process.version, npm: sha256(await readFile(npm, { signal })),
       platform: process.platform, arch: process.arch,
-      lock: sha256(await readFile("package-lock.json")), files: sha256(JSON.stringify([...files].sort())),
+      lock: sha256(await readFile("package-lock.json", { signal })), files: sha256(JSON.stringify([...files].sort())),
     });
-    const tree = signed ? (await exec("git", ["rev-parse","HEAD^{tree}"], {windowsHide:true})).stdout.trim() : undefined;
-    let identity = retry || signed ? await identityOf() : undefined;
-    const previous = retry ? await loadRetry(retry, identity, id) : undefined;
-    if (previous?.checks[packageGate] === 0) assertPackageCoverage(previous.progress, files);
     const checks = {};
     const stages = {};
     const running = new Map();
     let halted;
     const progress = () => previous?.checks[packageGate] === 0 ? previous.progress : readProgress(progressFile);
     const timing = () => ({
-      elapsedMs: budget.elapsed(), limitMs, stages,
+      elapsedMs: budget.elapsed(), limitMs, workLimitMs, stages,
       priorRunsMs: previous?.elapsedMs ?? 0,
       // CAP-PERF-TEST PR #30 local Windows baselines, 19:02 and 20:12.
       baselineDeltaMs: [1_142_000, 1_212_000].map(ms => budget.elapsed() - ms),
@@ -165,6 +180,7 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
     function stop(reason) {
       if (halted) return;
       halted = reason;
+      controller.abort();
       try { diagnostic(reason); }
       finally {
         for (const [scope, { child }] of running) {
@@ -176,17 +192,22 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
         }
       }
     }
-    const budget = startQualificationBudget({
+    const startBudget = () => startQualificationBudget({
       carriedMs: setupMs + (previous?.elapsedMs ?? 0) + performance.now() - began,
       onWarning: () => diagnostic("qualification-warning"),
       onExpiry: () => stop("performance-failure"),
     });
+    let budget = startBudget();
+    // Synchronous checks also cover overdue timers while the event loop is busy.
+    function mayWork() {
+      if (budget.workExpired()) stop("performance-failure");
+      return !halted;
+    }
     const interrupt = () => stop("interrupted");
     process.on("SIGINT", interrupt);
     process.on("SIGTERM", interrupt);
     async function run(scope) {
-      if (budget.expired()) stop("performance-failure");
-      if (halted) return 1;
+      if (!mayWork()) return 1;
       const started = performance.now();
       const log = path.join(directory, scope.replace(":", "-") + ".log");
       let descriptor, logSha256, status = 1;
@@ -194,6 +215,7 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
         descriptor = openSync(log, "wx");
         const joined = scope === "signed-proof";
         const args = joined ? [path.join(import.meta.dirname, "signed-windows-proof.mjs"),signed,head,tree] : [npm,"run",scope];
+        if (!mayWork()) return 1;
         const child = spawn(process.execPath, args, {
           env: joined ? {...env, CAPTAIN_SIGNED_WINDOWS_PROGRESS:progressFile} : scope === packageGate ? { ...env, CAPTAIN_TEST_PROGRESS: progressFile } : env,
           windowsHide: true, detached: process.platform !== "win32",
@@ -201,11 +223,12 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
         });
         running.set(scope, { child, started });
         const [code] = await once(child, "close");
-        if (code === 0) {
-          logSha256 = sha256(await readFile(log));
+        if (code === 0 && mayWork()) {
+          const bytes = await readFile(log, { signal });
+          logSha256 = sha256(bytes);
           if (joined) {
             assertPackageCoverage(progress(), files);
-            const raw = await readFile(log,"utf8");
+            const raw = bytes.toString("utf8");
             const proof = JSON.parse(raw.trim().split(/\\r?\\n/).at(-1));
             if (proof.producerId !== id || proof.intentId !== signed) throw new Error("Unexpected signed proof producer");
             for (const key of ["build","test:package","smoke","typecheck"]) {
@@ -227,7 +250,7 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
         if (descriptor !== undefined) closeSync(descriptor);
         running.delete(scope);
       }
-      if (halted) status = 1;
+      if (!mayWork()) status = 1;
       stages[scope] = { durationMs: Math.ceil(performance.now() - started), status, log, logSha256 };
       console.log(JSON.stringify({ qualification_stage: scope, duration_ms: stages[scope].durationMs, exit_code: status, log }));
       if (scope === "signed-proof") return status;
@@ -235,20 +258,37 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
     }
     try {
       console.log(JSON.stringify({ qualificationReport: reportFile, workers: env.CAPTAIN_TEST_WORKERS, limitMs }));
-      const result = signed ? await qualifySigned(run, () => existsSync(progressFile)) : await qualifyWindows(run, previous, scope => {
+      try {
+        if (receiptPath && mayWork()) head = await cleanHead(receiptPath, signal);
+        if (signed && mayWork()) tree = (await exec("git", ["rev-parse","HEAD^{tree}"], { windowsHide: true, signal })).stdout.trim();
+        if ((retry || signed) && mayWork()) identity = await identityOf();
+        if (retry && mayWork()) {
+          previous = await loadRetry(retry, identity, id);
+          budget.close();
+          budget = startBudget(); // Recompute from began, including authenticated prior time.
+          if (previous.checks[packageGate] === 0) assertPackageCoverage(previous.progress, files);
+        }
+      } catch (error) {
+        if (!halted) throw error;
+      }
+      const result = !mayWork() ? 1 : signed ? await qualifySigned(run, () => existsSync(progressFile)) : await qualifyWindows(run, previous, scope => {
         stages[scope] = { ...previous.stages[scope], retainedFrom: previous.id };
         checks[scope] = 0;
       });
-      if (receiptPath && !halted && checks.build === 0) {
+      if (receiptPath && mayWork() && checks.build === 0) {
         try {
-          if (await cleanHead(receiptPath) !== head || !isDeepStrictEqual(await identityOf(), identity))
+          if (await cleanHead(receiptPath, signal) !== head || !mayWork() || !isDeepStrictEqual(await identityOf(), identity))
             throw new Error("Qualification source or package changed during the run");
         } catch (error) {
           console.error(error.message);
           stop("invalidated");
         }
       }
-      if (budget.expired()) stop("performance-failure");
+      // All producers and identity checks have settled. Charge slot teardown
+      // before recording the final elapsed time and publishing any receipt.
+      await release();
+      released = true;
+      mayWork();
       const report = {
         schemaVersion: 1, kind: "captain-windows-performance", id, identity, checks,
         state: halted ?? (result ? "failed" : "passed"), previousReport: retry, progress: progress(), ...timing(),
@@ -258,7 +298,7 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
         console.log("Retry failed gates only with npm run qualify:windows -- --retry", reportFile);
       }
       console.log(JSON.stringify({ reportFile, state: report.state, ...timing() }));
-      if (budget.expired()) stop("performance-failure");
+      mayWork();
       if (halted || result) return result || 1;
       if (receiptPath) {
         const receipt = {
@@ -267,20 +307,17 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
           checks, completedAt: new Date().toISOString(), reportFile, reportSha256: sha256(readFileSync(reportFile)),
           ...timing(),
         };
-        if (budget.expired()) {
-          stop("performance-failure");
-          return 1;
-        }
-        save(receiptPath, receipt);
+        if (!mayWork()) return 1;
+        if (!publishReceipt(receiptPath, receipt, () => !budget.expired())) stop("performance-failure");
       }
-      return 0;
+      return halted ? 1 : 0;
     } finally {
       budget.close();
       process.off("SIGINT", interrupt);
       process.off("SIGTERM", interrupt);
     }
   } finally {
-    await release();
+    if (!released) await release();
   }
 }
 
