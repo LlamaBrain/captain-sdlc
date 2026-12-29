@@ -275,3 +275,16 @@ test("receipt scans verify every envelope in bounded batches with a request-loca
   await unlink(path.join(root, "authority.key"));
   await assert.rejects(collect(), { code: "ENOENT" });
 });
+
+test("fresh bookkeeping distinguishes empty authority from lost signed history", async t => {
+  const f = await fixture(t, false);
+  const inspect = () => authority.readAuthorizedLeaseSnapshotReadOnly(f.root, "bookkeeping");
+  await assert.rejects(inspect(), { code: "ENOENT" });
+  await mkdir(f.root, { recursive: true });
+  await assert.rejects(inspect(), { code: "ENOENT" });
+  await authority.acquireAuthorizedLease(f.root, "bookkeeping", { intentId: "existing", leaseToken: "owner" });
+  await unlink(path.join(f.root, "authority.key"));
+  await unchanged(f.container, () => assert.rejects(inspect(), error =>
+    error instanceof Error && /authority key disappeared/.test(error.message) &&
+      (error as NodeJS.ErrnoException).code !== "ENOENT"));
+});

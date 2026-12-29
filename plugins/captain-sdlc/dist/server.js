@@ -542,13 +542,20 @@ async function* readAuthorizedBatchReadOnly(root, bucket7, ids, readText = (file
 async function readAuthorizedLeaseSnapshotReadOnly(root, id6) {
   return inspectLeaseChain(root, id6);
 }
-async function openChainScan(root) {
+async function openChainScan(root, initialLeaseProbe = false) {
   const file = path3.join(root, "authority.key");
-  const readKey = () => readFile3(file, "utf8").catch((error2) => {
+  const readKey = (allowEmpty = false) => readFile3(file, "utf8").catch(async (error2) => {
+    if (allowEmpty && error2.code === "ENOENT") {
+      const entries3 = await readdir2(root).catch((cause) => {
+        if (cause.code !== "ENOENT") throw cause;
+        return [];
+      });
+      if (entries3.length === 0) throw error2;
+    }
     if (error2.code === "ENOENT") throw new Error("Captain authority key disappeared during lookup", { cause: error2 });
     throw error2;
   });
-  const text3 = await readKey(), initial = decodeKey(text3);
+  const text3 = await readKey(initialLeaseProbe), initial = decodeKey(text3);
   return {
     scan: async (name2, kind) => kind === "key" ? text3 : readFile3(name2, "utf8"),
     async verify() {
@@ -577,7 +584,7 @@ async function* readRunCheckpoints(root, intent, count4) {
 }
 async function inspectLeaseChain(root, id6, incomplete) {
   const leaseId2 = safe(id6);
-  const { scan, verify } = await openChainScan(root);
+  const { scan, verify } = await openChainScan(root, true);
   const expression = new RegExp(`^${leaseId2}-([0-9]+)\\.json$`);
   const names2 = async (bucket7) => {
     try {
@@ -47894,7 +47901,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.13" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.25.14" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

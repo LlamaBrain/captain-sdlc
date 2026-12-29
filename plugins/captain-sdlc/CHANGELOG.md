@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- Preserve first-use bookkeeping while refusing lost authority keys on existing signed history (CAP-P0-ENFORCEMENT-PERF-FRESH, v0.25.14).
+
 - Reserve Windows teardown time within the qualification ceiling and reduce repeated Git and lease checks while validating every checkpoint (CAP-P0-ENFORCEMENT-PERF-CEILING, v0.25.13).
 
 - Authenticate existing signed watermarks without staging duplicate writes during Windows qualification. Preserve atomic publication for new and missing records (CAP-P0-ENFORCEMENT-PERF-TIMING, v0.25.12).

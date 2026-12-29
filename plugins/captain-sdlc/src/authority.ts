@@ -290,13 +290,22 @@ export async function inspectInterruptedRelease(root: string, id: string) {
 }
 
 
-async function openChainScan(root: string) {
+async function openChainScan(root: string, initialLeaseProbe = false) {
   const file = path.join(root, "authority.key");
-  const readKey = () => readFile(file, "utf8").catch(error => {
+  const readKey = (allowEmpty = false) => readFile(file, "utf8").catch(async error => {
+    // Only the initial lease probe may signal an uninitialized authority to
+    // bookkeeping. A lost key after opening a scan is always an integrity error.
+    if (allowEmpty && error.code === "ENOENT") {
+      const entries = await readdir(root).catch(cause => {
+        if (cause.code !== "ENOENT") throw cause;
+        return [];
+      });
+      if (entries.length === 0) throw error;
+    }
     if (error.code === "ENOENT") throw new Error("Captain authority key disappeared during lookup", { cause: error });
     throw error;
   });
-  const text = await readKey(), initial = decodeKey(text);
+  const text = await readKey(initialLeaseProbe), initial = decodeKey(text);
   return {
     scan: async (name: string, kind: "key" | "envelope") => kind === "key" ? text : readFile(name, "utf8"),
     async verify() {
@@ -330,7 +339,7 @@ export async function* readRunCheckpoints<T>(root: string, intent: string, count
 async function inspectLeaseChain<T extends LeasePayload>(root: string, id: string, incomplete?: (revision: LeaseRevision<T>) => void): Promise<{ state: "held" | "released"; payload: T; revision: number | null; legacy: boolean } | undefined> {
   const leaseId = safe(id);
   // Absence is meaningful only in an existing authenticated authority store.
-  const { scan, verify } = await openChainScan(root);
+  const { scan, verify } = await openChainScan(root, true);
   const expression = new RegExp(`^${leaseId}-([0-9]+)\\.json$`);
   const names = async (bucket: string): Promise<string[]> => {
     try { return await readdir(path.join(root, bucket)); }
