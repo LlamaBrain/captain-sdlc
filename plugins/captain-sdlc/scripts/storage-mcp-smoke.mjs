@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -73,7 +74,7 @@ try {
   ].join("\n") + "\n");
   await git(project, "add", "."); await git(project, "commit", "-m", "chore(test): initialize generic storage fixture (v1.0.0)");
   const originalTarget = await git(project, "rev-parse", "HEAD");
-  const env = { ...process.env, CAPTAIN_PLUGIN_DATA: path.join(fixtureRoot, "mcp-authority"), CODEX_PLUGIN_ROOT: pluginRoot, PLUGIN_ROOT: pluginRoot };
+  const env = smokeEnvironment(path.join(fixtureRoot, "mcp-authority"), pluginRoot);
   // The SDK's stdio transport uses shell:false and windowsHide:true on Windows.
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(pluginRoot, "dist/server.js")], cwd: pluginRoot, env, stderr: "pipe" });
   client = new Client({ name: "captain-storage-lifecycle-smoke", version: "1" });

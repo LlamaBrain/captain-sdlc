@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -38,7 +39,7 @@ await writeFile(path.join(source,'product.txt'),'implemented\n');await git(sourc
 let registry=await git(target,'worktree','list','--porcelain'),targetHead=await git(target,'rev-parse','HEAD');
 const client=new Client({name:'captain-failed-begin-smoke',version:'1'});
 const transport=new StdioClientTransport({command:process.execPath,args:[path.join(root,'dist/server.js')],cwd:root,
- env:{...process.env, CAPTAIN_DIAGNOSTIC_SCOPE: "operator",CAPTAIN_PLUGIN_DATA:dataRoot,CODEX_PLUGIN_ROOT:root,PLUGIN_ROOT:root},stderr:'pipe'});
+ env:{ ...smokeEnvironment(dataRoot, root), CAPTAIN_DIAGNOSTIC_SCOPE: "operator" },stderr:'pipe'});
 async function call(name,args,expectError=false){
   if (name === "captain_issue_intent") await recordUserRequestSource(dataRoot, {
     projectRoot: args.project_root, sessionId: args.session_id, turnId: args.turn_id,

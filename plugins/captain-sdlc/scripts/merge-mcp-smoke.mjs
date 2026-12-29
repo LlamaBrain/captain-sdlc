@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -44,7 +45,7 @@ await writeFile(path.join(source, "task.txt"), "prepared task\n");
 await git(source, "add", "task.txt");
 await git(source, "commit", "-m", "fix(test): prepared task");
 const originalTarget = await git(target, "rev-parse", "HEAD");
-const env = { ...process.env, CAPTAIN_PLUGIN_DATA: path.join(run, "authority") };
+const env = smokeEnvironment(path.join(run, "authority"), pluginRoot);
 const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(pluginRoot, "dist", "server.js")], env, cwd: pluginRoot });
 const client = new Client({ name: "captain-two-step-merge-smoke", version: "1" });
 const session_id = "merge-mcp-fixture-session";

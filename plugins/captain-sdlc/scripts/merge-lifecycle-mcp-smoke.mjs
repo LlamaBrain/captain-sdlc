@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -37,7 +38,7 @@ async function connect(root, authority) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(root, "dist", "server.js")], cwd: root,
-    env: { ...process.env, CAPTAIN_PLUGIN_DATA: authority, CODEX_PLUGIN_ROOT: root, PLUGIN_ROOT: root },
+    env: smokeEnvironment(authority, root),
     stderr: "pipe",
   });
   let stderr = "";

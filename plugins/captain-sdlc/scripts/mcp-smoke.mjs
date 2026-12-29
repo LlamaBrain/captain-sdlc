@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -25,7 +26,7 @@ const declaration=JSON.parse(await readFile(path.join(root,".mcp.json"),"utf8"))
 assert.deepEqual(declaration.args, ["dist/server.js"]);
 assert.equal(declaration.cwd, ".");
 assert.deepEqual(declaration.env_vars, ["CODEX_HOME"]);
-const env={...process.env,CAPTAIN_PLUGIN_DATA:path.join(run,"authority"),CODEX_PLUGIN_ROOT:root,PLUGIN_ROOT:root};
+const env=smokeEnvironment(path.join(run, "authority"), root);
 const transport=new StdioClientTransport({command:declaration.command,args:declaration.args,cwd:path.resolve(root,declaration.cwd),env,stderr:"pipe"});
 const client=new Client({name:"captain-objective-consent-smoke",version:"1"});
 const outcomes=[];

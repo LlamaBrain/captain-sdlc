@@ -4,7 +4,7 @@ import { readdir, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { useDurationPriority } from "../scripts/package-test-runner.mjs";
 
 const scratch = path.resolve(import.meta.dirname, "../Temp/automation-scratch");
@@ -28,13 +28,14 @@ async function fixture(t: TestContext) {
   return { directory, put };
 }
 
-function invoke(directory: string, order = "duration", workers = "1") {
+function invoke(directory: string, order = "duration", workers = "1", preload?: string) {
   const env: NodeJS.ProcessEnv = { ...process.env, CAPTAIN_TEST_WORKERS: workers, CAPTAIN_TEST_ORDER: order,
     // Synthetic one-to-three-file packages belong to this fixture, not a
     // separate full-suite producer, even under a direct node --test invocation.
     CAPTAIN_QUALIFICATION_PRODUCER: process.env.CAPTAIN_QUALIFICATION_PRODUCER ?? "fixture",
     CAPTAIN_TEST_PROGRESS: path.join(directory, "Temp/automation-scratch/progress.json") };
   delete env.NODE_TEST_CONTEXT;
+  if (preload) env.NODE_OPTIONS = [env.NODE_OPTIONS, "--import=" + pathToFileURL(preload).href].filter(Boolean).join(" ");
   const result = spawnSync(process.execPath, [runner], {
     cwd: directory, env, windowsHide: true, encoding: "utf8", timeout: 20_000,
   });
@@ -103,9 +104,7 @@ test("stock CLI retains alphabetical start order and the same complete glob", as
   assert.equal(result.stdout, await readFile(path.join(directory, evidence), "utf8"));
 });
 
-test("live progress follows worker completion even when the first file holds back TAP", {
-  skip: windows.skip || availableParallelism() < 2,
-}, async t => {
+async function liveProgress(t: TestContext, fault?: "transient" | "persistent") {
   const { directory, put } = await fixture(t);
   // A fast worker must publish before the first worker exits. Avoid timing
   // assumptions by waiting for the actual signal from the telemetry writer.
@@ -127,7 +126,42 @@ test("live progress follows worker completion even when the first file holds bac
       }
     });`);
   await put("tests/b.test.ts", sample("second file"));
-  const result = invoke(directory, "duration", "2");
+  if (fault) {
+    // Hold back exactly the completion snapshot which releases the waiting
+    // worker. Model a Windows reader opened without FILE_SHARE_DELETE.
+    await put("reader.mjs", `import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const progress = process.env.CAPTAIN_TEST_PROGRESS;
+      if (progress) {
+        const rename = fs.renameSync;
+        let blocked = false;
+        fs.renameSync = (src, dest) => {
+          if (dest === progress &&
+              (!blocked || ${fault === "persistent"}) &&
+              JSON.parse(fs.readFileSync(src, "utf8")).completed.some(item => item.file.endsWith("b.test.ts"))) {
+            blocked = true;
+            fs.appendFileSync("blocked.log", "busy\\n");
+            throw Object.assign(new Error("fixture progress rename blocked"), { code: "EPERM" });
+          }
+          return rename(src, dest);
+        };
+        syncBuiltinESMExports();
+      }`);
+  }
+  const result = invoke(directory, "duration", "2", fault && path.join(directory, "reader.mjs"));
+  if (fault) {
+    const attempts = (await readFile(path.join(directory, "blocked.log"), "utf8")).trim().split("\n").length;
+    if (fault === "persistent") {
+      assert.equal(result.status, 1, result.stderr + result.stdout);
+      assert.match(result.stderr, /fixture progress rename blocked/);
+      assert.ok(attempts > 1 && attempts <= 8, "publication retries must be bounded");
+      const progress = await packageProgress(directory);
+      assert.equal(progress.completed.length, 0);
+      assert.equal(progress.counts.passed, 0);
+      return;
+    }
+    assert.equal(attempts, 1);
+  }
   assert.equal(result.status, 0, result.stderr + result.stdout);
   const progress = await packageProgress(directory);
   assert.equal(progress.workers, 2);
@@ -135,7 +169,14 @@ test("live progress follows worker completion even when the first file holds bac
   assert.equal(progress.totalFiles, 2);
   assert.equal(progress.counts.passed, 2);
   assert.equal(result.stdout, await readFile(path.join(directory, evidence), "utf8"));
-});
+}
+
+const twoWorkers = { skip: windows.skip || availableParallelism() < 2 };
+test("live progress follows worker completion even when the first file holds back TAP", twoWorkers, t => liveProgress(t));
+test("live progress survives a transient Windows reader lock before releasing the first worker",
+  twoWorkers, t => liveProgress(t, "transient"));
+test("live progress stops workers on a persistent Windows reader lock and reports the original error",
+  twoWorkers, t => liveProgress(t, "persistent"));
 
 test("test failures and cancelled async tests produce a failed run and completed identical TAP", windows, async t => {
   const { directory, put } = await fixture(t);

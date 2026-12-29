@@ -1,6 +1,6 @@
 {
   "name": "captain-sdlc",
-  "version": "0.25.14",
+  "version": "0.25.15",
   "description": "Fail-closed Captain SDLC implementation lifecycle for Codex",
   "author": {
     "name": "LlamaBrain"

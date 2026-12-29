@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -58,7 +59,7 @@ await git(target, "config", "merge.lfs.driver", "echo EXECUTED > hostile-marker;
 const authority = path.join(run, "authority");
 const serverPath = path.join(pluginRoot, "dist", "server.js");
 const serverHash = createHash("sha256").update(await readFile(serverPath)).digest("hex");
-const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(pluginRoot, "dist", "server.js")], env: { ...process.env, CAPTAIN_PLUGIN_DATA: authority }, cwd: pluginRoot });
+const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(pluginRoot, "dist", "server.js")], env: smokeEnvironment(authority, pluginRoot), cwd: pluginRoot });
 const client = new Client({ name: "captain-lfs-mcp-smoke", version: "1" });
 let succeeded = false, evidence;
 async function call(name, args) {

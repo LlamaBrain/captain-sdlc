@@ -230,6 +230,20 @@ export function orderFiles(files, concurrency) {
   return ordered;
 }
 
+// Windows readers can briefly deny FILE_SHARE_DELETE. Retry the atomic rename
+// of the same exclusive staging file, never expose partially written JSON or
+// reorder worker events. Bound the wait to 75 ms even under a persistent lock.
+function publishSnapshot(staged, progress) {
+  for (let delay = 5; ; delay *= 2) {
+    try { return renameSync(staged, progress); }
+    catch (error) {
+      if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error.code) || delay > 40)
+        throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+    }
+  }
+}
+
 // TAP and per-file summaries are emitted in presentation order, potentially
 // minutes after a worker exits. The outer file dequeue and complete events
 // reflect the actual worker lifecycle even when another file is still running.
@@ -247,24 +261,32 @@ function packageProgress(files, workers, progress) {
     const snapshot = JSON.stringify({ ...state, estimatedRemainingMs, estimatedCriticalPath, overdueFiles });
     const temporary = progress + "." + process.pid + ".tmp";
     writeFileSync(initial ? progress : temporary, snapshot + "\n", { flag: "wx" });
-    if (!initial) renameSync(temporary, progress);
+    if (!initial) publishSnapshot(temporary, progress);
     initial = false;
   }
   publish();
   return {
-    attach(events) {
+    attach(events, onFailure) {
+      // A throw from a node:test listener can strand the worker whose exit is
+      // being reported. Return to the test runner before cancelling its peers.
+      let failed = false;
+      function update() {
+        if (failed) return;
+        try { publish(); }
+        catch (error) { failed = true; onFailure(error); }
+      }
       events.on("test:dequeue", ({ file, name, nesting }) => {
         if (nesting === 0 && pending.has(name) && file === path.resolve(name)) {
           pending.delete(name);
           active.set(name, Date.now());
-          publish();
+          update();
         }
       });
       events.on("test:complete", ({ file, name, nesting, details }) => {
         if (nesting === 0 && active.has(name) && file === path.resolve(name)) {
           active.delete(name);
           completed.push({ file: name, durationMs: details.duration_ms });
-          publish();
+          update();
         }
       });
       events.on("test:summary", ({ file, counts: result }) => {
@@ -272,7 +294,7 @@ function packageProgress(files, workers, progress) {
           const value = result[field === "total" ? "tests" : field];
           counts[field] = file ? counts[field] + value : value;
         }
-        publish();
+        update();
       });
     },
     complete: () => completed.length === files.length,
@@ -288,11 +310,16 @@ export async function runWindowsPackageTests(concurrency, progress) {
   if (cancelled()) throw new Error("Package qualification cancelled before launch");
   const destination = await open(reportPath, "w");
   const abort = new AbortController();
+  let progressError;
   const timer = progress && setInterval(() => { if (cancelled()) abort.abort(); }, 200);
   try {
     let summary;
     const events = run({ files, concurrency, execArgv: ["--import", "tsx"], signal: abort.signal });
-    monitor?.attach(events);
+    monitor?.attach(events, error => {
+      if (progressError) return;
+      progressError = error;
+      queueMicrotask(() => abort.abort(error));
+    });
     events.on("test:summary", result => {
       if (!result.file) summary = result;
     });
@@ -306,12 +333,13 @@ export async function runWindowsPackageTests(concurrency, progress) {
     } finally {
       process.stdout.removeListener("error", failOutput);
     }
+    if (progressError) throw progressError;
     if (abort.signal.aborted || cancelled()) throw new Error("Package qualification cancelled");
     if (!summary || (monitor && !monitor.complete())) throw new Error("Missing package test summary or file results");
     return summary.success && !summary.counts.failed && !summary.counts.cancelled ? 0 : 1;
   } catch (error) {
     abort.abort(error);
-    throw error;
+    throw progressError ?? error;
   } finally {
     clearInterval(timer);
     await destination.close();
