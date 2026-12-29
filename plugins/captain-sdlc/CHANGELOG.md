@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- Verify that the shipped self-host policy rejects an omitted selector and runs the selected failing assertion once after dependency preparation (DF-040, v0.25.10).
+
 - Honor scoped merge withdrawals immediately before Merge Back and restore the intended stopped task only on an explicit restart or resume (DF-035, DF-034, v0.25.9).
 - Scope signed receipt reads to the relevant task and operation, retaining recovery from interrupted index updates (DF-039, v0.25.9).
 - Require a matching focused assertion for Captain feature Red and Green. Run each pre-release gate once and retain separate merge smoke evidence (DF-040, DF-041, v0.25.9).
