@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- Authenticate existing signed watermarks without staging duplicate writes during Windows qualification. Preserve atomic publication for new and missing records (CAP-P0-ENFORCEMENT-PERF-TIMING, v0.25.12).
+
 - Reduce repeated Git probes during recovery and run independent MCP smoke fixtures with separate evidence. Refresh all 192 Windows test weights (CAP-P0-ENFORCEMENT-PERF, v0.25.11).
 
 - Verify that the shipped self-host policy rejects an omitted selector and runs the selected failing assertion once after dependency preparation (DF-040, v0.25.10).

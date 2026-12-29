@@ -286,12 +286,12 @@ function decodeKey(value) {
   return decoded;
 }
 async function key2(root) {
-  await mkdir(root, { recursive: true });
   const file = path3.join(root, "authority.key");
   try {
     return decodeKey(await readFile3(file, "utf8"));
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
+    await mkdir(root, { recursive: true });
     const value = randomBytes(32), temp = `${file}.${process.pid}.${randomBytes(16).toString("hex")}.tmp`;
     try {
       await writeFile(temp, value.toString("base64"), { flag: "wx", mode: 384 });
@@ -329,6 +329,25 @@ async function readAuthorized(root, bucket7, id6) {
   return envelope.payload;
 }
 async function putAuthorizedOnceExact(root, bucket7, id6, payload) {
+  const matching = (existing) => {
+    if (JSON.stringify(existing) !== JSON.stringify(payload)) throw new Error("signed authorized checkpoint does not match the existing operation");
+    return existing;
+  };
+  const watermark = bucket7.endsWith("-watermarks");
+  if (watermark) {
+    const file = path3.join(root, bucket7, safe(id6) + ".json");
+    const contents = await readFile3(file, "utf8").catch((error2) => {
+      if (error2.code !== "ENOENT") throw error2;
+    });
+    if (contents !== void 0) {
+      return matching(await readAuthorizedReadOnly(
+        root,
+        bucket7,
+        id6,
+        async (name2, kind) => kind === "envelope" ? contents : readFile3(name2, "utf8")
+      ));
+    }
+  }
   const dir = path3.join(root, bucket7);
   await mkdir(dir, { recursive: true });
   const target = path3.join(dir, `${safe(id6)}.json`), temp = `${target}.${process.pid}.${randomBytes(16).toString("hex")}.tmp`, envelope = { payload, tag: tag(payload, await key2(root)) };
@@ -339,9 +358,8 @@ async function putAuthorizedOnceExact(root, bucket7, id6, payload) {
       return payload;
     } catch (error2) {
       if (error2.code !== "EEXIST") throw error2;
-      const existing = await readAuthorized(root, bucket7, id6);
-      if (JSON.stringify(existing) !== JSON.stringify(payload)) throw new Error("signed authorized checkpoint does not match the existing operation");
-      return existing;
+      const read = watermark ? readAuthorizedReadOnly : readAuthorized;
+      return matching(await read(root, bucket7, id6));
     }
   } finally {
     await unlink(temp).catch((error2) => {
@@ -47788,7 +47806,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.11" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.25.12" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

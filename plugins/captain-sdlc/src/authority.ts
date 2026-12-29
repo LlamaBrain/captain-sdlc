@@ -21,11 +21,11 @@ function decodeKey(value: string): Buffer {
 }
 
 async function key(root: string): Promise<Buffer> {
-  await mkdir(root, { recursive: true });
   const file = path.join(root, "authority.key");
   try { return decodeKey(await readFile(file, "utf8")); }
   catch (error: any) {
     if (error.code !== "ENOENT") throw error;
+    await mkdir(root, { recursive: true });
     const value = randomBytes(32), temp = `${file}.${process.pid}.${randomBytes(16).toString("hex")}.tmp`;
     try {
       await writeFile(temp, value.toString("base64"), { flag: "wx", mode: 0o600 });
@@ -53,6 +53,24 @@ export async function readAuthorized<T>(root: string, bucket: string, id: string
 }
 
 export async function putAuthorizedOnceExact<T>(root: string, bucket: string, id: string, payload: T): Promise<T> {
+  // Revalidating a revision chain revisits every immutable watermark. Authenticate
+  // the existing file before staging another copy. Never cache a key or a result
+  // across calls. Only a missing file can reach the atomic publication below.
+  const matching = (existing: T) => {
+    if (JSON.stringify(existing) !== JSON.stringify(payload)) throw new Error("signed authorized checkpoint does not match the existing operation");
+    return existing;
+  };
+  const watermark = bucket.endsWith("-watermarks");
+  if (watermark) {
+    const file = path.join(root, bucket, safe(id) + ".json");
+    const contents = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (contents !== undefined) {
+      return matching(await readAuthorizedReadOnly<T>(root, bucket, id,
+        async (name, kind) => kind === "envelope" ? contents : readFile(name, "utf8")));
+    }
+  }
   const dir = path.join(root, bucket); await mkdir(dir, { recursive: true });
   const target = path.join(dir, `${safe(id)}.json`), temp = `${target}.${process.pid}.${randomBytes(16).toString("hex")}.tmp`, envelope = { payload, tag: tag(payload, await key(root)) };
   try {
@@ -60,9 +78,8 @@ export async function putAuthorizedOnceExact<T>(root: string, bucket: string, id
     try { await link(temp, target); return payload; }
     catch (error: any) {
       if (error.code !== "EEXIST") throw error;
-      const existing = await readAuthorized<T>(root, bucket, id);
-      if (JSON.stringify(existing) !== JSON.stringify(payload)) throw new Error("signed authorized checkpoint does not match the existing operation");
-      return existing;
+      const read = watermark ? readAuthorizedReadOnly : readAuthorized;
+      return matching(await read<T>(root, bucket, id));
     }
   } finally { await unlink(temp).catch((error: any) => { if (error.code !== "ENOENT") throw error; }); }
 }
