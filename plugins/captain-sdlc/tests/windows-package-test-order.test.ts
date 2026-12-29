@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { readdir, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -214,4 +214,13 @@ test("duration priority reflects the measured Windows 16-worker file costs", asy
   assert.ok(longest > previous);
   assert.ok(previous > weight("tests/unmeasured.test.ts"));
   assert.ok(weight("tests/unmeasured.test.ts") > 0);
+});
+
+test("Windows timing evidence covers every current package test", async () => {
+  const schedule = await import("../scripts/windows-package-test-order.mjs");
+  const files = (await readdir(path.join(import.meta.dirname))).filter(f => f.endsWith(".test.ts")).sort();
+  assert.deepEqual(schedule.measuredFiles, files, "update the measured schedule when the test inventory changes");
+  for (const name of files) assert.ok(schedule.weight(name) > 0 && Number.isFinite(schedule.weight(name)));
+  assert.equal(schedule.weight("instruction-veto.test.ts"), 11808);
+  assert.equal(schedule.weight("signed-windows-proof.test.ts"), 749);
 });

@@ -1,6 +1,6 @@
 {
   "name": "@captain-sdlc/codex-plugin",
-  "version": "0.25.10",
+  "version": "0.25.11",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
     "pretest": "node -e \"require('node:fs').mkdirSync('Temp/automation-scratch', { recursive: true })\"",
     "test": "node scripts/npm-test.mjs",
     "test:package": "node scripts/npm-test.mjs --prebuilt",
-    "smoke": "node scripts/mcp-smoke.mjs && node scripts/bookkeeping-mcp-smoke.mjs && node scripts/orphan-lease-mcp-smoke.mjs && node scripts/failed-begin-mcp-smoke.mjs && node scripts/storage-mcp-smoke.mjs && node scripts/lfs-mcp-smoke.mjs",
+    "smoke": "node scripts/feature-smoke.mjs",
     "smoke:lfs": "node scripts/lfs-mcp-smoke.mjs",
     "smoke:merge": "node scripts/merge-mcp-smoke.mjs . Temp/automation-scratch/merge/.captain-proof && node scripts/merge-lifecycle-mcp-smoke.mjs . Temp/automation-scratch/merge/.captain-proof",
     "test:pending-work": "node --import tsx --test tests/pending-work.test.ts"

@@ -5197,9 +5197,10 @@ function shadowConfig(raw) {
 ${values.join("")}`).join(""), fileMode };
 }
 async function withShadowGit(worktree, git2, operation) {
-  const root = path5.resolve(worktree), head = await git2(["rev-parse", "--verify", "HEAD^{commit}"], root);
+  const root = path5.resolve(worktree);
+  const locations = (await git2(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path", "--verify", "HEAD^{commit}"], root)).split(/\r?\n/);
+  const head = locations.pop() ?? "";
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) throw new Error("invalid Git HEAD for isolated status");
-  const locations = (await git2(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path"], root)).split(/\r?\n/);
   if (locations.length < 5 || locations.length > 6 || locations.slice(1).some((value) => !path5.isAbsolute(value))) throw new Error("invalid Git metadata paths for isolated status");
   const [objectFormat, indexValue, objectsValue, excludeValue, attributesValue, sharedPathValue] = locations;
   if (objectFormat !== "sha1" && objectFormat !== "sha256") throw new Error("unsupported Git object format");
@@ -5231,12 +5232,13 @@ async function withShadowGit(worktree, git2, operation) {
   const env = safeEnvironment();
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objectDir.replaceAll("\\", "/"));
   try {
-    await invoke2(["init", "--bare", "-q", `--object-format=${objectFormat}`, dir], temp, env);
+    await invoke2(["init", "--bare", "-q", "--template=", `--object-format=${objectFormat}`, dir], temp, env);
     if (config) await writeFile2(path5.join(dir, "config"), config, { flag: "a" });
     await writeFile2(path5.join(dir, "HEAD"), `${head}
 `);
     await writeFile2(path5.join(dir, "index"), originalIndex);
     if (shared && sharedPath) await writeFile2(path5.join(dir, path5.basename(sharedPath)), shared);
+    await mkdir4(path5.join(dir, "info"), { recursive: true });
     if (exclude) await writeFile2(path5.join(dir, "info", "exclude"), exclude);
     await writeFile2(path5.join(dir, "info", "attributes"), blockedAttributes);
     const run2 = (args, input) => invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
@@ -5448,8 +5450,8 @@ function parsePointer(pointer, indexOid) {
   if (!value || value.size <= 0) throw new Error("LFS index contains an invalid pointer or unsupported extension");
   return value;
 }
-async function indexedLfs(shadow, allowUnmerged) {
-  const all = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
+async function indexedLfs(shadow, allowUnmerged, snapshot) {
+  const all = snapshot ?? entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
   if (all.some((item) => item.stage !== "0" && path5.posix.basename(item.path).toLowerCase() === ".gitattributes")) throw new Error("unmerged Git attributes require explicit conflict resolution");
   const indexed = all.filter((item) => item.stage === "0");
   const selected = [], attributes = await shadow.checkAttributes(indexed.map((item) => item.path), ["filter"], true);
@@ -5522,12 +5524,13 @@ async function hydrated(root, item) {
 }
 async function safeWorktreeQuery(worktree, git2, command) {
   const result = await withShadowGit(worktree, git2, async (shadow) => {
-    const indexed = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), true).filter((item) => item.stage === "0");
+    const snapshot = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), true);
+    const indexed = snapshot.filter((item) => item.stage === "0");
     const assumed = indexed.filter((item) => item.flag !== item.flag.toUpperCase()).map((item) => item.path);
     const sparse = indexed.filter((item) => item.flag.toUpperCase() === "S").map((item) => item.path);
     for (const batch of batches(assumed, (item) => item)) await shadow.run(["update-index", "--no-assume-unchanged", "--", ...batch]);
     for (const batch of batches(sparse, (item) => item)) await shadow.run(["update-index", "--no-skip-worktree", "--", ...batch]);
-    const lfs = await indexedLfs(shadow, true), clean = [], witnesses = [];
+    const lfs = await indexedLfs(shadow, true, assumed.length || sparse.length ? void 0 : snapshot), clean = [], witnesses = [];
     const checked = new Array(lfs.length);
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(8, lfs.length) }, async () => {

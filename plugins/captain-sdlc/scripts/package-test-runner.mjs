@@ -58,7 +58,7 @@ function nativeGit(dirs) {
 
 // Nested npm scripts can exceed cmd.exe's PATH limit. Keep the actual Node
 // executable first and drop nonexistent entries, not installed tools.
-function prepareWorkers() {
+export function prepareWorkers() {
   const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(dir => dir && existsSync(dir));
   const git = nativeGit(dirs);
   process.env.PATH = [...new Set([path.dirname(process.execPath), ...(git ? [git] : []), ...dirs])].join(path.delimiter);

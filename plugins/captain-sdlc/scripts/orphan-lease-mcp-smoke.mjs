@@ -83,7 +83,7 @@ try {
   const parked = prep.finalizations.find(item => item.state === 'stashed'); assert.ok(parked?.stash_oid);
   assert.equal(await git(target, 'show', `${parked.stash_oid}:${notePath}`), '{"retained":true}');
   assert.equal(await git(target, 'status', '--porcelain'), '');
-  const proofPath = path.join(root, '.captain-proof/smoke.json'), proof = JSON.parse(await readFile(proofPath, 'utf8'));
+  const proofPath = path.join(process.argv[3] ?? path.join(root, ".captain-proof"), "smoke.json"), proof = process.argv[3] ? {} : JSON.parse(await readFile(proofPath, 'utf8'));
   proof.orphan_lease = { status: 'green', created_at: new Date().toISOString(), server_sha256: sha(await readFile(path.join(root, 'dist/server.js'))), fixture,
     outcomes: ['read-only authenticated legacy diagnosis', 'stale generation refused without mutation', 'signed exact release preserves both checkouts',
       'idempotent recovery and ordinary Prep acquire fresh lease in same worktrees', 'target records retained in exact correlated stash'] };

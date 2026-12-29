@@ -47,3 +47,23 @@ test("Windows qualification starts no dependent checks after a failed typecheck 
     assert.deepEqual(started, prerequisite === "typecheck" ? ["typecheck"] : ["typecheck", "build"]);
   }
 });
+
+test("Windows order keeps the timed recovery file away from peak Git contention", async () => {
+  const { measuredFiles, orderFiles, weight } = await import("../scripts/windows-package-test-order.mjs");
+  const race = "failed-begin-cancellation-race.test.ts";
+  for (const workers of [4, 8, 16]) {
+    const ordered = orderFiles([...measuredFiles].reverse(), workers);
+    assert.deepEqual([...ordered].sort(), measuredFiles);
+    assert.equal(ordered[0], "lifecycle.test.ts");
+    const tail = ordered.slice(ordered.indexOf(race) + 1);
+    assert.ok(tail.length > 0);
+    assert.ok(tail.every((file: string) => weight(file) <= 30_000));
+    assert.ok(tail.reduce((sum: number, file: string) => sum + weight(file), 0) <= workers * 30_000);
+    assert.equal(weight(race), 291574, "retain observed cost for progress reporting");
+  }
+});
+
+test("Windows smoke workers share the package Git toolchain preparation", async () => {
+  const { prepareWorkers } = await import("../scripts/package-test-runner.mjs");
+  assert.equal(typeof prepareWorkers, "function");
+});

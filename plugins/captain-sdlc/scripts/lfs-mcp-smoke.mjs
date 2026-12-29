@@ -113,6 +113,7 @@ try {
     process.stderr.write(`LFS smoke fixture retained for diagnosis: ${run}\n`);
   }
 }
-await mkdir(path.join(pluginRoot, ".captain-proof"), { recursive: true });
-await writeFile(path.join(pluginRoot, ".captain-proof", "lfs-mcp-smoke.json"), JSON.stringify(evidence, null, 2) + "\n");
+const evidenceRoot = process.argv[3] ?? path.join(pluginRoot, ".captain-proof");
+await mkdir(evidenceRoot, { recursive: true });
+await writeFile(path.join(evidenceRoot, "lfs-mcp-smoke.json"), JSON.stringify(evidence, null, 2) + "\n");
 process.stdout.write("Captain MCP Git LFS smoke: green\n");

@@ -36,16 +36,19 @@ test("cold pre-release invokes each producer once and reuses exact receipts afte
   await git(["add", ".gitignore",".captain-sdlc"],worktreePath);
   await git(["-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture", "commit", "-m", "fixture"],worktreePath);
   await copyFile(new URL("../scripts/npm-test.mjs", import.meta.url),script("npm-test.mjs"));
+  await copyFile(new URL("../scripts/feature-smoke.mjs", import.meta.url),script("feature-smoke.mjs"));
   const scripts = {...manifest.scripts,build:"node scripts/build.mjs",typecheck:"node scripts/typecheck.mjs"};
-  await writeFile(path.join(pkg,"package.json"), JSON.stringify({name:manifest.name,scripts,type:"module"}));
+  await writeFile(path.join(pkg,"package.json"), JSON.stringify({name:manifest.name,version:manifest.version,scripts,type:"module"}));
   const feature = ["mcp-smoke","bookkeeping-mcp-smoke","orphan-lease-mcp-smoke","failed-begin-mcp-smoke","storage-mcp-smoke","lfs-mcp-smoke"];
   const merge = ["merge-mcp-smoke","merge-lifecycle-mcp-smoke"];
   const calls = () => readFile(path.join(pkg,"calls"),"utf8").then(s => s.trim().split("\n"));
   const contents = `
     import {appendFileSync, existsSync, mkdirSync, writeFileSync} from "node:fs";
     import {basename,join} from "node:path";
+    import {createHash} from "node:crypto";
     import {pathToFileURL} from "node:url";
     export const windowsTestWorkers = () => 1;
+    export function prepareWorkers() { process.env.FIXTURE_WORKER_PATH = "verified"; }
     if (pathToFileURL(process.argv[1]).href === import.meta.url) {
       const name=basename(process.argv[1],".mjs");
       appendFileSync("calls",name+"\\n");
@@ -53,9 +56,17 @@ test("cold pre-release invokes each producer once and reuses exact receipts afte
         mkdirSync("dist",{recursive:true});
         writeFileSync("dist/server.js","stable-build");
       }
-      if (name==="mcp-smoke") {
-        mkdirSync(".captain-proof",{recursive:true});
-        writeFileSync(".captain-proof/smoke.json",JSON.stringify({at:Date.now()}));
+      if (!name.startsWith("merge-") && name.endsWith("mcp-smoke")) {
+        if (process.platform === "win32" && process.env.FIXTURE_WORKER_PATH !== "verified") throw new Error("Windows smoke workers missed Git toolchain preparation");
+        const dir=process.argv[3];
+        const key=name.split("-")[0];
+        const fragment={status:"green",plugin_version:"${manifest.version}",server_sha256:createHash("sha256").update("stable-build").digest("hex")};
+        if(key==="storage") Object.assign(fragment,{mcp:{},ordinary:{}});
+        if(key==="lfs") fragment.smoke="mcp-lfs";
+        if(key==="mcp") fragment.smoke="mcp-objective-consent";
+        const field={failed:"failed_begin",orphan:"orphan_lease",bookkeeping:"bookkeeping"}[key];
+        const file=key==="storage"||key==="lfs"?name+".json":"smoke.json";
+        writeFileSync(join(dir,file),JSON.stringify(field?{[field]:fragment}:fragment),{flag:"wx"});
       }
       if (name.startsWith("merge-")) {
         const dir=process.argv[3] || ".captain-proof";
@@ -90,10 +101,14 @@ test("cold pre-release invokes each producer once and reuses exact receipts afte
   try { await assert.rejects(store.prove(id), /super-smoke proof failed/); }
   finally { t.diagnostic("Cold npm leaf invocations: " + (await calls()).join(", ")); }
   const cold = ["build","package-test-runner",...feature,"typecheck",...merge];
-  assert.deepEqual(await calls(), cold);
+  const observed=await calls();
+  assert.deepEqual(observed.slice(0,2),cold.slice(0,2));
+  assert.deepEqual(observed.slice(2,8).sort(),[...feature].sort());
+  assert.deepEqual(observed.slice(8),cold.slice(8));
   const failed = await store.status(id);
   const smoke = path.join(pkg,".captain-proof/smoke.json");
   const prior = await readFile(smoke,"utf8");
+  for(const key of ["failed_begin","orphan_lease","bookkeeping","storage","lfs"]) assert.equal(JSON.parse(prior)[key].status,"green");
   const stamp = new Date("2026-01-01T00:00:00Z");
   await utimes(smoke,stamp,stamp);
   await utimes(path.join(pkg,"dist/server.js"),stamp,stamp);
@@ -103,14 +118,14 @@ test("cold pre-release invokes each producer once and reuses exact receipts afte
   assert.deepEqual(passed.evidence.slice(0,failed.evidence.length),failed.evidence);
   assert.deepEqual(passed.evidence.filter(item=>item.kind==="proof_reused").map(item=>item.scope),
     ["build","ticket","feature-smoke","affected-regression"]);
-  assert.deepEqual(await calls(),[...cold,...merge]);
+  assert.deepEqual(await calls(),[...observed,...merge]);
   assert.equal(await readFile(smoke,"utf8"),prior);
   for(const name of merge) assert.ok(await readFile(path.join(pkg,"Temp/automation-scratch/merge/.captain-proof",name+".json"),"utf8"));
   assert.equal((await store.prove(id)).revision,passed.revision);
-  assert.deepEqual(await calls(),[...cold,...merge]);
+  assert.deepEqual(await calls(),[...observed,...merge]);
   const standalone = await gateRunner(prefix+"test",worktreePath);
   assert.equal(standalone.exitCode,0,standalone.stderr);
-  assert.deepEqual(await calls(),[...cold,...merge,"build","package-test-runner"]);
+  assert.deepEqual(await calls(),[...observed,...merge,"build","package-test-runner"]);
 });
 
 test("current policy uses its prebuilt package gate and still authenticates historical signed command hashes", async () => {
@@ -131,4 +146,21 @@ test("current policy uses its prebuilt package gate and still authenticates hist
   evidence[1].commandSha256=createHash("sha256").update(prefix+"test").digest("hex");
   assert.equal(validateSignedGates(legacy,expected)["test:package"].scope,"ticket");
   assert.throws(()=>validateSignedGates(run,expected));
+});
+
+test("feature smoke rejects missing, failed and foreign leaf receipts", async () => {
+  assert.equal(manifest.scripts.smoke, "node scripts/feature-smoke.mjs");
+  const { assemble } = await import("../scripts/feature-smoke.mjs");
+  const part = {status:"green", server_sha256:"a".repeat(64), plugin_version:"1.0.0"};
+  const parts = {main:{...part,smoke:"mcp-objective-consent"}, bookkeeping:part, orphan_lease:part, failed_begin:part,
+    storage:{...part,mcp:{},ordinary:{}}, lfs:{...part,smoke:"mcp-lfs"}};
+  const combined = assemble(parts, part);
+  assert.equal(combined.storage, parts.storage);
+  assert.equal(combined.lfs, parts.lfs);
+  assert.throws(() => assemble({...parts,main:parts.lfs,lfs:parts.main},part));
+  for (const [key,leaf] of Object.entries(parts)) {
+    for (const bad of [undefined, {...leaf,status:"red"}, {...leaf,server_sha256:"b".repeat(64)}, {...leaf,plugin_version:"2.0.0"}]) {
+      assert.throws(() => assemble({...parts,[key]:bad},part));
+    }
+  }
 });

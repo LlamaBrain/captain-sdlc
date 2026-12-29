@@ -154,10 +154,11 @@ function shadowConfig(raw) {
 }
 /** Private Git metadata prevents repository-controlled filters and hooks from running. */
 export async function withShadowGit(worktree, git, operation) {
-    const root = path.resolve(worktree), head = await git(["rev-parse", "--verify", "HEAD^{commit}"], root);
+    const root = path.resolve(worktree);
+    const locations = (await git(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path", "--verify", "HEAD^{commit}"], root)).split(/\r?\n/);
+    const head = locations.pop() ?? "";
     if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head))
         throw new Error("invalid Git HEAD for isolated status");
-    const locations = (await git(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path"], root)).split(/\r?\n/);
     if (locations.length < 5 || locations.length > 6 || locations.slice(1).some(value => !path.isAbsolute(value)))
         throw new Error("invalid Git metadata paths for isolated status");
     const [objectFormat, indexValue, objectsValue, excludeValue, attributesValue, sharedPathValue] = locations;
@@ -199,13 +200,14 @@ export async function withShadowGit(worktree, git, operation) {
     // Git documents C-style quoting for the platform-specific alternate-object separator.
     env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objectDir.replaceAll("\\", "/"));
     try {
-        await invoke(["init", "--bare", "-q", `--object-format=${objectFormat}`, dir], temp, env);
+        await invoke(["init", "--bare", "-q", "--template=", `--object-format=${objectFormat}`, dir], temp, env);
         if (config)
             await writeFile(path.join(dir, "config"), config, { flag: "a" });
         await writeFile(path.join(dir, "HEAD"), `${head}\n`);
         await writeFile(path.join(dir, "index"), originalIndex);
         if (shared && sharedPath)
             await writeFile(path.join(dir, path.basename(sharedPath)), shared);
+        await mkdir(path.join(dir, "info"), { recursive: true });
         if (exclude)
             await writeFile(path.join(dir, "info", "exclude"), exclude);
         await writeFile(path.join(dir, "info", "attributes"), blockedAttributes);
@@ -458,8 +460,8 @@ function parsePointer(pointer, indexOid) {
         throw new Error("LFS index contains an invalid pointer or unsupported extension");
     return value;
 }
-async function indexedLfs(shadow, allowUnmerged) {
-    const all = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
+async function indexedLfs(shadow, allowUnmerged, snapshot) {
+    const all = snapshot ?? entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
     if (all.some(item => item.stage !== "0" && path.posix.basename(item.path).toLowerCase() === ".gitattributes"))
         throw new Error("unmerged Git attributes require explicit conflict resolution");
     const indexed = all.filter(item => item.stage === "0");
@@ -555,7 +557,8 @@ async function hydrated(root, item) {
 }
 async function safeWorktreeQuery(worktree, git, command) {
     const result = await withShadowGit(worktree, git, async (shadow) => {
-        const indexed = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), true).filter(item => item.stage === "0");
+        const snapshot = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), true);
+        const indexed = snapshot.filter(item => item.stage === "0");
         const assumed = indexed.filter(item => item.flag !== item.flag.toUpperCase()).map(item => item.path);
         const sparse = indexed.filter(item => item.flag.toUpperCase() === "S").map(item => item.path);
         // User index hints must not hide inputs from a signed clean-worktree check.
@@ -563,7 +566,8 @@ async function safeWorktreeQuery(worktree, git, command) {
             await shadow.run(["update-index", "--no-assume-unchanged", "--", ...batch]);
         for (const batch of batches(sparse, item => item))
             await shadow.run(["update-index", "--no-skip-worktree", "--", ...batch]);
-        const lfs = await indexedLfs(shadow, true), clean = [], witnesses = [];
+        // Only an index update invalidates this private snapshot, including unmerged entries.
+        const lfs = await indexedLfs(shadow, true, assumed.length || sparse.length ? undefined : snapshot), clean = [], witnesses = [];
         const checked = new Array(lfs.length);
         let next = 0;
         await Promise.all(Array.from({ length: Math.min(8, lfs.length) }, async () => { for (;;) {

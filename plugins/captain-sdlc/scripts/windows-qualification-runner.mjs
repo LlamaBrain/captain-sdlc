@@ -36,7 +36,7 @@ export async function qualifyWindows(execute, previous, retain) {
     const status = await run(prerequisite);
     if (status !== 0) return status;
   }
-  // Separate fixtures and log files. The two smoke chains keep their internal order.
+  // Separate fixtures and log files. The feature gate owns its isolated workers. Merge smokes remain ordered.
   const statuses = await Promise.all(qualificationChecks.slice(2).map(run));
   return statuses.find(status => status !== 0) ?? 0;
 }

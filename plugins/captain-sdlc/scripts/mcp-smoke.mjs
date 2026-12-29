@@ -94,6 +94,6 @@ try{
  outcomes.push("public filtering excludes generic approvals, other targets and foreign operation/session scopes");
 
  const proof={schema_version:1,smoke:"mcp-objective-consent",status:"green",created_at:new Date().toISOString(),plugin_version:version,server_sha256:createHash("sha256").update(await readFile(path.join(root,"dist/server.js"))).digest("hex"),outcomes,fixture:run};
- const proofDir=path.join(root,".captain-proof");await mkdir(proofDir,{recursive:true});await writeFile(path.join(proofDir,"smoke.json"),JSON.stringify(proof,null,2)+"\n");
+ const proofDir=process.argv[3]??path.join(root,".captain-proof");await mkdir(proofDir,{recursive:true});await writeFile(path.join(proofDir,"smoke.json"),JSON.stringify(proof,null,2)+"\n");
  console.log(JSON.stringify(proof));
 }finally{await client.close();}

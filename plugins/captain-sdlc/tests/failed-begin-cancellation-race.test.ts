@@ -382,7 +382,11 @@ test("actual completion's unrelated session tombstone does not block retirement 
     await writeFile(path.join(started.worktreePath, "CHANGELOG.md"), "# 1.0.1\nFixture completion.\n");
     await git(started.worktreePath, "add", "VERSION", "CHANGELOG.md");
     await git(started.worktreePath, "commit", "-m", "test(fixture): complete prior task (v1.0.1)");
-    const committed = await workspace.sourceState(started.worktreePath);
+    // recordCommit still takes the authoritative source snapshot and checks the binding.
+    const ids = (await git(started.worktreePath, "rev-parse", "HEAD", "HEAD^{tree}")).split(/\r?\n/);
+    assert.equal(ids.length, 2);
+    for (const id of ids) assert.match(id, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+    const committed = { head: ids[0], tree: ids[1] };
     await completionStore.recordCommit(completedIntent, { head: committed.head, tree: committed.tree, commitCount: 1, clean: true, subject: "test(fixture): complete prior task (v1.0.1)", versionChanged: true, changelogChanged: true, preparedMergesValid: true, phaseCommitsValid: true });
     const completed = await completionStore.prove(completedIntent);
     assert.equal(completed.phase, "complete"); assert.equal(completed.status, "green");

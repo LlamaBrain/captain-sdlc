@@ -67,7 +67,7 @@ try {
   assert.equal(refused.structuredContent.next_step.tool, "captain_bookkeeping_status");
   assert.equal(await readFile(path.join(target, "product.txt"), "utf8"), "new product work\n");
   outcomes.push("mixed product paths refused with public recovery selector and preserved bytes");
-  const proofPath = path.join(root, ".captain-proof/smoke.json"), proof = JSON.parse(await readFile(proofPath, "utf8"));
+  const proofPath = path.join(process.argv[3] ?? path.join(root, ".captain-proof"), "smoke.json"), proof = process.argv[3] ? {} : JSON.parse(await readFile(proofPath, "utf8"));
   proof.bookkeeping = { status: "green", created_at: new Date().toISOString(), server_sha256: createHash("sha256").update(await readFile(path.join(root, "dist/server.js"))).digest("hex"), outcomes, fixture: run };
   await writeFile(proofPath, JSON.stringify(proof, null, 2) + "\n"); console.log(JSON.stringify(proof.bookkeeping));
 } finally { await client.close(); }

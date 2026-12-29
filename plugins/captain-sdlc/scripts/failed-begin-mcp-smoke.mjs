@@ -111,7 +111,7 @@ try{
  assert.equal(identities(await git(target,'worktree','list','--porcelain')),identities(registry));assert.equal(await git(target,'rev-parse','HEAD'),targetHead);
  assert.equal(Number(await readFile(path.join(source,'Temp/build-count'),'utf8')),buildsBeforeRecoveredPrep+1);
  const stash=ready.finalizations.find(item=>item.state==='stashed');assert.ok(stash?.stash_oid);assert.equal(await git(target,'show',`${stash.stash_oid}:${note}`),'{"target":"kept"}');
- const proofPath=path.join(root,'.captain-proof/smoke.json'),proof=JSON.parse(await readFile(proofPath,'utf8'));
+ const proofPath=path.join(process.argv[3] ?? path.join(root, ".captain-proof"), "smoke.json"),proof = process.argv[3] ? {} : JSON.parse(await readFile(proofPath,'utf8'));
  proof.failed_begin={status:'green',created_at:new Date().toISOString(),server_sha256:sha(await readFile(path.join(root,'dist/server.js'))),fixture,
   outcomes:['superseded ready receipt retains three authenticated bookkeeping generations during exact recovery','actual signed wrong-root Begin fails before any new checkout','orphan path protects surviving records','read-only operator diagnosis verifies original different-session graph after legitimate target advance',
    'exact revocation preserves dirty checkouts, unrelated paused task and idle failed merge while old Begin stays cancelled','same worktree Prep acquires fresh lease, builds once and retains correlated stash']};

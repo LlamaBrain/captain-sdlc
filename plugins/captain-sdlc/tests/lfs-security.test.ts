@@ -365,3 +365,22 @@ test("repository identity and source state support real hydrated Git LFS assets"
   assert.match(dirty.status, /fixture\.asset/);
   assert.notEqual(dirty.manifest, clean.manifest);
 });
+
+test("isolated status uses one initial Git metadata probe and no template files", async t => {
+  const root = await fixture(t);
+  await writeFile(path.join(root, "file"), "tracked");
+  await runGit(root, "add", "file");
+  await runGit(root, "commit", "-m", "baseline");
+  const calls: string[][] = [];
+  await withShadowGit(root, async (args, cwd) => {
+    calls.push(args);
+    return git(args, cwd);
+  }, async shadow => {
+    assert.equal(await exists(path.join(shadow.dir, "hooks", "pre-commit.sample")), false);
+    assert.ok(await exists(path.join(shadow.dir, "info", "attributes")));
+  });
+  const probes = calls.filter(args => args[0] === "rev-parse");
+  assert.equal(probes.length, 2);
+  assert.ok(probes[0].includes("--shared-index-path"));
+  assert.ok(probes.every(args => args.includes("HEAD^{commit}")));
+});

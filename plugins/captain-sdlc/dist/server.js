@@ -6651,9 +6651,10 @@ function shadowConfig(raw) {
 ${values.join("")}`).join(""), fileMode };
 }
 async function withShadowGit(worktree, git4, operation4) {
-  const root = path21.resolve(worktree), head = await git4(["rev-parse", "--verify", "HEAD^{commit}"], root);
+  const root = path21.resolve(worktree);
+  const locations = (await git4(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path", "--verify", "HEAD^{commit}"], root)).split(/\r?\n/);
+  const head = locations.pop() ?? "";
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) throw new Error("invalid Git HEAD for isolated status");
-  const locations = (await git4(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path"], root)).split(/\r?\n/);
   if (locations.length < 5 || locations.length > 6 || locations.slice(1).some((value) => !path21.isAbsolute(value))) throw new Error("invalid Git metadata paths for isolated status");
   const [objectFormat, indexValue, objectsValue, excludeValue, attributesValue, sharedPathValue] = locations;
   if (objectFormat !== "sha1" && objectFormat !== "sha256") throw new Error("unsupported Git object format");
@@ -6685,12 +6686,13 @@ async function withShadowGit(worktree, git4, operation4) {
   const env = safeEnvironment();
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objectDir.replaceAll("\\", "/"));
   try {
-    await invoke2(["init", "--bare", "-q", `--object-format=${objectFormat}`, dir], temp, env);
+    await invoke2(["init", "--bare", "-q", "--template=", `--object-format=${objectFormat}`, dir], temp, env);
     if (config2) await writeFile4(path21.join(dir, "config"), config2, { flag: "a" });
     await writeFile4(path21.join(dir, "HEAD"), `${head}
 `);
     await writeFile4(path21.join(dir, "index"), originalIndex);
     if (shared && sharedPath) await writeFile4(path21.join(dir, path21.basename(sharedPath)), shared);
+    await mkdir4(path21.join(dir, "info"), { recursive: true });
     if (exclude) await writeFile4(path21.join(dir, "info", "exclude"), exclude);
     await writeFile4(path21.join(dir, "info", "attributes"), blockedAttributes);
     const run = (args, input) => invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path21.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
@@ -6902,8 +6904,8 @@ function parsePointer(pointer, indexOid) {
   if (!value || value.size <= 0) throw new Error("LFS index contains an invalid pointer or unsupported extension");
   return value;
 }
-async function indexedLfs(shadow, allowUnmerged) {
-  const all = entries2(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
+async function indexedLfs(shadow, allowUnmerged, snapshot3) {
+  const all = snapshot3 ?? entries2(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
   if (all.some((item) => item.stage !== "0" && path21.posix.basename(item.path).toLowerCase() === ".gitattributes")) throw new Error("unmerged Git attributes require explicit conflict resolution");
   const indexed2 = all.filter((item) => item.stage === "0");
   const selected = [], attributes = await shadow.checkAttributes(indexed2.map((item) => item.path), ["filter"], true);
@@ -6976,12 +6978,13 @@ async function hydrated(root, item) {
 }
 async function safeWorktreeQuery(worktree, git4, command) {
   const result = await withShadowGit(worktree, git4, async (shadow) => {
-    const indexed2 = entries2(await shadow.run(["ls-files", "--stage", "-v", "-z"]), true).filter((item) => item.stage === "0");
+    const snapshot3 = entries2(await shadow.run(["ls-files", "--stage", "-v", "-z"]), true);
+    const indexed2 = snapshot3.filter((item) => item.stage === "0");
     const assumed = indexed2.filter((item) => item.flag !== item.flag.toUpperCase()).map((item) => item.path);
     const sparse = indexed2.filter((item) => item.flag.toUpperCase() === "S").map((item) => item.path);
     for (const batch of batches(assumed, (item) => item)) await shadow.run(["update-index", "--no-assume-unchanged", "--", ...batch]);
     for (const batch of batches(sparse, (item) => item)) await shadow.run(["update-index", "--no-skip-worktree", "--", ...batch]);
-    const lfs = await indexedLfs(shadow, true), clean = [], witnesses = [];
+    const lfs = await indexedLfs(shadow, true, assumed.length || sparse.length ? void 0 : snapshot3), clean = [], witnesses = [];
     const checked = new Array(lfs.length);
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(8, lfs.length) }, async () => {
@@ -9196,7 +9199,8 @@ async function reconcilePreparedMerge(worktree, prepared) {
   if (await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) || await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree) !== prepared.preMergeHead || await git(["status", "--porcelain"], worktree)) throw new Error("stale merge authorization can be discarded only from its clean unchanged pre-merge state");
 }
 async function sourceState(worktree, policy) {
-  const topLevel = path27.resolve(await git(["rev-parse", "--show-toplevel"], worktree)), gitDir = path27.resolve(await git(["rev-parse", "--path-format=absolute", "--git-dir"], worktree)), head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? void 0, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : void 0, commonGitDir = path27.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)), initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree)), tree2 = await git(["rev-parse", `${head}^{tree}`], worktree);
+  const [topLevel, gitDir, commonGitDir] = await readGitPaths(worktree, git, [["--show-toplevel"], ["--git-dir"], ["--git-common-dir"]]);
+  const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? void 0, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : void 0, initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree)), tree2 = await git(["rev-parse", `${head}^{tree}`], worktree);
   const manifests = await sourceManifest(worktree, policy?.sourceManifestExcludes ?? [], policy?.sourceManifestRootFileExcludes ?? [], policy?.commit && bookkeepingCaptured(policy.commit) ? policy.commit : void 0, policy);
   const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
   return { head, tree: tree2, status: initialStatus || finalStatus || (head === finalHead ? "" : "HEAD changed during source-state capture"), ...manifests, branch, branchHead, commonGitDir, topLevel, gitDir };
@@ -47784,7 +47788,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.10" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.25.11" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

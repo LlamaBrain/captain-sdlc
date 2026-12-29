@@ -176,7 +176,7 @@ try {
     mcp: { implementation_green: true, prepared_target_unchanged: true, integrated_head: committedHead, explicit_output_root: "out/active", private_sibling_preserved: true, retained_then_retried: true, source_removed: true, retained_report_sha256: retainedReportSha256, historical_status_valid: true, replay_succeeded: true },
     ordinary: { enrolled: false, fixed_slot_replaced: true, alternate_slot_refused: true, integrated_head: ordinaryHead, source_and_bin_obj_removed: true, retained_report_sha256: ordinaryReportSha256, replay_succeeded: true },
     fixture_cleanup: "Disposable fixture repositories and their temporary authority are removed after verification." };
-  const evidenceRoot = path.join(pluginRoot, ".captain-proof"); await mkdir(evidenceRoot, { recursive: true });
+  const evidenceRoot = process.argv[3] ?? path.join(pluginRoot, ".captain-proof"); await mkdir(evidenceRoot, { recursive: true });
   await writeFile(path.join(evidenceRoot, "storage-mcp-smoke.json"), JSON.stringify(proof, null, 2) + "\n");
   let combined;
   try { combined = JSON.parse(await readFile(path.join(evidenceRoot, "smoke.json"), "utf8")); }

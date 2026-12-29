@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- Reduce repeated Git probes during recovery and run independent MCP smoke fixtures with separate evidence. Refresh all 192 Windows test weights (CAP-P0-ENFORCEMENT-PERF, v0.25.11).
+
 - Verify that the shipped self-host policy rejects an omitted selector and runs the selected failing assertion once after dependency preparation (DF-040, v0.25.10).
 
 - Honor scoped merge withdrawals immediately before Merge Back and restore the intended stopped task only on an explicit restart or resume (DF-035, DF-034, v0.25.9).
