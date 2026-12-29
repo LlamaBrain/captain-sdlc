@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -254,4 +254,15 @@ test("generic revocations keep repository, operation and session-or-intent isola
   await git("worktree", "add", "-b", "other-source", linked);
   assert.deepEqual((await userAuthorizationStatus(data, { ...query, projectRoot: linked, sessionId: "s" })).receipts, []);
   assert.deepEqual((await userAuthorizationStatus(data, { ...query, projectRoot: linked, intentId: "merge-task" })).receipts, intent.receipts);
+});
+
+test("authorization status never recreates a missing key, including a scoped query", async () => {
+  const { root, data } = await fixture();
+  const input = { projectRoot: root, sessionId: "original", turnId: "first", intentId: "owner",
+    source: "UserPromptSubmit" as const, prompt: "Commit" };
+  await recordUserAuthorizations(data, input);
+  const key = path.join(data, "authority.key");
+  await rename(key, key + ".held");
+  await assert.rejects(userAuthorizationStatus(data, { projectRoot: root, intentId: "other" }), { code: "ENOENT" });
+  await assert.rejects(readFile(key), { code: "ENOENT" });
 });

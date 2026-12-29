@@ -53,8 +53,8 @@ export declare function recoverTaskEvidence(input: Recovery, reader: Reader): Pr
             outcome: "passed" | "failed";
             recordedAt: string;
             scenario?: string | undefined;
-            exitCode?: number | undefined;
             commandSha256?: string | undefined;
+            exitCode?: number | undefined;
         };
         origin: {
             receiptSha256: string;

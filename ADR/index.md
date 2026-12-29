@@ -28,3 +28,4 @@
 - [ADR-0024: Revision-bound PR review lifecycle](0024-pr-review-lifecycle-authority.md)
 
 - [ADR-0025: Branch-driven release manufacturing](0025-branch-driven-release-manufacturing.md)
+- [ADR-0026: Repository effects and instruction continuity](0026-repository-effects-and-instructions.md)

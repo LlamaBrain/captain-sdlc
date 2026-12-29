@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -53,7 +54,7 @@ await writeFile(path.join(target, notePath), '{"retained":true}\n');
 const before = await tree(target), beforeSource = await tree(source), registry = await git(target, 'worktree', 'list', '--porcelain');
 const client = new Client({ name: 'captain-orphan-lease-smoke', version: '1' });
 const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'dist/server.js')], cwd: root,
-  env: { ...process.env, CAPTAIN_DIAGNOSTIC_SCOPE: "operator", CAPTAIN_PLUGIN_DATA: dataRoot, CODEX_PLUGIN_ROOT: root, PLUGIN_ROOT: root }, stderr: 'pipe' });
+  env: { ...smokeEnvironment(dataRoot, root), CAPTAIN_DIAGNOSTIC_SCOPE: "operator" }, stderr: 'pipe' });
 async function call(name, args, expectError = false) {
   const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 600000 });
   if (expectError) { assert.equal(response.isError, true); return response; }
@@ -83,7 +84,7 @@ try {
   const parked = prep.finalizations.find(item => item.state === 'stashed'); assert.ok(parked?.stash_oid);
   assert.equal(await git(target, 'show', `${parked.stash_oid}:${notePath}`), '{"retained":true}');
   assert.equal(await git(target, 'status', '--porcelain'), '');
-  const proofPath = path.join(root, '.captain-proof/smoke.json'), proof = JSON.parse(await readFile(proofPath, 'utf8'));
+  const proofPath = path.join(process.argv[3] ?? path.join(root, ".captain-proof"), "smoke.json"), proof = process.argv[3] ? {} : JSON.parse(await readFile(proofPath, 'utf8'));
   proof.orphan_lease = { status: 'green', created_at: new Date().toISOString(), server_sha256: sha(await readFile(path.join(root, 'dist/server.js'))), fixture,
     outcomes: ['read-only authenticated legacy diagnosis', 'stale generation refused without mutation', 'signed exact release preserves both checkouts',
       'idempotent recovery and ordinary Prep acquire fresh lease in same worktrees', 'target records retained in exact correlated stash'] };

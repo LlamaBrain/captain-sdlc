@@ -648,6 +648,34 @@ test("authoritative run revisions heal crashed and out-of-order projections and 
   const store = new LifecycleStore(data, runner({ ticket: 1 }), probe, { afterRunRevision: async () => { if (armed && !crashed) { crashed = true; throw new Error("crash after authoritative revision"); } } }); await store.markIntent({ intentId: "projection", sessionId: "s", turnId: "t", projectRoot: root, prompt: "project" }); await store.begin({ intentId: "projection", objective: "project", projectRoot: root, worktreePath: worktree, baseHead: "a".repeat(40), ...binding(root, worktree), policy });
   const stale = await readAuthorized<any>(data, "runs", "projection"); armed = true; await assert.rejects(() => store.recordRed("projection", "ticket"), /crash after authoritative revision/); const healed = await store.status("projection"); assert.equal(healed.phase, "implement"); assert.equal((await readAuthorized<any>(data, "runs", "projection")).revision, healed.revision);
   await writeAuthorized(data, "runs", "projection", stale); assert.equal((await store.status("projection")).revision, healed.revision); assert.equal((await readAuthorized<any>(data, "runs", "projection")).revision, healed.revision);
+  const { default: fs } = await import("node:fs");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const key = path.join(data, "authority.key"), read = fs.promises.readFile;
+  let keys = 0;
+  fs.promises.readFile = (async (file: string, encoding: "utf8") => {
+    if (file === key) keys++;
+    return read(file, encoding);
+  }) as typeof read;
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await store["run"]("projection")).revision, healed.revision);
+    assert.equal(keys, 2, "authenticate the complete run against one stable key");
+  } finally {
+    fs.promises.readFile = read;
+    syncBuiltinESMExports();
+  }
+  const savedKey = await readFile(key);
+  await unlink(key);
+  await assert.rejects(store["run"]("projection"), /authority key disappeared/);
+  await writeFile(key, savedKey);
+  const mark = path.join(data, "run-watermarks", "projection-0.json");
+  const bytes = await readFile(mark, "utf8");
+  await unlink(mark);
+  await store.status("projection");
+  assert.equal(await readFile(mark, "utf8"), bytes);
+  await writeFile(mark, JSON.stringify({ ...JSON.parse(bytes), tag: "0".repeat(64) }));
+  await assert.rejects(store.status("projection"), /tag is invalid/);
+  await writeFile(mark, bytes);
   await unlink(path.join(data, "run-revisions", `projection-${healed.revision}.json`)); await assert.rejects(() => store.status("projection"), /watermark/);
 });
 

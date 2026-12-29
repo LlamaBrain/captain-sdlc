@@ -1,11 +1,15 @@
 #!/usr/bin/env node
+import { nextInstruction } from "../dist/instruction-queue.js";
 import { readAuthorized } from "../dist/authority.js";
 import { latestRun, validPermit, permitDiagnostic } from "./authoritative-state.mjs";
-import { hooksEnabled } from "./hook-control.mjs";
+import { authorityRoot, hooksEnabled } from "./hook-control.mjs";
 import { repositoryUsesLowStrictness, verifyLowStrictCompletion } from "./governed-repository.mjs";
 let raw = ""; for await (const chunk of process.stdin) raw += chunk;
-const input = JSON.parse(raw || "{}"), data = process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA; if (!data) process.exit(0);
-if (!await hooksEnabled(data)) process.exit(0);
+const input = JSON.parse(raw || "{}");
+let data;
+try { data = authorityRoot(); }
+catch (error) { blocked(error.message); process.exit(0); }
+if (!await hooksEnabled(data, "Stop")) process.exit(0);
 if (await repositoryUsesLowStrictness(input.cwd || process.cwd())) {
   let turn; try { turn = await readAuthorized(data, "turns", `${input.session_id}-${input.turn_id}`); } catch { process.exit(0); }
   if (!turn?.implementationRequired) process.exit(0);
@@ -20,6 +24,15 @@ function blocked(reason) {
   process.stdout.write(JSON.stringify(response));
 }
 
+async function offerNext(projectRoot) {
+  if (!input.session_id || !input.turn_id || !projectRoot) return false;
+  const next = await nextInstruction(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id });
+  if (!next) return false;
+  blocked("Continue the next authorized instruction with captain_begin_implementation for intent_id=" + next.intentId
+    + " and project_root=" + next.projectRoot + ". Use the original objective and capture fresh proof.");
+  return true;
+}
+
 const id = `${input.session_id}-${input.turn_id}`;
 let permit;
 try {
@@ -30,6 +43,7 @@ try {
     process.exit(0);
   }
   try {
+    if (await offerNext(input.cwd)) process.exit(0);
     const turn = await readAuthorized(data, "turns", id);
     if (turn.implementationRequired) blocked("Captain SDLC implementation intent has no valid turn permit. Begin or resume the governed run before completion.");
   } catch (cause) {
@@ -42,9 +56,12 @@ try {
   run = await latestRun(data, permit.intentId);
   if (run.status === "paused") {
     const handoff = await readAuthorized(data, "pause-handoffs", `${run.intentId}-${run.revision}`);
-    if (handoff.runId === run.runId && handoff.sessionId === input.session_id && handoff.turnId === input.turn_id)
+    if (handoff.runId === run.runId && handoff.sessionId === input.session_id && handoff.turnId === input.turn_id) {
+      await offerNext(run.projectRoot);
       process.exit(0);
+    }
   }
+  if (run.status === "green" && await offerNext(run.projectRoot)) process.exit(0);
   if (run.status !== "green") await validPermit(data, input.session_id, input.turn_id, { permit, run });
 } catch (error) {
   blocked(permitDiagnostic(error));

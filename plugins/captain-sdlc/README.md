@@ -10,14 +10,17 @@ active client entry points before relying on enforcement.
 ## Explicit user authorization
 
 Direct user instructions such as `commit`, `commit it`, `approve commit`, or `merge to spike/colony`
-are authorization, not invitations to ask again. UserPromptSubmit and the client intent adapter
+authorize the named operation within scope. UserPromptSubmit and trusted client adapters
 store signed local receipts containing the original wording, session/turn, repository, source
 branch, governed task when available, and exact merge target. Later prompts restore these receipts.
 Use `captain_user_authorization_status` to retrieve them after a handoff. Revocations remain in
 the ordered record. Approvals do not silently transfer to another repository, task or merge target.
 
-This is evidence capture, not another approval gate. The parser intentionally recognizes a small
-set of direct instructions; missing receipts do not invalidate clear authorization in conversation.
+A status question and a later implementation directive can share a turn. Use each
+signed source identity independently. Retain blocked work and continue eligible work
+from its receipt. Resolve the named task and target from context. Ask only for a
+material decision or missing independent authority. Never reconstruct prompt evidence
+from agent text or turn a duplicate delivery into a second assignment.
 Quoted examples, discussion, code fences and commands to push are not converted into approval.
 Client-adapter receipts identify their source separately from direct prompt-hook receipts.
 
@@ -27,7 +30,7 @@ The parent SemVer baseline comes from the configured `version_file`; a stale com
 Doxygen can be repaired in that new commit. Every candidate version surface must still agree.
 
 In a compatible client with the hooks active, `UserPromptSubmit` records the
-request and routes intake. `PreToolUse` checks the applicable permit. `Stop`
+request and routes intake. `PreToolUse` classifies the effect before checking authority. `Stop`
 checks the signed lifecycle and can yield for recorded pause or pending human
 review. The MCP tools own Begin, scoped proofs, signed commit and merge
 operations, and captured bookkeeping. Provisioning the package alone leaves
@@ -255,11 +258,25 @@ does not need to reproduce the handle. If several tasks match, ask which task to
 continue. A paused handoff may identify a dependency task; preserve the original
 task's scope and authorization when resolving that dependency.
 
-Ordinary recovery uses the public recovery tools with controls enabled. Emergency
-hook control requires separate explicit human authorization. For that authorized
-case only, the installed `scripts/hook-control.mjs` exposes `status`, `off` and
-`on`; retain the prior state and restore it after recovery. Commit or merge
-authority alone does not authorize disabling hooks.
+### Enforcement and maintenance
+
+Inspect files, receipts, Git state and Captain diagnostics directly. Client communication
+permissions still apply. Use literal PowerShell commands or read-only pipelines.
+Run project checks such as `npm run typecheck` in the signed checkout when one is
+active. Changed build entry points require a governed check. Use ordinary temporary
+files outside repositories and protected stores for logs. Use the edit tool for
+source and Captain for Git mutations. An unsupported shell expression requires a
+literal command or an audited check. Repeating Begin cannot make it safe.
+The client sandbox remains essential for running project code.
+
+Use `node "<installed-scripts>/hook-control.mjs" status` to inspect control state.
+Only explicit operator direction authorizes suspension. For PreToolUse maintenance,
+use `off PreToolUse` and leave UserPromptSubmit and Stop enabled. Restore the
+prior state with `on PreToolUse` when authorized. Each event accepts the same
+selectors. Omit the selector only for an explicitly requested global operation.
+The operator terminal works independently of the gate. Verify the connected client
+again after changes. An installed package, a partial connection and a fully verified
+connection are distinct outcomes.
 
 ## Local verification
 
@@ -272,10 +289,9 @@ launch Node with `CREATE_NO_WINDOW`; internal Git and gate subprocesses use
 `windowsHide: true`. Changed hook definitions require a fresh Codex trust review.
 
 ```powershell
-npm install
-npm test
-npm run typecheck
-npm run smoke
+npm.cmd ci --prefer-offline
+npm.cmd run build
+node --import tsx --test tests/enforcement-boundary.test.ts
 ```
 
 ### Native Windows qualification
@@ -292,6 +308,18 @@ This runs the type check, complete native test suite, packaged launcher tests,
 and package and merge smokes. The full native TAP report is written to
 `Temp/automation-scratch/package-test.tap` in this directory. Preserve the signed
 Captain gate evidence for the commit being published.
+
+For release evidence, set `CAPTAIN_QUALIFICATION_RECEIPT` to a new absolute file
+outside the checkout before starting the signed Windows ticket. This routes `npm test`
+through the same complete runner. Run it once. When fixture setup starts earlier,
+set `CAPTAIN_QUALIFICATION_STARTED_MS` to its Unix epoch start in milliseconds.
+Use an initialized isolated CODEX_HOME. The runner reports active files, worker
+durations and estimated remaining work at minute 25. At minute 30 it stops and
+preserves logs. An overrun fails qualification. After a gate failure inspect the
+retained report. For an eligible unchanged candidate set `CAPTAIN_QUALIFICATION_RETRY`
+to its absolute path for the signed ticket, or pass `-- --retry <report>` to
+`qualify:windows`. Recovery includes prior elapsed time and verifies retained logs.
+Never restart the entire suite automatically.
 
 GitHub Actions runs the full Ubuntu suite and smokes on development PRs and
 pushes to `dev`. Its Windows development job checks real symlinks, native ACLs,
@@ -356,7 +384,9 @@ diagnostic.
 
 ## Ticket selection and interrupted clients
 
-A LOW task may pass `ticket_filter` to `captain_record_red`. Captain changes only the single literal `-TestFilter` argument in the captured trusted runner, binds the actual command and policy digest to the run, and reuses that binding for green ticket checks. Captured policy and final Build gates remain unchanged. Other profiles and arbitrary command overrides remain unsupported.
+A LOW task may pass `ticket_filter` to `captain_record_red`. Captain changes only the single literal `-TestFilter` argument in the captured trusted runner, binds the actual command and policy digest to the run, and reuses that binding for green ticket checks. Captured policy and final Build gates remain unchanged. Arbitrary command overrides remain unsupported.
+
+For Captain feature work, both the original npm test ticket and the prebuilt package ticket require a selector before Red. Pass `ticket_filter` such as `node:policy.test.ts:denies a Git push` to `captain_record_red`. Use a regular file in the package tests directory and one exact top-level test title. Captain binds the file bytes, command and title. Only a matching assertion failure establishes Red. Use `captain_run_check` with scope `ticket` for Green. Keep the selected test unchanged. A missing test, infrastructure error, timeout or unrelated failure cannot count. This selection never narrows final proof.
 
 A client close or crash preserves the same run, phase, worktree, unfinished work, frozen scope and evidence. A resume adapter first selects only the matching signed repository/task, then resumes its retained checkout. It never allocates a replacement because a session ended.
 

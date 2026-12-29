@@ -1,3 +1,5 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
+import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -24,11 +26,14 @@ const declaration=JSON.parse(await readFile(path.join(root,".mcp.json"),"utf8"))
 assert.deepEqual(declaration.args, ["dist/server.js"]);
 assert.equal(declaration.cwd, ".");
 assert.deepEqual(declaration.env_vars, ["CODEX_HOME"]);
-const env={...process.env,CAPTAIN_PLUGIN_DATA:path.join(run,"authority"),CODEX_PLUGIN_ROOT:root,PLUGIN_ROOT:root};
+const env=smokeEnvironment(path.join(run, "authority"), root);
 const transport=new StdioClientTransport({command:declaration.command,args:declaration.args,cwd:path.resolve(root,declaration.cwd),env,stderr:"pipe"});
 const client=new Client({name:"captain-objective-consent-smoke",version:"1"});
 const outcomes=[];
 async function call(name,args,expectError=false){
+  if (name === "captain_issue_intent") await recordUserRequestSource(env.CAPTAIN_PLUGIN_DATA, {
+    projectRoot: args.project_root, sessionId: args.session_id, turnId: args.turn_id,
+    prompt: args.prompt, requestKind: args.request_kind, source: "UserPromptSubmit" });
  const reply=await client.callTool({name,arguments:args},undefined,{timeout:60000});
  if(expectError){assert.equal(reply.isError,true);return reply;}
  assert.notEqual(reply.isError,true,JSON.stringify(reply));
@@ -60,8 +65,8 @@ try{
  outcomes.push("ordinary direction resumes same run without second approval");
  const stale=await call("captain_user_request_status",{project_root:project,intent_id:issued.intent_id,expected_scope_sha256:"0".repeat(64)});
  assert.equal(stale.status,"stale");outcomes.push("scope mismatch remains visible");
- // Mint real signed receipts through the public adapter in this isolated fixture.
- const authorizationPrompt="Merge Back\nmerge to dev\ndo not merge back\nmerge to main\ndo not merge back into main\nmerge to dev\nstop merge back";
+ // Mint real signed receipts from the authenticated fixture source in this isolated fixture.
+ const authorizationPrompt="Create the merge authorization fixture.\nMerge Back\nmerge to dev\ndo not merge back\nmerge to main\ndo not merge back into main\nmerge to dev\nstop merge back";
  const authorizationArgs={session_id:"authorization",turn_id:"target-stop",project_root:project,prompt:authorizationPrompt,task_id:"REVOKE-LOOKUP",action:"start"};
  const authorizationIntent=await call("captain_issue_intent",authorizationArgs);
  const authorizationQuery={project_root:project,operation:"merge",target_branch:"dev"};
@@ -70,7 +75,7 @@ try{
  assert.deepEqual(targetReceipts.receipts.map(receipt=>receipt.decision),["approve","revoke","approve","revoke"]);
  assert.deepEqual(targetReceipts.receipts.map(receipt=>receipt.targetBranch),["dev",undefined,"dev",undefined]);
  assert.deepEqual(targetReceipts.receipts.map(receipt=>receipt.quote),["merge to dev","do not merge back","merge to dev","stop merge back"]);
- assert.ok(targetReceipts.receipts.every(receipt=>receipt.source==="client-adapter"&&receipt.intentId===authorizationIntent.intent_id));
+ assert.ok(targetReceipts.receipts.every(receipt=>receipt.source==="UserPromptSubmit"&&receipt.intentId===authorizationIntent.intent_id));
  const sessionReceipts=await call("captain_user_authorization_status",{...authorizationQuery,session_id:"authorization"});
  assert.deepEqual(sessionReceipts.receipts,targetReceipts.receipts);
  outcomes.push("named-target public lookup retains generic revocations in original source order");
@@ -90,6 +95,6 @@ try{
  outcomes.push("public filtering excludes generic approvals, other targets and foreign operation/session scopes");
 
  const proof={schema_version:1,smoke:"mcp-objective-consent",status:"green",created_at:new Date().toISOString(),plugin_version:version,server_sha256:createHash("sha256").update(await readFile(path.join(root,"dist/server.js"))).digest("hex"),outcomes,fixture:run};
- const proofDir=path.join(root,".captain-proof");await mkdir(proofDir,{recursive:true});await writeFile(path.join(proofDir,"smoke.json"),JSON.stringify(proof,null,2)+"\n");
+ const proofDir=process.argv[3]??path.join(root,".captain-proof");await mkdir(proofDir,{recursive:true});await writeFile(path.join(proofDir,"smoke.json"),JSON.stringify(proof,null,2)+"\n");
  console.log(JSON.stringify(proof));
 }finally{await client.close();}

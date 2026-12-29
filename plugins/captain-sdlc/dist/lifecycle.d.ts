@@ -19,7 +19,12 @@ export type GateResult = {
     stdout: string;
     stderr: string;
 };
-export type GateRunner = (command: string, cwd: string) => Promise<GateResult>;
+type SignedWindowsTicket = {
+    progress: string;
+    producerId: string;
+    buildSha256: string;
+};
+export type GateRunner = (command: string, cwd: string, signedTicket?: SignedWindowsTicket) => Promise<GateResult>;
 type ProofArtifact = {
     path: string;
     sha256: string;
@@ -119,6 +124,7 @@ export type ExternalTaskReference = {
     key: string;
 };
 export type Intent = {
+    sourceRequestId?: string;
     issuedAt?: string;
     intentId: string;
     sessionId: string;
@@ -642,12 +648,15 @@ export declare class LifecycleStore {
     }>;
     draftPublicationRun(intentId: string, sessionId: string): Promise<Run>;
     recordUserRequest(input: UserRequestInput): Promise<import("./user-request.js").UserRequestReceipt>;
+    private applyHostedAmendments;
+    private hostedAmendment;
     userRequests(query: UserRequestQuery): Promise<UserRequestStatus>;
     userRequestSource(query: UserRequestSourceQuery): Promise<import("./user-request-source.js").UserRequestSourceReceipt | undefined>;
     validateIntent(intentId: string, projectRoot: string): Promise<Intent>;
     intentRecord(intentId: string): Promise<Intent | undefined>;
     beginOperationFor(intentId: string): Promise<BeginOperation>;
     activatedBeginRun(operation: BeginOperation): Promise<Run | undefined>;
+    private assertIntentSource;
     reserveBegin(input: {
         intentId: string;
         objective: string;
@@ -689,7 +698,7 @@ export declare class LifecycleStore {
         runId: string;
         sessionId: string;
         status: "paused" | "green";
-        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
         owner: {
             pid?: number | undefined;
             host?: string | undefined;
@@ -704,7 +713,7 @@ export declare class LifecycleStore {
         runId: string;
         sessionId: string;
         status: "running" | "red";
-        phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
         owner: {
             pid?: number | undefined;
             host?: string | undefined;
@@ -750,7 +759,7 @@ export declare class LifecycleStore {
             sessionId: string;
             turnId: string;
             status: "paused" | "running" | "green" | "red";
-            phase: "complete" | "tdd_red" | "implement" | "prove" | "hitl";
+            phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
             worktreePath: string;
             branch: string;
             projectRoot: string;
@@ -770,6 +779,8 @@ export declare class LifecycleStore {
     discardPreparedMerge(intentId: string, prepared: PreparedMerge): Promise<Run>;
     acquireWorktreeMutation(intentId: string, kind: WorktreeMutationOperation["kind"], request: unknown): Promise<WorktreeMutationOperation>;
     takeOverPreparedMergeForAbort(intentId: string, prepared: PreparedMerge, pinnedMergeStarted?: boolean): Promise<WorktreeMutationOperation>;
+    private assertMutationInstruction;
+    private assertMutationLease;
     assertWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<void>;
     releaseWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<Run>;
     assertPreparedMergeAuthority(intentId: string, prepared: PreparedMerge, operation: WorktreeMutationOperation, expectedKind?: "merge" | "abort"): Promise<void>;
@@ -810,6 +821,7 @@ export declare class LifecycleStore {
     adjudicateCompatibility(intentId: string, input: CompatibilityFeedbackInput): Promise<Run>;
     private isFrozenPlan;
     assertFrozenScope(intentId: string): Promise<void>;
+    private assertPlans;
     recordPlanReview(intentId: string, input: {
         decision: "accept" | "needs_changes";
         humanFeedback: string;
@@ -829,6 +841,7 @@ export declare class LifecycleStore {
     private phase;
     private run;
     private update;
+    private runWatermark;
     private writeRunWatermark;
     private reconcileRunProjections;
     private assertStableRun;

@@ -1,8 +1,10 @@
+import { directInstructionLines, parseUserAuthorizations } from "./user-authorization.js";
 import { createHash } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { publishReceipts, scopedReceiptIds } from "./receipt-index.js";
 import path from "node:path";
 import { shortImplementationScope } from "./intent.js";
-import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
+import { putAuthorizedOnceExact, readAuthorizedBatchReadOnly, readAuthorizedReadOnly } from "./authority.js";
+import { stat } from "node:fs/promises";
 import { git } from "./workspace.js";
 
 export type UserRequestInput = {
@@ -101,33 +103,8 @@ async function repositoryScope(projectRoot: string) {
 }
 
 /** Remove examples and quoted material before classifying the user's own instruction. */
-function objectiveCandidates(prompt: string): string[] {
-  const lines: string[] = [];
-  let fence: { character: string; length: number } | undefined, quoteBlock: string | undefined, example = false;
-  for (const raw of prompt.split(/\r?\n/)) {
-    const trimmed = raw.trim();
-    if (quoteBlock) { if (trimmed.endsWith(quoteBlock)) quoteBlock = undefined; continue; }
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
-    if (fence) {
-      if (marker && marker[1][0] === fence.character && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
-      continue;
-    }
-    if (marker) {
-      if (marker[1][0] === "~" || !marker[2].includes("`")) fence = { character: marker[1][0], length: marker[1].length };
-      continue;
-    }
-    if (/^(?: {4}| {0,3}\t)/.test(raw) || /^[>`]/.test(trimmed)) continue;
-    const quoted = /^(["']{1,3})/.exec(trimmed);
-    if (quoted) {
-      if (!trimmed.slice(quoted[1].length).endsWith(quoted[1])) quoteBlock = quoted[1];
-      continue;
-    }
-    if (/^(?:(?:for )?example\b|e\.g\.|sample\b|(?:do not|don't) execute this example\b|consider (?:this|the) example\b)/i.test(trimmed)) { example = true; continue; }
-    if (!trimmed) { example = false; lines.push(raw); continue; }
-    if (example || /^\[Captain (?:plan|resume|target):/i.test(trimmed)) continue;
-    lines.push(raw);
-  }
-  return lines;
+export function objectiveCandidates(prompt: string): string[] {
+  return directInstructionLines(prompt).filter(line => !/^\[Captain (?:plan|resume|target):/i.test(line.trim()));
 }
 
 const action = "(?:do|fix|repair|implement|add|build|run|verify|test|review|record|make|create|update|change|refactor|migrate|remove|delete|commit|merge|push|publish|deploy|list|show|capture|start|finish|complete|perform|execute)";
@@ -135,9 +112,17 @@ const direct = new RegExp("^(?:(?:please|then|finally|now)\\s+|go ahead and\\s+)
 const conditionalAction = new RegExp("^when (?:the|this|that) .+? (?:is|are) (?:done|complete|finished)\\s*[-,:]\\s*" + action + "\\b", "i");
 const continuation = /^(?:please\s+)?(?:do it|do that|go ahead|continue|resume(?: (?:it|this|the same task|this task|the task))?|keep going|carry on)[.!]*$/i;
 const explicitApproval = /^(?:(?:i\s+)?(?:approve|authorize)(?:\s+(?:it|this|this task|the task|that|again))*(?:[.!]\s*(?:do it|continue|go ahead))?|approved)[.!]*$/i;
-const revocation = /^(?:(?:please\s+)?(?:stop|cancel)\s+(?:it|this|that|the task|this task|the work|working|implementation)\b|(?:i\s+)?revoke\s+(?:the\s+)?(?:approval|consent|authorization)\b|(?:do not|don't)\s+(?:(?:continue|resume|proceed)\b|do\s+(?:it|that|this task|the task|the same task)\b))/i;
+const revocation = /^(?:(?:please\s+)?(?:stop|cancel)\s+(?:it|this|that|working|(?:(?:all|the|this) )?(?:task|work|implementation))\b|(?:i\s+)?revoke\s+(?:the\s+)?(?:approval|consent|authorization)\b|(?:do not|don't)\s+(?:(?:continue|resume|proceed)\b|do\s+(?:it|that|this task|the task|the same task)\b))/i;
 const operationRestriction = /^(?:please\s+)?(?:(?:do not|don't|stop|cancel)\s+(?:(?:do|perform)\s+(?:a|the)\s+)?|(?:i\s+)?revoke\s+(?:the\s+)?)(commit(?:ting)?|merg(?:e|ing)|push(?:ing)?|publish(?:ing)?)\b/i;
-const explicitAgain = /^(?:(?:please\s+)?(?:do|perform|execute|resume)\s+(?:it|this task|the task|the same task)\s+again)[.!]*$/i;
+const explicitAgain = /^(?:(?:please\s+)?restart (?:this task|the task|the same task)[.!]*$|(?:(?:please\s+)?(?:do|perform|execute|resume)\s+(?:it|this task|the task|the same task)\s+again)[.!]*$)/i;
+
+// A bare acknowledgement can confirm ongoing work but cannot undo a Stop.
+export function requestsTaskRestart(prompt: string): boolean {
+  const lines = objectiveCandidates(prompt).map(cleanLine).filter(Boolean);
+  return lines.length === 1 && (explicitAgain.test(lines[0])
+    || /^(?:please\s+)?resume (?:this task|the task|the same task)[.!]*$/i.test(lines[0])
+    || /^(?:i\s+)?(?:approve|authorize)\s+(?:this|the)\s+task(?:\s+again)?[.!]*$/i.test(lines[0]));
+}
 
 function soleOperation(lines: string[]): string | undefined {
   const meaningful = lines.map(cleanLine).filter(Boolean);
@@ -146,7 +131,23 @@ function soleOperation(lines: string[]): string | undefined {
 }
 const baseOperation = (value: string) => value.toLowerCase().replace(/committing$/, "commit").replace(/merging$/, "merge").replace(/pushing$/, "push").replace(/publishing$/, "publish");
 const discussion = /^(?:if\b|when i (?:say|ask)\b|one idea\b|it (?:would|could|might)\b|explain\b|what\b|why\b|should\b|for discussion\b|hypothetically\b)/i;
-const cleanLine = (line: string) => line.trim().replace(/^(?:[-*+]\s+|[0-9]+[.)]\s+)/, "");
+const cleanLine = (line: string) => line.trim().replace(/\bdon\u2019t\b/gi,"don't").replace(/^(?:[-*+]\s+|[0-9]+[.)]\s+)/, "");
+
+// A restriction on one source/target cannot revoke a different explicit pair.
+// A generic withdrawal still applies when either side omits the binding.
+function restrictsObjective(objective: string[], operation: string, line: string) {
+  const match = operationRestriction.exec(line);
+  if (!match || baseOperation(match[1]) !== operation) return false;
+  if (operation !== "merge") return true;
+  const grant = parseUserAuthorizations(objective.join("\n")).find(item => item.operation === "merge" && item.decision === "approve");
+  const veto = parseUserAuthorizations(line).find(item => item.operation === "merge" && item.decision === "revoke");
+  return !(grant?.targetBranch && veto?.targetBranch && grant.targetBranch !== veto.targetBranch) &&
+    !(grant?.requestedSourceBranch && veto?.requestedSourceBranch && grant.requestedSourceBranch !== veto.requestedSourceBranch);
+}
+
+export function requestsTaskCancellation(prompt: string): boolean {
+  return objectiveCandidates(prompt).map(cleanLine).some(line => revocation.test(line) || /^(?:please\s+)?(?:stop|cancel)[.!]*$/i.test(line));
+}
 
 // A held session is context, not a request to resume on every conversational turn.
 export function requestsTaskContinuation(prompt: string): boolean {
@@ -166,11 +167,14 @@ function classify(input: UserRequestInput, candidates: string[], history: UserRe
   if (meaningful.some(line => revocation.test(line) || /^(?:please\s+)?(?:stop|cancel)[.!]*$/i.test(line)))
     return { decision: "revoked", ...inherited };
   const restrictions = meaningful.map(line => operationRestriction.exec(line)).filter((match): match is RegExpExecArray => Boolean(match));
-  if (restrictions.length) {
+  // A task and a veto on a different operation are independently actionable.
+  const repair = meaningful.some(line=>/^(?:please\s+)?(?:fix|repair|implement)\s+\S/i.test(line) && !line.endsWith("?"));
+  if (restrictions.length && !repair) {
     const operation = original && soleOperation(original.objectiveLines);
-    return { decision: operation && restrictions.some(match => baseOperation(match[1]) === operation) ? "revoked" : "unclear", ...inherited };
+    return { decision: operation && restrictions.some(match => restrictsObjective(original.objectiveLines, operation, match.input)) ? "revoked" : "unclear", ...inherited };
   }
-  const approval = meaningful.length === 1 && (explicitApproval.test(meaningful[0]) || explicitAgain.test(meaningful[0]));
+  const approval = prior?.decision === "revoked" ? requestsTaskRestart(input.prompt)
+    : meaningful.length === 1 && (explicitApproval.test(meaningful[0]) || explicitAgain.test(meaningful[0]));
   const continuing = meaningful.length === 1 && continuation.test(meaningful[0]);
   if (approval || continuing) {
     const targetMatches = input.targetBranch === undefined || input.targetBranch === inherited.targetBranch;
@@ -194,19 +198,18 @@ function effective(receipts: UserRequestReceipt[]): UserRequestReceipt | undefin
   let current: UserRequestReceipt | undefined;
   const defining = receipts.find(receipt => receipt.objectiveLines.length > 0), operation = defining && soleOperation(defining.objectiveLines);
   for (const receipt of receipts) {
-    const restriction = operation && objectiveCandidates(receipt.originalText).map(cleanLine).some(line => {
-      const match = operationRestriction.exec(line);
-      return match && baseOperation(match[1]) === operation;
-    });
+    const restriction = operation && objectiveCandidates(receipt.originalText).map(cleanLine)
+      .some(line => restrictsObjective(defining.objectiveLines, operation, line));
     const meaningful = objectiveCandidates(receipt.originalText).map(cleanLine).filter(Boolean);
     const reapproval = defining && receipts.indexOf(receipt) >= receipts.indexOf(defining)
-      && meaningful.length === 1 && (explicitApproval.test(meaningful[0]) || explicitAgain.test(meaningful[0]))
+      && (current?.decision === "revoked" ? requestsTaskRestart(receipt.originalText)
+        : meaningful.length === 1 && (explicitApproval.test(meaningful[0]) || explicitAgain.test(meaningful[0])))
       && (receipt.requestedTargetBranch === undefined || receipt.requestedTargetBranch === defining.targetBranch);
     // Recollect a literal later approval after delayed baseline publication, without rewriting its signed receipt.
     const candidate = restriction ? { ...receipt, decision: "revoked" as const }
       : reapproval ? { ...receipt, decision: "expressed" as const, basis: "explicit_approval" as const } : receipt;
     // A supporting request captured before a delayed Stop receipt cannot become implicit reapproval.
-    if (current?.decision === "revoked" && candidate.decision === "expressed" && candidate.basis !== "explicit_approval") continue;
+    if (current?.decision === "revoked" && candidate.decision === "expressed" && !reapproval) continue;
     if (candidate.decision !== "unclear" || !current) current = candidate;
   }
   return current;
@@ -230,14 +233,14 @@ function assertReceipt(receipt: UserRequestReceipt, id: string) {
   }
 }
 
-async function readReceipts(data: string): Promise<UserRequestReceipt[]> {
-  let names: string[];
-  try { names = await readdir(path.join(data, bucket)); }
-  catch (error: any) { if (error.code === "ENOENT") return []; throw error; }
+const requestScopes = (receipt: UserRequestReceipt) => [hash(receipt.intentId)];
+
+async function readReceipts(data: string, intentId: string): Promise<UserRequestReceipt[]> {
   const receipts: UserRequestReceipt[] = [];
-  for (const name of names.filter(value => /^[a-f0-9]{64}\.json$/.test(value))) {
-    const id = name.slice(0, -5), receipt = await readAuthorizedReadOnly<UserRequestReceipt>(data, bucket, id);
-    assertReceipt(receipt, id); receipts.push(receipt);
+  const ids = await scopedReceiptIds(data,bucket,[hash(intentId)]);
+  for await (const { id, payload: receipt } of readAuthorizedBatchReadOnly<UserRequestReceipt>(data, bucket, ids)) {
+    assertReceipt(receipt, id);
+    if (receipt.intentId === intentId) receipts.push(receipt);
   }
   receipts.sort((left, right) => sourceTime(left) - sourceTime(right)
     // Ambiguous simultaneous source events cannot silently override a revocation.
@@ -261,12 +264,22 @@ export async function recordUserRequest(data: string, input: UserRequestInput): 
     prompt: input.prompt, taskId: input.taskId ?? null, targetBranch: input.targetBranch ?? null, requestKind: input.requestKind ?? null, sourceRecordedAt: input.sourceRecordedAt ?? null });
   const id = hash(sourceIdentity(input));
   return serialized(pathKey(data) + "\0" + pathKey(scope.commonGitDir) + "\0" + input.intentId, async () => {
-    const all = await readReceipts(data), existing = all.find(receipt => receipt.id === id);
+    const [receipt] = await publishReceipts(data,bucket,requestScopes,async append => [await publish(append)]);
+    return receipt;
+  });
+
+  async function publish(append: typeof putAuthorizedOnceExact) {
+    const exists = await stat(path.join(data,bucket,id+".json")).catch(error=>{
+      if (error.code === "ENOENT" && error.path === path.join(data,bucket,id+".json")) return;
+      throw error;
+    });
+    const existing = exists && await readAuthorizedReadOnly<UserRequestReceipt>(data,bucket,id);
     if (existing) {
+      assertReceipt(existing,id);
       if (existing.inputSha256 !== inputSha256) throw new Error("User request source event is immutable and does not match the existing binding");
       return existing;
     }
-    const history = all.filter(receipt => receipt.intentId === input.intentId && pathKey(receipt.commonGitDir) === pathKey(scope.commonGitDir));
+    const history = (await readReceipts(data,input.intentId)).filter(receipt => pathKey(receipt.commonGitDir) === pathKey(scope.commonGitDir));
     const recordedAt = new Date().toISOString(), eventTime = Date.parse(input.sourceRecordedAt ?? recordedAt);
     // Publication can be delayed; classify against the authenticated source event's actual preceding history.
     const atSource = history.filter(receipt => sourceTime(receipt) <= eventTime);
@@ -283,7 +296,7 @@ export async function recordUserRequest(data: string, input: UserRequestInput): 
       sequence: history.length ? Math.max(...history.map(value => value.sequence)) + 1 : 0,
       recordedAt, ...(input.sourceRecordedAt !== undefined ? { sourceRecordedAt: input.sourceRecordedAt } : {}),
     };
-    try { return await putAuthorizedOnceExact(data, bucket, id, receipt); }
+    try { return await append(data, bucket, id, receipt); }
     catch (error) {
       // Only replay this exact source event; never adopt another task's receipt.
       const published = await readAuthorizedReadOnly<UserRequestReceipt>(data, bucket, id);
@@ -291,7 +304,7 @@ export async function recordUserRequest(data: string, input: UserRequestInput): 
       if (published.inputSha256 !== inputSha256) throw error;
       return published;
     }
-  });
+  }
 }
 
 /** Recollect authenticated existing receipts without creating keys or modifying evidence. */
@@ -300,7 +313,7 @@ export async function userRequestStatus(data: string, query: UserRequestQuery): 
   if (query.expectedScopeSha256 !== undefined && !/^[a-f0-9]{64}$/i.test(query.expectedScopeSha256)) throw new Error("Expected user request scope digest is invalid");
   const missing: UserRequestStatus = { status: "missing", receipts: [], objectiveLines: [],
     reason: "No source evidence for this exact task and caller; legacy conversation authority remains relevant", guidance };
-  const candidates = (await readReceipts(data)).filter(receipt => receipt.intentId === query.intentId);
+  const candidates = await readReceipts(data, query.intentId);
   // A legacy run without receipts remains usable even when its historical checkout is unavailable.
   if (!candidates.length || (query.sessionId !== undefined && !candidates.some(receipt => receipt.sessionId === query.sessionId))) return missing;
   const scope = await repositoryScope(query.projectRoot);
@@ -320,4 +333,17 @@ export async function userRequestStatus(data: string, query: UserRequestQuery): 
     return { ...result, status: "stale", reason: "The requested scope or target differs from the recorded objective" };
   if (current.decision === "unclear") result.reason = "The source wording does not establish clear expressed consent for this objective";
   return result;
+}
+
+/** A supplement attached to an existing task cannot be replayed as a second Begin. */
+export async function boundInstructionIntent(data: string, query: {sessionId: string; turnId: string; sourceIntentId: string}): Promise<string | undefined> {
+  const id = hash(sourceIdentity({ ...query, source:"UserPromptSubmit" }));
+  try {
+    const receipt = await readAuthorizedReadOnly<UserRequestReceipt>(data, bucket, id);
+    assertReceipt(receipt, id);
+    return receipt.intentId;
+  } catch (error: any) {
+    if (error.code === "ENOENT" && error.path === path.join(data, bucket, id + ".json")) return;
+    throw error;
+  }
 }

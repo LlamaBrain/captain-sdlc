@@ -14,6 +14,31 @@
 - Exercise supervisor ownership, dependency refresh and durable coordination (v0.15.3).
 
 ### Fixed
+
+- Isolate smoke fixture authorities and keep Windows live progress responsive during file contention (CAP-PR47-ISOLATION, v0.25.15).
+
+- Preserve first-use bookkeeping while refusing lost authority keys on existing signed history (CAP-P0-ENFORCEMENT-PERF-FRESH, v0.25.14).
+
+- Reserve Windows teardown time within the qualification ceiling and reduce repeated Git and lease checks while validating every checkpoint (CAP-P0-ENFORCEMENT-PERF-CEILING, v0.25.13).
+
+- Authenticate existing signed watermarks without staging duplicate writes during Windows qualification. Preserve atomic publication for new and missing records (CAP-P0-ENFORCEMENT-PERF-TIMING, v0.25.12).
+
+- Reduce repeated Git probes during recovery and run independent MCP smoke fixtures with separate evidence. Refresh all 192 Windows test weights (CAP-P0-ENFORCEMENT-PERF, v0.25.11).
+
+- Verify that the shipped self-host policy rejects an omitted selector and runs the selected failing assertion once after dependency preparation (DF-040, v0.25.10).
+
+- Honor scoped merge withdrawals immediately before Merge Back and restore the intended stopped task only on an explicit restart or resume (DF-035, DF-034, v0.25.9).
+- Scope signed receipt reads to the relevant task and operation, retaining recovery from interrupted index updates (DF-039, v0.25.9).
+- Require a matching focused assertion for Captain feature Red and Green. Run each pre-release gate once and retain separate merge smoke evidence (DF-040, DF-041, v0.25.9).
+- Rebuild both Windows launchers byte for byte so signed proof and the installed distribution retain the same package identity (v0.25.8).
+- Apply pending hosted instructions and withdrawals to the exact signed task before admitting changes (v0.25.7).
+- Run signed Windows feature qualification and independent release checks under one deadline, using each measured gate once (v0.25.7).
+- Retain task amendments and enforce withdrawals, explicit restart and ownership across hooks and MCP (v0.25.6).
+- Bind focused Node Red and Green to one assertion and schedule Windows qualification using measured file times (v0.25.6).
+- Resolve hook and service profiles consistently and distinguish unenrolled directories from failed repository probes (v0.25.6).
+- Preserve individual signed instructions, approvals and revocations during active work and recovery (v0.25.5).
+- Classify development and inspection before checking mutation authority, isolate hook controls and report partially enabled connections (v0.25.5).
+- Bound Windows qualification to 30 minutes, retain failed-gate evidence and schedule the full package suite once per release ticket (v0.25.5).
 - Use authenticated ownership discovery for historical and legacy workers and scope message deduplication to a worker revision (v0.25.3).
 - Bind hosted starts to verified commits, prepare locked dependencies before Red, and check task-specific recovery authority (v0.24.6).
 - Recover an interrupted proof after verifying that the owning process and its children stopped. Keep partial test output separate from passing evidence and release only the observed lease generation (DF-016, v0.24.8).

@@ -21,4 +21,10 @@ export type Capability = {
 };
 export declare const captainCapabilities: Readonly<Record<string, Capability>>;
 export declare function captainCapability(toolName: string): Capability | undefined;
+export declare function clientOperation(name: string, args: Record<string, unknown>): {
+    kind: "inspect" | "client";
+} | {
+    kind: "blocked";
+    reason: string;
+};
 export {};

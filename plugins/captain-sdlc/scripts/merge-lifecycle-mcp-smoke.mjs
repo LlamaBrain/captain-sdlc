@@ -1,3 +1,5 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
+import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -11,7 +13,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 // Public MCP only: fresh Git repositories and isolated authority per fixture.
 // Optional argv[5] runs an additional upgrade/recovery fixture using an old server.
 const pluginRoot = path.resolve(process.argv[2] || path.join(import.meta.dirname, ".."));
-const evidenceRoot = path.resolve(process.argv[3] || path.join(pluginRoot, ".captain-proof"));
+const evidenceRoot = path.resolve(process.argv[3] || path.join(pluginRoot, "Temp/automation-scratch/merge/.captain-proof"));
 const scratchRoot = path.resolve(process.argv[4] || path.join(tmpdir(), "cml"));
 const legacyRoot = process.argv[5] ? path.resolve(process.argv[5]) : undefined;
 const exec = promisify(execFile);
@@ -36,7 +38,7 @@ async function connect(root, authority) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(root, "dist", "server.js")], cwd: root,
-    env: { ...process.env, CAPTAIN_PLUGIN_DATA: authority, CODEX_PLUGIN_ROOT: root, PLUGIN_ROOT: root },
+    env: smokeEnvironment(authority, root),
     stderr: "pipe",
   });
   let stderr = "";
@@ -47,6 +49,9 @@ async function connect(root, authority) {
   return {
     client,
     async call(name, args, expectError = false) {
+      if (name === "captain_issue_intent") await recordUserRequestSource(authority, {
+        projectRoot: args.project_root, sessionId: args.session_id, turnId: args.turn_id,
+        prompt: args.prompt, requestKind: args.request_kind, source: "UserPromptSubmit" });
       const reply = await client.callTool({ name, arguments: args }, undefined, { timeout: 600000 });
       if (expectError) { assert.equal(reply.isError, true, "Expected rejection: " + name); return reply; }
       assert.notEqual(reply.isError, true, name + ": " + JSON.stringify(reply));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -123,8 +123,16 @@ test("a captured self-host run keeps its committed policy after live replacement
   assert.deepEqual(await loadPolicy(run.worktreePath, run.baseHead), captured, "trusted policy remains bound to the committed base");
 });
 
-test("the shipped Captain policy can begin and record a failing ticket without manual bootstrap repair", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "captain-self-host-"));
+test("the shipped Captain policy can begin and record a failing ticket without manual bootstrap repair", async t => {
+  // Resolve the same locked tsx loader as the real checkout, without installing
+  // another copy of the plugin or modifying the dependency-free fixture lock.
+  const root = await mkdtemp(path.join(tmpdir(), "cap-self-"));
+  const modules = path.join(root, "node_modules");
+  await symlink(path.join(sourceRoot, pluginRoot, "node_modules"), modules, process.platform === "win32" ? "junction" : "dir");
+  t.after(async () => {
+    await unlink(modules);
+    await rm(root, { recursive: true, force: true });
+  });
   const project = path.join(root, "project");
   await mkdir(path.join(project, ".captain-sdlc"), { recursive: true });
   const policyPath = fileURLToPath(new URL("../../../.captain-sdlc/codex-policy.json", import.meta.url));
@@ -157,7 +165,22 @@ test("the shipped Captain policy can begin and record a failing ticket without m
     intent_id: issued.intent_id, session_id: "self-host-policy", package_root: pluginRoot,
   });
   assert.equal(receipt.head, run.baseHead);
-  const red = await store.recordRed(issued.intent_id);
+  await assert.rejects(store.recordRed(issued.intent_id), /ticket_filter=.*node:/);
+  const pkgRoot = path.join(run.worktreePath, pluginRoot);
+  await mkdir(path.join(pkgRoot, "tests"), { recursive: true });
+  await writeFile(path.join(pkgRoot, "tests/bootstrap.test.ts"), [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'import { writeFileSync } from "node:fs";',
+    'test("bootstrap", () => {',
+    '  writeFileSync("ticket-ran", "once", {flag:"wx"});',
+    '  assert.fail("expected bootstrap Red");',
+    '});',
+  ].join("\n"));
+  const selector = "node:bootstrap.test.ts:bootstrap";
+  const red = await store.recordRed(issued.intent_id, undefined, selector);
   assert.equal(red.phase, "implement");
-  assert.equal(ticketRuns, 1);
+  assert.equal(red.taskTicket?.filter, selector);
+  assert.equal(await readFile(path.join(pkgRoot, "ticket-ran"), "utf8"), "once");
+  assert.equal(ticketRuns, 0, "Red must never fall back to the full ticket");
 });

@@ -1,18 +1,40 @@
+import { shellEffects, disposableFile } from "./operation-effects.js";
 import path from "node:path";
-import { captainCapability } from "./capabilities.js";
+import { captainCapability, clientOperation } from "./capabilities.js";
 import { bindingError } from "./operation-bindings.js";
-// Codex reports these built-ins by their PreToolUse names. Keep the full name
-// so an MCP tool with the same suffix cannot inherit the exemption.
-const sessionInspection = new Set(["get_goal", "clockcurr_time", "list_agent_models", "collaborationlist_agents"]);
-const readTools = /^(?:view_image|update_plan|request_user_input(?:_async)?|list_mcp_resources|list_mcp_resource_templates|read_mcp_resource|mcp__codex_tui__(?:list_threads|read_thread))$/i;
+const editTool = /^(?:apply_patch|Edit|Write)$/i;
+export function classifyOperation(input) {
+    const { toolName: name, toolArgs: args = {}, command = "" } = input;
+    if (captainCapability(name))
+        return { kind: "captain" };
+    if (editTool.test(name)) {
+        const files = patchTargets(command);
+        if (files.length && files.every(file => disposableFile(input.cwd, file, input.dataRoot)))
+            return { kind: "client" };
+        return { kind: "governed-edit" };
+    }
+    if (/^(?:exec_command|shell_command|Bash)$/i.test(name)) {
+        if (isInstalledCommand(input) || repositoryDiagnosticsSelection(command, input.diagnosticsScript))
+            return { kind: "inspect" };
+        const effects = shellEffects(command);
+        return effects.find(x => x.kind !== "inspect") ?? { kind: "inspect" };
+    }
+    return clientOperation(name, args);
+}
 export function mutationDecision(input) {
     const frozenReason = frozenPlanMutationReason(input);
     if (frozenReason)
         return deny(frozenReason);
-    if (input.toolName === "send_message_to_user_async")
+    const op = classifyOperation(input);
+    if (op.kind === "blocked")
+        return deny(op.reason);
+    if (op.kind === "client" || op.kind === "inspect")
         return { allow: true };
-    if (sessionInspection.has(input.toolName) || readTools.test(input.toolName))
-        return { allow: true };
+    if (op.kind === "scratch")
+        return disposableFile(input.cwd, op.target, input.dataRoot) ? { allow: true } :
+            deny("Output targets protected or unverified storage. Use a disposable file outside the checkout or the governed edit tool");
+    if (op.kind === "develop")
+        return { allow: true, development: op };
     const capability = captainCapability(input.toolName);
     if (capability?.route === "read" || capability?.route === "signed-entry")
         return { allow: true };
@@ -32,14 +54,8 @@ export function mutationDecision(input) {
         }
         return { allow: true };
     }
-    if (/^(Bash|exec_command|shell_command)$/i.test(input.toolName)) {
-        const command = input.command ?? "";
-        if (isStrictReadShell(command) || isInstalledCommand(input) ||
-            repositoryDiagnosticsSelection(command, input.diagnosticsScript))
-            return { allow: true };
-    }
     if (!input.permit)
-        return deny("mutation denied until captain_begin_implementation consumes this session's implementation intent");
+        return { ...deny("Use captain_begin_implementation or resume the owned task before changing protected state"), requiresPermit: true };
     if (input.permit.sessionId !== input.sessionId)
         return deny("implementation permit belongs to another Codex session");
     if (capability?.route === "permit") {
@@ -69,13 +85,6 @@ export function mutationDecision(input) {
         if (input.permit.phase !== "tdd_red" && input.permit.phase !== "implement")
             return deny(`mutations are closed during ${input.permit.phase}`);
         return { allow: true };
-    }
-    if (/^(Bash|exec_command)$/i.test(input.toolName) && input.permit.phase === "implement") {
-        const cwd = path.resolve(input.cwd);
-        if (!inside(owned, cwd) && cwd !== owned)
-            return deny(`shell cwd escapes owned worktree ${owned}`);
-        if (/^git\s+add\s+--\s+(?:[A-Za-z0-9._/-]+\s*)+$/i.test((input.command ?? "").trim()))
-            return { allow: true };
     }
     return deny(`tool ${input.toolName} is not an audited Captain mutation path`);
 }
@@ -166,7 +175,7 @@ function isInstalledCommand(input) {
         return false;
     const scripts = path.dirname(input.diagnosticsScript).replaceAll("\\", "/");
     if (script === scripts + "/hook-control.mjs")
-        return (action === "status" || action === "on") && args.length === 0;
+        return (action === "status" || action === "on") && (!args.length || args.length === 1 && ["UserPromptSubmit", "PreToolUse", "Stop"].includes(args[0]));
     const cli = scripts + "/release-activation.mjs";
     if (script !== cli)
         return false;
@@ -174,7 +183,7 @@ function isInstalledCommand(input) {
         return args.length === 0;
     // Connected verification starts an executable and a CLI. Neither can be
     // selected by an untrusted command, and --output would write a receipt.
-    if (action !== "verify" || args.length !== 10 || !input.codexExecutable || !path.isAbsolute(input.codexExecutable))
+    if (!["inspect", "verify"].includes(action) || args.length !== (action === "inspect" ? 6 : 10) || !input.codexExecutable || !path.isAbsolute(input.codexExecutable))
         return false;
     const flags = new Map();
     for (let i = 0; i < args.length; i += 2)
@@ -183,25 +192,6 @@ function isInstalledCommand(input) {
     if (!profile || !path.isAbsolute(profile) || !cli.startsWith(profile + "/plugins/cache/personal/captain-sdlc/"))
         return false;
     return flags.get("--codex") === input.codexExecutable.replaceAll("\\", "/") &&
-        flags.get("--cli") === cli && flags.get("--workspace") === path.resolve(input.cwd).replaceAll("\\", "/") &&
+        (action === "inspect" || flags.get("--cli") === cli && flags.get("--workspace") === path.resolve(input.cwd).replaceAll("\\", "/")) &&
         path.isAbsolute(flags.get("--qualification") ?? "");
-}
-function isStrictReadShell(command) {
-    if (!cleanSingleLine(command))
-        return false;
-    const value = command.trim();
-    if (/^rg(?:\.exe)?\s/i.test(value)) {
-        const args = value.replace(/["']/g, "");
-        return !/(?:^|\s)(?:--pre|--config-path|-[a-z]*z)/i.test(args) && !process.env.RIPGREP_CONFIG_PATH;
-    }
-    if (/^Get-Content\s/i.test(value)) {
-        return /^Get-Content\s+(?:-Raw\s+)?(?:-(?:LiteralPath|Path)\s+)?(?:'[^'*\r\n?]+'|"[^"*\r\n?]+"|[a-z0-9_./\\:][a-z0-9_./\\:-]*)(?:\s+(?:-Raw|-(?:TotalCount|Tail)\s+[1-9]\d{0,5}))?$/i.test(value);
-    }
-    const git = /^git\s+(?:--no-optional-locks\s+)?(.+)$/.exec(value)?.[1];
-    if (!git)
-        return false;
-    return /^status(?:\s+(?:--short|--porcelain|--branch|-sb|-s|-b)){0,2}$/.test(git) ||
-        /^log\s+(?:(?:-n\s*|-)[1-9]\d{0,2}\s+--oneline|--oneline\s+(?:-n\s*|-)[1-9]\d{0,2})$/.test(git) ||
-        /^rev-parse\s+(?:HEAD|--show-toplevel)$/.test(git) ||
-        /^ls-tree\s+(?:-r\s+)?(?:HEAD|[0-9a-fA-F]{40,64})$/.test(git);
 }

@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const pluginRoot = path.resolve(process.env.CAPTAIN_TEST_PLUGIN_ROOT ?? path.resolve(import.meta.dirname, ".."));
+const { recordUserRequestSource } = await import(pathToFileURL(path.join(pluginRoot, "dist/user-request-source.js")).href);
 const requireFromPlugin = createRequire(path.join(pluginRoot, "package.json"));
 const sdkImport = async specifier => import(pathToFileURL(requireFromPlugin.resolve(specifier)).href);
 const [{ Client }, { StdioClientTransport }] = await Promise.all([
@@ -90,16 +91,18 @@ function textOf(reply) {
   return reply.content?.find(item => item.type === "text")?.text ?? "";
 }
 
-async function issue(client, projectRoot, targetBranch) {
+async function issue(client, projectRoot, targetBranch, dataRoot) {
   const sessionId = "retirement-session-" + process.pid + "-" + Date.now();
   const taskId = "failed-begin-retirement-fixture";
+  const turnId = "turn-" + Date.now(), prompt = "Start the authorized fixture task on branch " + targetBranch;
+  await recordUserRequestSource(dataRoot, { projectRoot, sessionId, turnId, prompt, source: "UserPromptSubmit" });
   const reply = await client.callTool({
     name: "captain_issue_intent",
     arguments: {
       session_id: sessionId,
-      turn_id: "turn-" + Date.now(),
+      turn_id: turnId,
       project_root: projectRoot,
-      prompt: "Start the authorized fixture task on the selected target branch.",
+      prompt,
       task_id: taskId,
       target_branch: targetBranch,
       action: "start",
@@ -148,7 +151,7 @@ test("public cancellation releases only the exact terminal pre-workspace Begin a
   const client = await openClient(fixture.dataRoot);
   try {
     await assertCancellationToolPublished(client);
-    const issued = await issue(client, fixture.projectRoot, fixture.targetBranch);
+    const issued = await issue(client, fixture.projectRoot, fixture.targetBranch, fixture.dataRoot);
     const gitBefore = await snapshotTree(path.join(fixture.projectRoot, ".git"));
     const branchBefore = await git(fixture.projectRoot, "rev-parse", "refs/heads/" + fixture.targetBranch);
     const failed = await client.callTool({
@@ -260,7 +263,7 @@ test("public cancellation refuses an already progressed Begin without changing i
   const client = await openClient(fixture.dataRoot);
   try {
     await assertCancellationToolPublished(client);
-    const issued = await issue(client, fixture.projectRoot, fixture.targetBranch);
+    const issued = await issue(client, fixture.projectRoot, fixture.targetBranch, fixture.dataRoot);
     const begun = await client.callTool({
       name: "captain_begin_implementation",
       arguments: {

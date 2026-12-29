@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -26,7 +27,7 @@ await writeFile(path.join(target, ".gitignore"), "Temp/\n");
 await writeFile(path.join(target, "gate.cjs"), "const fs=require('node:fs');fs.mkdirSync('Temp',{recursive:true});const p='Temp/build-count';fs.writeFileSync(p,String(Number(fs.existsSync(p)?fs.readFileSync(p,'utf8'):0)+1));console.log('build passed');\n");
 await git(target, "add", "."); await git(target, "commit", "-m", "fixture baseline"); await git(target, "worktree", "add", "-b", "task", source);
 await writeFile(path.join(source, "product.txt"), "implemented\n"); await git(source, "add", "product.txt"); await git(source, "commit", "-m", "fixture product change");
-const env = { ...process.env, CAPTAIN_PLUGIN_DATA: path.join(run, "authority"), CODEX_PLUGIN_ROOT: root, PLUGIN_ROOT: root };
+const env = smokeEnvironment(path.join(run, "authority"), root);
 const client = new Client({ name: "captain-bookkeeping-smoke", version: "1" });
 const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(root, "dist/server.js")], cwd: root, env, stderr: "pipe" });
 const outcomes = [];
@@ -67,7 +68,7 @@ try {
   assert.equal(refused.structuredContent.next_step.tool, "captain_bookkeeping_status");
   assert.equal(await readFile(path.join(target, "product.txt"), "utf8"), "new product work\n");
   outcomes.push("mixed product paths refused with public recovery selector and preserved bytes");
-  const proofPath = path.join(root, ".captain-proof/smoke.json"), proof = JSON.parse(await readFile(proofPath, "utf8"));
+  const proofPath = path.join(process.argv[3] ?? path.join(root, ".captain-proof"), "smoke.json"), proof = process.argv[3] ? {} : JSON.parse(await readFile(proofPath, "utf8"));
   proof.bookkeeping = { status: "green", created_at: new Date().toISOString(), server_sha256: createHash("sha256").update(await readFile(path.join(root, "dist/server.js"))).digest("hex"), outcomes, fixture: run };
   await writeFile(proofPath, JSON.stringify(proof, null, 2) + "\n"); console.log(JSON.stringify(proof.bookkeeping));
 } finally { await client.close(); }

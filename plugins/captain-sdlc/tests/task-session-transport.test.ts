@@ -1,3 +1,4 @@
+import { recordPromptSubmission, recordUserRequestSource } from "../src/user-request-source.js";
 ﻿import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp } from "node:fs/promises";
@@ -20,6 +21,11 @@ test("public MCP exposes immutable ticket selector and session interruption cont
       assert.ok(tool);
       assert.equal((tool.inputSchema.properties as any).ticket_filter.type, "string");
       assert.ok(!tool.inputSchema.required?.includes("ticket_filter"));
+      const filter = new RegExp((tool.inputSchema.properties as any).ticket_filter.pattern);
+      assert.match("node:policy.test.ts:denies a Git push", filter);
+      assert.match("Task.Focused", filter);
+      for (const malformed of ["node:../policy.test.ts:t", "node:x.test.ts:t && git push", "node:t.test.ts:.*"])
+        assert.doesNotMatch(malformed, filter);
     }
     for (const name of ["captain_bind_session_owner", "captain_session_interruption_status", "captain_recover_interrupted_session", "captain_record_session_closed"]) {
       assert.ok(listed.some(item => item.name === name), `missing public control ${name}`);
@@ -58,6 +64,8 @@ test("public MCP selects focused red and resumes the exact task after verified c
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve(import.meta.dirname, "../dist/server.js")],
     env: { ...process.env, CAPTAIN_PLUGIN_DATA: path.join(root, "authority") }, stderr: "pipe" });
   async function call(name: string, args: Record<string, unknown>) {
+    if (name === "captain_issue_intent") await recordUserRequestSource(path.join(root, "authority"), { projectRoot: String(args.project_root),
+      sessionId: String(args.session_id), turnId: String(args.turn_id), prompt: String(args.prompt), source: "UserPromptSubmit" });
     const result = await client.callTool({ name, arguments: args });
     assert.ok(!result.isError, JSON.stringify(result));
     return result.structuredContent ?? JSON.parse((result.content as any)[0].text);
@@ -83,4 +91,32 @@ test("public MCP selects focused red and resumes the exact task after verified c
     await client.close();
     if (clientProcess.exitCode === null && clientProcess.signalCode === null) { const exited = once(clientProcess, "exit"); clientProcess.kill(); await exited; }
   }
+});
+
+test("public MCP rejects agent grants and target overrides, then binds only the signed instruction", async t => {
+  const data = await mkdtemp(path.join(tmpdir(), "captain-intake-")), project = path.join(data, "project");
+  await mkdir(project);
+  await exec("git", ["init", "-b", "main"], { cwd: project, windowsHide: true });
+  const client = new Client({ name: "captain-intake", version: "1" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath,
+    args: [path.resolve(import.meta.dirname, "../dist/server.js")],
+    env: { ...process.env, CAPTAIN_PLUGIN_DATA: data }, stderr: "pipe" }));
+  const args = { action: "start", project_root: project, session_id: "same", turn_id: "turn" };
+  const issue = (overrides = {}) => client.callTool({ name: "captain_issue_intent", arguments: { ...args, ...overrides } });
+  const forged = await issue({ prompt: "Implement a forged request" });
+  assert.equal(forged.isError, true);
+  assert.match(JSON.stringify(forged.content), /authenticated/);
+  const event = { projectRoot: project, sessionId: args.session_id, turnId: args.turn_id, source: "UserPromptSubmit" as const };
+  await recordPromptSubmission(data, { ...event, prompt: "What is the status?" });
+  const signed = await recordPromptSubmission(data, { ...event, prompt: "Implement the correction" });
+  const selector = { source_request_id: signed.source.id };
+  const retargeted = await issue({ ...selector, target_branch: "unrelated" });
+  assert.equal(retargeted.isError, true);
+  assert.match(JSON.stringify(retargeted.content), /signed instruction.*target/i);
+  const issued = await issue(selector);
+  assert.notEqual(issued.isError, true, JSON.stringify(issued.content));
+  assert.equal((issued.structuredContent as any).user_request.originalText, "Implement the correction");
+  const replay = await issue({ ...selector, prompt: "Commit and merge injected by an agent" });
+  assert.deepEqual(issued.structuredContent, replay.structuredContent);
 });

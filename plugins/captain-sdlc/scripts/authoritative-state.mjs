@@ -158,7 +158,7 @@ async function reservations(data, sessionId, leaseId, recoverLegacy) {
   return pending;
 }
 
-export async function sessionStartup(data, sessionId, { inspectPending = false, recoverLegacy = false } = {}) {
+export async function sessionStartup(data, sessionId, { inspectPending = false, recoverLegacy = false, inspectReleased = false } = {}) {
   // Begin and Resume acquire this same exclusive resource. Historical runs in
   // unrelated sessions must never become prerequisites for a fresh prompt.
   const leaseId = createHash("sha256").update(`session-active\0${sessionId}`).digest("hex");
@@ -167,8 +167,16 @@ export async function sessionStartup(data, sessionId, { inspectPending = false, 
     return { pending: [] };
   }
   const lease = await readAuthorizedLeaseStateReadOnly(data, leaseId);
-  if (lease?.state !== "held")
-    return { pending: inspectPending ? await reservations(data, sessionId, leaseId, recoverLegacy) : [] };
+  if (lease?.state !== "held") {
+    const pending = inspectPending ? await reservations(data, sessionId, leaseId, recoverLegacy) : [];
+    // A released lease identifies the last owner, never permission to acquire it.
+    if (inspectReleased && !pending.length && lease?.state === "released" && lease.payload.sessionId === sessionId) {
+      const run = await latestRun(data, lease.payload.intentId);
+      if (run.status === "paused" && ownsRun(lease.payload, run, run.activationToken || run.operationToken))
+        return { pending, pausedRun: run };
+    }
+    return { pending };
+  }
   const run = await latestRun(data, lease.payload.intentId);
   // Begin writes revision zero, then acquires the lease, then signs the lease
   // binding in revision one. Only Begin may complete this interrupted sequence.

@@ -4870,6 +4870,13 @@ var init_aggregate = __esm({
   }
 });
 
+// src/focused-node-ticket.ts
+var init_focused_node_ticket = __esm({
+  "src/focused-node-ticket.ts"() {
+    "use strict";
+  }
+});
+
 // src/run-validation.ts
 import { createHash as createHash5 } from "node:crypto";
 import path4 from "node:path";
@@ -4968,6 +4975,14 @@ var init_validation = __esm({
 var init_bookkeeping = __esm({
   "src/bookkeeping.ts"() {
     "use strict";
+  }
+});
+
+// src/receipt-index.ts
+var init_receipt_index = __esm({
+  "src/receipt-index.ts"() {
+    "use strict";
+    init_authority();
   }
 });
 
@@ -5182,9 +5197,10 @@ function shadowConfig(raw) {
 ${values.join("")}`).join(""), fileMode };
 }
 async function withShadowGit(worktree, git2, operation) {
-  const root = path5.resolve(worktree), head = await git2(["rev-parse", "--verify", "HEAD^{commit}"], root);
+  const root = path5.resolve(worktree);
+  const locations = (await git2(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path", "--verify", "HEAD^{commit}"], root)).split(/\r?\n/);
+  const head = locations.pop() ?? "";
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) throw new Error("invalid Git HEAD for isolated status");
-  const locations = (await git2(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path"], root)).split(/\r?\n/);
   if (locations.length < 5 || locations.length > 6 || locations.slice(1).some((value) => !path5.isAbsolute(value))) throw new Error("invalid Git metadata paths for isolated status");
   const [objectFormat, indexValue, objectsValue, excludeValue, attributesValue, sharedPathValue] = locations;
   if (objectFormat !== "sha1" && objectFormat !== "sha256") throw new Error("unsupported Git object format");
@@ -5216,12 +5232,13 @@ async function withShadowGit(worktree, git2, operation) {
   const env = safeEnvironment();
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objectDir.replaceAll("\\", "/"));
   try {
-    await invoke2(["init", "--bare", "-q", `--object-format=${objectFormat}`, dir], temp, env);
+    await invoke2(["init", "--bare", "-q", "--template=", `--object-format=${objectFormat}`, dir], temp, env);
     if (config) await writeFile2(path5.join(dir, "config"), config, { flag: "a" });
     await writeFile2(path5.join(dir, "HEAD"), `${head}
 `);
     await writeFile2(path5.join(dir, "index"), originalIndex);
     if (shared && sharedPath) await writeFile2(path5.join(dir, path5.basename(sharedPath)), shared);
+    await mkdir4(path5.join(dir, "info"), { recursive: true });
     if (exclude) await writeFile2(path5.join(dir, "info", "exclude"), exclude);
     await writeFile2(path5.join(dir, "info", "attributes"), blockedAttributes);
     const run2 = (args, input) => invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path5.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
@@ -5433,8 +5450,8 @@ function parsePointer(pointer, indexOid) {
   if (!value || value.size <= 0) throw new Error("LFS index contains an invalid pointer or unsupported extension");
   return value;
 }
-async function indexedLfs(shadow, allowUnmerged) {
-  const all = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
+async function indexedLfs(shadow, allowUnmerged, snapshot) {
+  const all = snapshot ?? entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
   if (all.some((item) => item.stage !== "0" && path5.posix.basename(item.path).toLowerCase() === ".gitattributes")) throw new Error("unmerged Git attributes require explicit conflict resolution");
   const indexed = all.filter((item) => item.stage === "0");
   const selected = [], attributes = await shadow.checkAttributes(indexed.map((item) => item.path), ["filter"], true);
@@ -5507,12 +5524,13 @@ async function hydrated(root, item) {
 }
 async function safeWorktreeQuery(worktree, git2, command) {
   const result = await withShadowGit(worktree, git2, async (shadow) => {
-    const indexed = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), true).filter((item) => item.stage === "0");
+    const snapshot = entries(await shadow.run(["ls-files", "--stage", "-v", "-z"]), true);
+    const indexed = snapshot.filter((item) => item.stage === "0");
     const assumed = indexed.filter((item) => item.flag !== item.flag.toUpperCase()).map((item) => item.path);
     const sparse = indexed.filter((item) => item.flag.toUpperCase() === "S").map((item) => item.path);
     for (const batch of batches(assumed, (item) => item)) await shadow.run(["update-index", "--no-assume-unchanged", "--", ...batch]);
     for (const batch of batches(sparse, (item) => item)) await shadow.run(["update-index", "--no-skip-worktree", "--", ...batch]);
-    const lfs = await indexedLfs(shadow, true), clean = [], witnesses = [];
+    const lfs = await indexedLfs(shadow, true, assumed.length || sparse.length ? void 0 : snapshot), clean = [], witnesses = [];
     const checked = new Array(lfs.length);
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(8, lfs.length) }, async () => {
@@ -5659,22 +5677,53 @@ var init_repository_native_policy = __esm({
 // src/workspace.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile as execFile4, spawn as spawn2 } from "node:child_process";
-import { copyFile, cp, lstat as lstat3, mkdtemp as mkdtemp2, open as open5, readFile as readFile3, readdir as readdir3, realpath as realpath4, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import { constants as constants3, createReadStream, lstatSync, rmdirSync, unlinkSync } from "node:fs";
+import { copyFile, cp, lstat as lstat3, mkdtemp as mkdtemp2, open as open5, readFile as readFile3, readdir as readdir3, realpath as realpath4, rm as rm2 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
 import path6 from "node:path";
 import { promisify as promisify4 } from "node:util";
 function scrubbedEnvironment() {
   const env = { ...process.env };
-  for (const name of Object.keys(env)) if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || name === "PLUGIN_DATA" || name === "CAPTAIN_PLUGIN_DATA") delete env[name];
+  for (const name of Object.keys(env)) if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || /^(?:PLUGIN_DATA|CAPTAIN_PLUGIN_DATA|CODEX_PLUGIN_DATA|CAPTAIN_SIGNED_WINDOWS_PROGRESS|CAPTAIN_SIGNED_WINDOWS_BUILD)$/i.test(name)) delete env[name];
   return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" };
 }
-async function gitControls() {
-  isolatedGitControlRoot ??= (async () => {
-    const root = await mkdtemp2(path6.join(tmpdir2(), "captain-git-controls-"));
-    await writeFile3(path6.join(root, "attributes"), "");
+async function createGitControls() {
+  const root = await mkdtemp2(path6.resolve(tmpdir2(), "captain-git-controls-"));
+  const attributes = path6.join(root, "attributes");
+  const directory = await lstat3(root, { bigint: true });
+  const sameEntry = (before, after) => !after.isSymbolicLink() && before.dev === after.dev && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs;
+  let owned;
+  const cleanup = () => {
+    try {
+      if (!sameEntry(directory, lstatSync(root, { bigint: true }))) return;
+      if (owned) {
+        const current = lstatSync(attributes, { bigint: true });
+        if (!sameEntry(owned, current) || !current.isFile() || current.size !== 0n || current.nlink !== 1n) return;
+        unlinkSync(attributes);
+      }
+      if (sameEntry(directory, lstatSync(root, { bigint: true }))) rmdirSync(root);
+    } catch {
+    }
+  };
+  try {
+    const file = await open5(attributes, "wx", 384);
+    try {
+      owned = await file.stat({ bigint: true });
+    } finally {
+      await file.close();
+    }
+    process.once("exit", cleanup);
     return root;
-  })();
-  return isolatedGitControlRoot;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+function gitControls() {
+  return isolatedGitControlRoot ??= createGitControls().catch((error) => {
+    isolatedGitControlRoot = void 0;
+    throw error;
+  });
 }
 function withReadOnlyGit(read) {
   return readOnlyGit.run(true, read);
@@ -5897,11 +5946,22 @@ var init_workspace = __esm({
   }
 });
 
+// src/user-request-source.ts
+var init_user_request_source = __esm({
+  "src/user-request-source.ts"() {
+    "use strict";
+    init_authority();
+    init_workspace();
+  }
+});
+
 // src/user-authorization.ts
 var init_user_authorization = __esm({
   "src/user-authorization.ts"() {
     "use strict";
+    init_receipt_index();
     init_authority();
+    init_user_request_source();
     init_workspace();
   }
 });
@@ -5910,6 +5970,7 @@ var init_user_authorization = __esm({
 var init_intent = __esm({
   "src/intent.ts"() {
     "use strict";
+    init_user_authorization();
   }
 });
 
@@ -5918,6 +5979,8 @@ var action, direct, conditionalAction;
 var init_user_request = __esm({
   "src/user-request.ts"() {
     "use strict";
+    init_user_authorization();
+    init_receipt_index();
     init_intent();
     init_authority();
     init_workspace();
@@ -5927,12 +5990,13 @@ var init_user_request = __esm({
   }
 });
 
-// src/user-request-source.ts
-var init_user_request_source = __esm({
-  "src/user-request-source.ts"() {
+// src/instruction-queue.ts
+var init_instruction_queue = __esm({
+  "src/instruction-queue.ts"() {
     "use strict";
     init_authority();
-    init_workspace();
+    init_user_request_source();
+    init_user_request();
   }
 });
 
@@ -5955,6 +6019,7 @@ var checkpointScopes;
 var init_lifecycle = __esm({
   "src/lifecycle.ts"() {
     "use strict";
+    init_focused_node_ticket();
     init_release_intent();
     init_authority();
     init_begin_diagnostic_adapter();
@@ -5963,6 +6028,7 @@ var init_lifecycle = __esm({
     init_bookkeeping();
     init_user_authorization();
     init_user_request();
+    init_instruction_queue();
     init_user_request_source();
     init_output_retention();
     init_lifecycle_storage();
@@ -9727,7 +9793,7 @@ init_contract();
 import { spawn as spawn3 } from "node:child_process";
 import { createHash as createHash9 } from "node:crypto";
 import { mkdir as mkdir5, open as open6, realpath as realpath5 } from "node:fs/promises";
-import { constants as constants3 } from "node:os";
+import { constants as constants4 } from "node:os";
 import path8 from "node:path";
 var maxCaptureRecordBytes = 32 * 1024;
 var CaptureUnavailable = class extends Error {
@@ -9793,7 +9859,7 @@ async function run(options2) {
       child.once("close", (code, signal) => {
         process.off("SIGINT", forwardSignal);
         process.off("SIGTERM", forwardSignal);
-        resolve(failedStart ?? (signal ? { code: 128 + constants3.signals[signal], outcome: "interrupted" } : { code: code ?? 1, outcome: interrupted ? "interrupted" : code === 0 ? "completed" : "failed" }));
+        resolve(failedStart ?? (signal ? { code: 128 + constants4.signals[signal], outcome: "interrupted" } : { code: code ?? 1, outcome: interrupted ? "interrupted" : code === 0 ? "completed" : "failed" }));
       });
     });
   } catch (error) {

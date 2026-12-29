@@ -36,6 +36,13 @@ async function hookControl(action: "on" | "off" | "status", data: string) {
 test("DF-009 a foreign incompatible run cannot break conversation, intake or public doctor", async () => {
   const data = await mkdtemp(path.join(tmpdir(), "captain-hook-"));
   const projectRoot = await mkdtemp(path.join(tmpdir(), "captain-hook-root-"));
+  // Intake applies to enrolled repositories. The signed foreign run below is deliberately incompatible.
+  const git = (...args: string[]) => exec("git",args,{cwd:projectRoot,windowsHide:true});
+  await git("init","-q","-b","main");
+  await mkdir(path.join(projectRoot,".captain-sdlc"));
+  await writeFile(path.join(projectRoot,".captain-sdlc","codex-policy.json"),JSON.stringify(hookPolicy));
+  await git("add",".captain-sdlc/codex-policy.json");
+  await git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","Enroll fixture");
   const task = (name: string) => path.join(projectRoot, ".captain-sdlc", "worktrees", name);
   const store = await seedActive(data, projectRoot, task("old"), "old", "earlier");
   const current = await store.status("old");
@@ -75,7 +82,8 @@ test("DF-009 allows native goal and clock inspection before Begin without trusti
     "mcp__other__clockcurr_time", "collaborationspawn_agent", "mcp__other__list_agent_models", "get_unknown"]) {
     const decision = JSON.parse((await invoke(name)).stdout).hookSpecificOutput;
     assert.equal(decision.permissionDecision, "deny", name);
-    assert.match(decision.permissionDecisionReason, /permit_missing/, name);
+    assert.match(decision.permissionDecisionReason, /Unclassified tool/, name);
+    assert.doesNotMatch(decision.permissionDecisionReason, /permit_missing/, name);
   }
 });
 
@@ -313,4 +321,45 @@ test("forged permit state is rejected", async () => {
   const permitPath = path.join(data, "permits", "s-t.json"), envelope = JSON.parse(await readFile(permitPath, "utf8")); envelope.payload.worktreePath = "C:/forged"; await writeFile(permitPath, JSON.stringify(envelope));
   const result = await hook("mutation-gate.mjs", { session_id: "s", turn_id: "t", cwd: "C:/forged", tool_name: "apply_patch", tool_input: { command: "*** Update File: C:/forged/a.ts" } }, data);
   assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, "deny");
+});
+
+test("workspace development follows the signed linked checkout without a turn permit", async () => {
+  const data=await mkdtemp(path.join(tmpdir(),"owned-data-"));
+  const repo=await mkdtemp(path.join(tmpdir(),"owned-repo-"));
+  const target=path.join(repo,".captain-sdlc","worktrees","owned");
+  const git=(...args:string[])=>exec("git",args,{cwd:repo,windowsHide:true});
+  await git("init");
+  await mkdir(path.join(repo,".captain-sdlc"));
+  await writeFile(path.join(repo,".captain-sdlc","codex-policy.json"),"{}");
+  await writeFile(path.join(repo,"package.json"),JSON.stringify({scripts:{typecheck:"tsc --noEmit", build:"git push"}}));
+  await git("add",".");
+  await git("-c","user.name=Captain","-c","user.email=test@example.invalid","commit","-m","fixture");
+  await git("worktree","add","-b","captain/owned",target);
+  await seedActive(data,repo,target);
+  const check=async(workdir:string,cmd="npm run typecheck")=>(await hook("mutation-gate.mjs",{session_id:"s",turn_id:"later",
+    cwd:repo,tool_name:"exec_command",tool_input:{cmd,workdir}},data)).stdout;
+  assert.equal(await check(target),"");
+  assert.match(await check(repo),/different checkout/);
+  assert.match(await check(target,"npm run build"),/delegates/);
+  await writeFile(path.join(target,"package.json"),JSON.stringify({scripts:{typecheck:"git add ."}}));
+  assert.match(await check(target),/differs/);
+});
+
+test("a live permit cannot override a signed cancellation and still allows a handoff", async () => {
+  const data=await mkdtemp(path.join(tmpdir(),"pause-data-"));
+  const repo=await mkdtemp(path.join(tmpdir(),"pause-repo-"));
+  const git=(...args:string[])=>exec("git",args,{cwd:repo,windowsHide:true});
+  await git("init");
+  await mkdir(path.join(repo,".captain-sdlc"));
+  await writeFile(path.join(repo,".captain-sdlc","codex-policy.json"),"{}");
+  await git("add",".");
+  await git("-c","user.name=Captain","-c","user.email=test@example.invalid","commit","-m","fixture");
+  const target=path.join(repo,".captain-sdlc","worktrees","owned");
+  await seedActive(data,repo,target);
+  const {recordUserRequest}=await import("../src/user-request.js");
+  await recordUserRequest(data,{projectRoot:repo,sessionId:"s",turnId:"t",sourceIntentId:"i",intentId:"i",source:"UserPromptSubmit",prompt:"Cancel this task."});
+  const check=async(tool_name:string,tool_input:object)=>(await hook("mutation-gate.mjs",{session_id:"s",turn_id:"t",
+    cwd:target,tool_name,tool_input},data)).stdout;
+  assert.match(await check("apply_patch",{patch:"*** Update File: a.ts"}),/cancelled/);
+  assert.equal(await check("mcp__captain_sdlc__captain_pause_implementation",{intent_id:"i"}),"");
 });

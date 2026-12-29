@@ -7,13 +7,22 @@ The full Windows qualification is `npm.cmd run qualify:windows`. Record its mono
 For a baseline that predates these scripts, use the absolute script path from
 the candidate checkout and keep the working directory in the baseline package.
 
-Windows qualification starts longer test files earlier using the measured file
-durations in `scripts/windows-package-test-order.mjs`. The package test runner
-also accepts `CAPTAIN_TEST_ORDER=duration` on Windows. The test glob and TAP
-report remain the same. Local qualification uses one successful build before
-starting its independent package, launcher, and smoke checks. It defaults to the
-available Windows worker capacity up to sixteen. `CAPTAIN_TEST_WORKERS` sets an
-explicit count. The ordinary `npm test` command keeps its four-worker default.
+Complete Windows package tests and release qualification both schedule longer
+files first and default to available CPU capacity up to sixteen workers.
+`CAPTAIN_TEST_WORKERS` sets an explicit count. Use `CAPTAIN_TEST_ORDER=stock`
+only for local scheduling comparisons. Filtered development runs retain Node
+CLI selection. Non-Windows package tests default to four workers.
+
+The file weights in `scripts/windows-package-test-order.mjs` use all 187
+measured worker durations from the 16-worker Windows run at `82573eb`.
+Two tests failed, so those measurements inform scheduling only. The longest
+file shifted to `lifecycle.test.ts` at 19:06. Files without a measurement
+start at the median. Refresh weights from the next representative report's
+`progress.completed` records, which include worker startup and teardown.
+Use `snapshotAt` to check the age of a progress update. The estimated tail
+is advisory. When any running file reaches its prior duration, the remaining
+time is `null` and `overdueFiles` lists the overruns. The 25-minute diagnostic
+and 30-minute deadline always use elapsed wall time.
 
 ## Isolated test timing
 

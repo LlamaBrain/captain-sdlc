@@ -1,3 +1,4 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,7 +13,7 @@ import { acquireAuthorizedLease } from "../dist/authority.js";
 // Only disposable fixture repositories are integrated; production repositories are untouched.
 const pluginRoot = path.resolve(process.argv[2] || path.join(import.meta.dirname, ".."));
 const pluginVersion = JSON.parse(await readFile(path.join(pluginRoot, "package.json"), "utf8")).version;
-const evidenceRoot = path.resolve(process.argv[3] || path.join(pluginRoot, ".captain-proof"));
+const evidenceRoot = path.resolve(process.argv[3] || path.join(pluginRoot, "Temp/automation-scratch/merge/.captain-proof"));
 const scratchRoot = path.resolve(process.argv[4] || path.join(pluginRoot, "Temp", "automation-scratch", "merge-mcp"));
 await mkdir(scratchRoot, { recursive: true });
 const run = await mkdtemp(path.join(scratchRoot, "run-"));
@@ -44,7 +45,7 @@ await writeFile(path.join(source, "task.txt"), "prepared task\n");
 await git(source, "add", "task.txt");
 await git(source, "commit", "-m", "fix(test): prepared task");
 const originalTarget = await git(target, "rev-parse", "HEAD");
-const env = { ...process.env, CAPTAIN_PLUGIN_DATA: path.join(run, "authority") };
+const env = smokeEnvironment(path.join(run, "authority"), pluginRoot);
 const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(pluginRoot, "dist", "server.js")], env, cwd: pluginRoot });
 const client = new Client({ name: "captain-two-step-merge-smoke", version: "1" });
 const session_id = "merge-mcp-fixture-session";

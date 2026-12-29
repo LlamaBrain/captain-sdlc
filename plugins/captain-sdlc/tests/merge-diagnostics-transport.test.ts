@@ -1,3 +1,4 @@
+import { recordUserRequestSource } from "../src/user-request-source.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
@@ -255,6 +256,8 @@ test("MCP names a durable intent before its branch exists and reuses its exact m
       action: "start",
     };
     const call = async (name: string, args: Record<string, unknown>) => {
+      if (name === "captain_issue_intent") await recordUserRequestSource(f.data, { projectRoot: String(args.project_root),
+        sessionId: String(args.session_id), turnId: String(args.turn_id), prompt: String(args.prompt), source: "UserPromptSubmit" });
       const response = await f.client.callTool({ name, arguments: args });
       assert.notEqual(response.isError, true, JSON.stringify(response));
       return response.structuredContent as Record<string, any>;
@@ -287,7 +290,7 @@ test("MCP names a durable intent before its branch exists and reuses its exact m
     const independentTarget = "feature/independent-water";
     await git(f.target, "branch", independentTarget);
     const independent = await call("captain_issue_intent", { ...args, session_id: "named-intent-duplicate",
-      turn_id: "independent-target", target_branch: independentTarget });
+      turn_id: "independent-target", prompt: args.prompt + " on branch " + independentTarget, target_branch: independentTarget });
     assert.notEqual(independent.intent_id, first.intent_id);
     assert.ok(independent.begin_instruction);
     assert.equal((await readAuthorized<Record<string, unknown>>(f.data, "intents", independent.intent_id)).targetBranch, independentTarget);
@@ -320,7 +323,8 @@ test("operator diagnosis names a signed reservation before checkout creation and
       env: { CAPTAIN_PLUGIN_DATA: f.data, CAPTAIN_DIAGNOSTIC_SCOPE: "operator" }, cwd: pluginRoot, stderr: "pipe" }));
     const call = (name: string, args: Record<string, unknown>) => operator.callTool({ name, arguments: args });
     const session_id = "fixture-reservation";
-    const prompt = "Implement the synthetic navigation fixture";
+    const prompt = "Implement the synthetic navigation fixture on main";
+    await recordUserRequestSource(f.data, { projectRoot: f.target, sessionId: session_id, turnId: "reserve", prompt, source: "UserPromptSubmit" });
     const issued = await call("captain_issue_intent", { session_id, turn_id: "reserve", project_root: f.target, prompt,
       task_id: "NAV", task_title: "Navigation fixture", target_branch: "main" });
     assert.notEqual(issued.isError, true, JSON.stringify(issued));

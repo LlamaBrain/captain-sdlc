@@ -244,3 +244,47 @@ test("existing mutating helpers still acquire, reject foreign release and reacqu
   await authority.acquireAuthorizedLease(f.root, "branch-own", replacement);
   assert.deepEqual(await authority.readAuthorizedLeaseState(f.root, "branch-own"), { state: "held", payload: replacement });
 });
+
+test("receipt scans verify every envelope in bounded batches with a request-local key", async t => {
+  const { root } = await fixture(t);
+  const ids = Array.from({length: 19}, (_, i) => String(i));
+  for (const id of ids) await signed(root, "receipts", id, { id });
+  let active = 0, peak = 0, keys = 0;
+  const collect = async (rotate = false) => {
+    const result: string[] = [];
+    for await (const { id, payload } of authority.readAuthorizedBatchReadOnly<{id:string}>(root, "receipts", ids, async (file, kind) => {
+      if (kind === "key") {
+        keys++;
+        if (rotate && keys % 2 === 0) return Buffer.alloc(32, 1).toString("base64");
+        return readFile(file, "utf8");
+      }
+      peak = Math.max(peak, ++active);
+      try { return await readFile(file, "utf8"); } finally { active--; }
+    })) {
+      assert.equal(payload.id, id);
+      result.push(id);
+    }
+    return result;
+  };
+  assert.deepEqual(await collect(), ids);
+  assert.equal(keys, 2);
+  assert.ok(peak > 1 && peak <= 8);
+  await assert.rejects(collect(true), /key changed/i);
+  await writeFile(path.join(root, "receipts", "18.json"), JSON.stringify({ payload: { id: "18" }, tag: "0".repeat(64) }));
+  await assert.rejects(collect(), /authority tag is invalid/);
+  await unlink(path.join(root, "authority.key"));
+  await assert.rejects(collect(), { code: "ENOENT" });
+});
+
+test("fresh bookkeeping distinguishes empty authority from lost signed history", async t => {
+  const f = await fixture(t, false);
+  const inspect = () => authority.readAuthorizedLeaseSnapshotReadOnly(f.root, "bookkeeping");
+  await assert.rejects(inspect(), { code: "ENOENT" });
+  await mkdir(f.root, { recursive: true });
+  await assert.rejects(inspect(), { code: "ENOENT" });
+  await authority.acquireAuthorizedLease(f.root, "bookkeeping", { intentId: "existing", leaseToken: "owner" });
+  await unlink(path.join(f.root, "authority.key"));
+  await unchanged(f.container, () => assert.rejects(inspect(), error =>
+    error instanceof Error && /authority key disappeared/.test(error.message) &&
+      (error as NodeJS.ErrnoException).code !== "ENOENT"));
+});

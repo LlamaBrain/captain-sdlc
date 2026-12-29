@@ -1,3 +1,5 @@
+import { smokeEnvironment } from "./smoke-environment.mjs";
+import { recordUserRequestSource } from "../dist/user-request-source.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -72,13 +74,16 @@ try {
   ].join("\n") + "\n");
   await git(project, "add", "."); await git(project, "commit", "-m", "chore(test): initialize generic storage fixture (v1.0.0)");
   const originalTarget = await git(project, "rev-parse", "HEAD");
-  const env = { ...process.env, CAPTAIN_PLUGIN_DATA: path.join(fixtureRoot, "mcp-authority"), CODEX_PLUGIN_ROOT: pluginRoot, PLUGIN_ROOT: pluginRoot };
+  const env = smokeEnvironment(path.join(fixtureRoot, "mcp-authority"), pluginRoot);
   // The SDK's stdio transport uses shell:false and windowsHide:true on Windows.
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(pluginRoot, "dist/server.js")], cwd: pluginRoot, env, stderr: "pipe" });
   client = new Client({ name: "captain-storage-lifecycle-smoke", version: "1" });
   await client.connect(transport);
   assert.equal(client.getServerVersion()?.version, version);
   const call = async (name, args) => {
+    if (name === "captain_issue_intent") await recordUserRequestSource(env.CAPTAIN_PLUGIN_DATA, {
+      projectRoot: args.project_root, sessionId: args.session_id, turnId: args.turn_id,
+      prompt: args.prompt, requestKind: args.request_kind, source: "UserPromptSubmit" });
     const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 120000 });
     assert.notEqual(response.isError, true, `${name}: ${JSON.stringify(response)}`);
     return response.structuredContent ?? JSON.parse(response.content.find(item => item.type === "text").text);
@@ -172,7 +177,7 @@ try {
     mcp: { implementation_green: true, prepared_target_unchanged: true, integrated_head: committedHead, explicit_output_root: "out/active", private_sibling_preserved: true, retained_then_retried: true, source_removed: true, retained_report_sha256: retainedReportSha256, historical_status_valid: true, replay_succeeded: true },
     ordinary: { enrolled: false, fixed_slot_replaced: true, alternate_slot_refused: true, integrated_head: ordinaryHead, source_and_bin_obj_removed: true, retained_report_sha256: ordinaryReportSha256, replay_succeeded: true },
     fixture_cleanup: "Disposable fixture repositories and their temporary authority are removed after verification." };
-  const evidenceRoot = path.join(pluginRoot, ".captain-proof"); await mkdir(evidenceRoot, { recursive: true });
+  const evidenceRoot = process.argv[3] ?? path.join(pluginRoot, ".captain-proof"); await mkdir(evidenceRoot, { recursive: true });
   await writeFile(path.join(evidenceRoot, "storage-mcp-smoke.json"), JSON.stringify(proof, null, 2) + "\n");
   let combined;
   try { combined = JSON.parse(await readFile(path.join(evidenceRoot, "smoke.json"), "utf8")); }

@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const pluginRoot = path.resolve(process.env.CAPTAIN_TEST_PLUGIN_ROOT ?? path.resolve(import.meta.dirname, ".."));
+const { recordUserRequestSource } = await import(pathToFileURL(path.join(pluginRoot, "dist/user-request-source.js")).href);
 const requireFromPlugin = createRequire(path.join(pluginRoot, "package.json"));
 const sdkImport = async specifier => import(pathToFileURL(requireFromPlugin.resolve(specifier)).href);
 const [{ Client }, { StdioClientTransport }] = await Promise.all([
@@ -81,13 +82,15 @@ test("public SDK diagnoses the real signed pre-workspace Begin without writes", 
     const sessionId = `diagnostic-session-${process.pid}`;
     const turnId = `diagnostic-turn-${Date.now()}`;
     const taskId = "begin-diagnostic-fixture";
+    const prompt = "Create the signed target lease fixture without releasing it on branch " + targetBranch;
+    await recordUserRequestSource(dataRoot, { projectRoot, sessionId, turnId, prompt, source: "UserPromptSubmit" });
     const issuedReply = await client.callTool({
       name: "captain_issue_intent",
       arguments: {
         session_id: sessionId,
         turn_id: turnId,
         project_root: projectRoot,
-        prompt: "Inspect the signed target lease without releasing it.",
+        prompt,
         task_id: taskId,
         target_branch: targetBranch,
         action: "start",
@@ -150,8 +153,8 @@ test("public SDK diagnoses the real signed pre-workspace Begin without writes", 
     assert.equal(JSON.stringify(diagnostic).includes(sessionId), false, "diagnostic fields must not expose the caller's raw session id");
     assert.equal(user_request.receipts.length, 1);
     assert.equal(user_request.receipts[0].sessionId, sessionId);
-    assert.equal(user_request.receipts[0].source, "client-adapter");
-    assert.equal(user_request.receipts[0].originalText, "Inspect the signed target lease without releasing it.");
+    assert.equal(user_request.receipts[0].source, "UserPromptSubmit");
+    assert.equal(user_request.receipts[0].originalText, prompt);
     assert.doesNotMatch(serialized, /leaseToken|operationToken|sessionLeaseToken/i);
   } finally {
     await client.close();

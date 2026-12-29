@@ -103,3 +103,22 @@ test("an existing source receipt with missing signing material fails closed", as
     (error: any) => error.code === "ENOENT" && error.path === keyPath);
   await assert.rejects(() => stat(keyPath), { code: "ENOENT" });
 });
+
+test("independent instruction selectors authenticate duplicates, repeat words and cancellation order", async t => {
+  const { recordPromptSubmission } = await import("../src/user-request-source.js");
+  const { data, input } = await fixture(t);
+  const primary = await recordPromptSubmission(data, { ...input, prompt:"Status?", eventId:"a" });
+  const approve = { ...input, prompt:"Commit", eventId:"b" };
+  const [one,two] = await Promise.all([recordPromptSubmission(data, approve), recordPromptSubmission(data, approve)]);
+  assert.deepEqual(one,two);
+  assert.equal(one.source.parentSourceId, primary.source.id);
+  assert.equal(one.source.instructionSequence, 1);
+  const revoke = await recordPromptSubmission(data, { ...input, prompt:"Do not commit", eventId:"c" });
+  const repeat = await recordPromptSubmission(data, { ...approve,eventId:"d" });
+  assert.equal(revoke.source.instructionSequence, 2);
+  assert.equal(repeat.source.instructionSequence, 3);
+  assert.notEqual(repeat.source.id, one.source.id);
+  assert.deepEqual(await readUserRequestSource(data,{...input,sourceId:one.source.id}), one.source);
+  await assert.rejects(recordPromptSubmission(data, { ...approve,prompt:"Push" }), /immutable/);
+  await assert.rejects(readUserRequestSource(data, { ...input,sessionId:"foreign",sourceId:repeat.source.id }), /source/);
+});

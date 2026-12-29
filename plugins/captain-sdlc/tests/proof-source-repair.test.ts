@@ -8,11 +8,14 @@ import { LifecycleStore, type SourceState, type Run } from "../src/lifecycle.js"
 import { ensureAuthorizedLease, readAuthorized, readAuthorizedLease, releaseAuthorizedLease, writeAuthorized } from "../src/authority.js";
 
 async function fixture(ticket = "ticket") {
-  const root = await mkdtemp(path.join(tmpdir(), "captain-proof-repair-"));
+  const focused = ticket !== "ticket";
+  const scratch = focused ? path.resolve("Temp/automation-scratch") : tmpdir();
+  if (focused) await mkdir(scratch, {recursive:true});
+  const root = await mkdtemp(path.join(scratch, "captain-proof-repair-"));
   const data = await mkdtemp(path.join(tmpdir(), "captain-proof-repair-authority-"));
   const worktree = path.join(root, ".captain-sdlc", "worktrees", "repair");
   await mkdir(worktree, { recursive: true });
-  const policy = { profile: "feature" as const, visualRequired: false, commands: { ticket, build: "build", "feature-smoke": "smoke", "affected-regression": "affected" }, artifactPaths: { build: "build.zip", smoke: "smoke.json" }, redGate: { expectedExitCodes: [1], outputPattern: "ticket" } };
+  const policy = { profile: "feature" as const, visualRequired: false, commands: { ticket, build: "build", "feature-smoke": "smoke", "affected-regression": "affected" }, artifactPaths: { build: "build.zip", smoke: "smoke.json" }, redGate: { expectedExitCodes: [1], outputPattern: focused ? "fail [1-9][0-9]*" : "ticket" } };
   const binding = { branch: "captain/repair", commonGitDir: path.join(root, ".git"), gitDir: path.join(root, ".git", "worktrees", "repair") };
   const state: SourceState = { ...binding, head: "a".repeat(40), branchHead: "a".repeat(40), tree: "c".repeat(40), status: "", manifest: "manifest-before", topLevel: worktree };
   const commands: string[] = [];
@@ -29,7 +32,23 @@ async function fixture(ticket = "ticket") {
   }, async () => { await controls.onProbe?.(); return { ...state }; });
   await store.markIntent({ intentId: "repair", sessionId: "owner", turnId: "turn-1", projectRoot: root, prompt: "repair proof source" });
   await store.begin({ intentId: "repair", objective: "repair proof source", projectRoot: root, worktreePath: worktree, baseHead: state.head, ...binding, policy });
-  await store.recordRed("repair", ticket);
+  if (focused) {
+    const tests = path.join(worktree, "plugins/captain-sdlc/tests");
+    await mkdir(tests, {recursive:true});
+    await writeFile(path.join(tests, "repair.test.ts"), [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import {ready} from "./ready.ts";',
+      'test("repair", () => assert.equal(ready, true));',
+    ].join("\n"));
+    await writeFile(path.join(tests, "ready.ts"), "export const ready = false;");
+    await store.recordRed("repair", ticket, "node:repair.test.ts:repair");
+    await writeFile(path.join(tests, "ready.ts"), "export const ready = true;");
+    assert.equal((await store.runCheck("repair", "ticket")).evidence.at(-1)?.exitCode, 0);
+    red = false;
+  } else {
+    await store.recordRed("repair", ticket);
+  }
   async function commit(head: string) {
     const previousPhaseHead = state.head;
     state.head = state.branchHead = head;
@@ -93,8 +112,8 @@ test("interrupted proof replays a signed receipt left before exact generation re
   assert.deepEqual(await f.recover(), receipt);
 });
 
-test("interrupted ticket retains partial TAP separately and reuses only the unchanged build", async () => {
-  const ticket = "npm --prefix plugins/captain-sdlc test";
+for (const ticket of ["npm --prefix plugins/captain-sdlc test", "npm --prefix plugins/captain-sdlc run test:package"]) {
+test("interrupted ticket retains partial TAP separately and reuses only the unchanged build for " + ticket, async () => {
   const f = await interruptedProofFixture(ticket);
   const scratch = path.join(f.worktree, "plugins/captain-sdlc/Temp/automation-scratch");
   await mkdir(scratch, { recursive: true });
@@ -110,6 +129,7 @@ test("interrupted ticket retains partial TAP separately and reuses only the unch
   assert.equal((await f.store.prove("repair")).status, "green");
   assert.deepEqual(f.commands, [ticket, "smoke", "affected"]);
 });
+}
 
 test("proof recovery finishes only its exact interrupted release watermark", async () => {
   const f = await interruptedProofFixture();

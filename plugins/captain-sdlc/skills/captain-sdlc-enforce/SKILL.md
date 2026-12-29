@@ -25,12 +25,20 @@ If a prerequisite asks for the permit that operation would establish, stop. Keep
 operation, selectors, revision and denial with the handoff. Retry only after a relevant
 change to the prerequisite. Never broaden shell access to resolve a denial.
 
-Emergency suspension is an operator decision. The exact signed instruction
-`Temporarily disable Captain enforcement for emergency recovery.` authorizes the current
-turn to invoke only `node "<installed absolute path>/scripts/hook-control.mjs" off`.
-Coordinate with active workers, restore with `on` immediately after bootstrap and verify
-`status`. The operator can invoke the installed control directly if hooks malfunction.
+Inspect, diagnose, coordinate and run ordinary project tooling without a Begin.
+A protected source edit needs the live owned worktree. Use Captain's signed Git
+operations. Split mixed commands and use governed checks for indirect execution.
+A denied operation must identify the actual prerequisite.
+
+Maintain a single hook by name with the installed `hook-control.mjs` status, off
+and on operations. Suspension requires explicit operator direction. Keep the
+other hooks active and verify the intended state in the connected client.
 An ordinary implementation permit grants no authority to suspend enforcement.
+
+Act on each authenticated instruction as it arrives. Use the source id for that
+message, retain earlier applicable scope and reconcile queued work on recovery.
+Observe cancellation immediately. A repeated delivery adds no authority. Never
+ask for another turn solely because the user spoke during active work.
 
 The purpose is clean Git hygiene and preserving authorized work. Saying "commit" is explicit
 approval for the current task; "merge to X" approves that integration target. Preserve this
@@ -136,6 +144,12 @@ Keep one task in its existing worktree across turns, models and sessions. Use th
 adapter's structured target branch for a requested branch; verify the returned branch and
 base before editing. Never silently fall back to the current branch.
 
+After a user stop, "Resume the task" or "Restart this task" restores the uniquely
+identified task. "Continue" and "I approve" alone preserve the stop. Task resumption
+leaves Git restrictions in force. Before Merge Back, check the latest signed decision
+for the actual source and target, including generic and targeted withdrawals.
+Preserve the ready Prep if the user withdraws permission.
+
 Ordinary human wording to resume is sufficient. Resolve a unique task in the same repository
 through signed status/handoff, then use the adapter's resume action/task ID or resume_of.
 The human need not reproduce an intent token. Ambiguous tasks require clarification;
@@ -213,6 +227,8 @@ repository root. Keep durable evidence, policy and handoffs in their documented 
 1. Call `captain_begin_implementation` with the intent id, exact objective, repository root, and the repository task id when the trusted commit policy requires a task trailer. Profile and visual requirements come from trusted policy, not caller input.
 2. Switch all implementation work to the canonical worktree returned by Captain.
 3. Write the ticket test first, then call `captain_record_red`. The trusted ticket command must fail for the expected missing behavior.
+For Captain feature work, both the original npm test ticket and the prebuilt package ticket require a selector before Red. Pass `ticket_filter` such as `node:policy.test.ts:denies a Git push` to `captain_record_red`. Use a regular file in the package tests directory and one exact top-level test title. Captain binds the file bytes, command and title. Only a matching assertion failure establishes Red. Use `captain_run_check` with scope `ticket` for Green. Keep the selected test unchanged. A missing test, infrastructure error, timeout or unrelated failure cannot count. This selection never narrows final proof.
+
 For a LOW run whose captured ticket selects an unrelated Unity fixture, pass the
 smallest task-relevant class or method as `ticket_filter` to `captain_record_red`.
 Captain binds only the trusted runner's literal filter argument; subsequent
@@ -226,7 +242,7 @@ proof only when the recorded revision, inputs and invalidation rules permit it.
 Use the [quota-aware verification runbook](../../docs/quota-aware-verification.md)
 when selecting checks or scheduling hosted verification.
 6. During implementation, `captain_prepare_merge`/`captain_abort_merge` remain the low-level audited tools for a pinned incoming commit when the existing run permits it. Resolve in the owned source; they do not certify integration readiness or update the target. Perform the separate branch-integration workflow below after the source is committed.
-7. After explicit user approval, call `captain_commit` with exact paths, the atomic Conventional Commit subject and task outcome. Use the run's captured commit mode. Legacy per_commit phase commits retain their deterministic SemVer bump, synchronized surfaces, changelog entry and task trailer. Adopted branch_driven implementation commits retain version values and shared changelogs, carry validated Conventional Commit/task intent, and require the captured release-intent proof gate; claude-release manufactures release metadata at configured boundaries. Never change a signed run's captured policy. A source repair after failed proof requires another explicit atomic phase commit. Keep the existing history.
+7. When the user has directed this commit, call `captain_commit` without requesting the same approval again with exact paths, the atomic Conventional Commit subject and task outcome. Use the run's captured commit mode. Legacy per_commit phase commits retain their deterministic SemVer bump, synchronized surfaces, changelog entry and task trailer. Adopted branch_driven implementation commits retain version values and shared changelogs, carry validated Conventional Commit/task intent, and require the captured release-intent proof gate; claude-release manufactures release metadata at configured boundaries. Never change a signed run's captured policy. A source repair after failed proof requires another explicit atomic phase commit. Keep the existing history.
 8. Call `captain_record_commit` only when validating an already-created governed commit, then call `captain_prove`. For a failed gate on an unchanged final candidate, follow the [signed proof recovery procedure](../../docs/repository-diagnostics.md#recover-failed-proof-on-the-same-candidate). Captain takes artifact paths and proof commands only from the trusted base policy. A new `low` run executes the development-build gate, with basic source/dependency validation handled by that trusted command; task-specific red/green proof is performed during implementation; it does not import broad smoke, regression, IL2CPP, or full-suite checks. Existing `feature` runs keep build, ticket, feature-smoke, and affected-regression gates; `pre-release` additionally runs super-smoke. Existing signed runs retain their captured gates.
 9. Call `captain_status`. Report signed proof completion when it returns
 `complete/green`. Give the actual proof, required artifacts and any remaining
@@ -353,3 +369,5 @@ repository instructions for an adopted Orchestrator lifecycle. Follow that
 lifecycle for its task worktree, verification, release intent and promotion.
 Use the ordinary storage helper for agent-owned worktrees outside an Orchestrator
 run. Preserve Git LFS and repository attribute guards during either setup.
+
+A hosted task awaiting issuance retains each matching instruction, including withdrawals. Use its original selectors. If a later target conflicts, keep it separate and resolve the target before proceeding. For an isolated self-host feature release use the [single signed Windows run](../../docs/release-activation.md#one-signed-windows-qualification) in place of separate proof and qualification invocations.

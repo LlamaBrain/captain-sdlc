@@ -23,9 +23,10 @@ export type MergeSupersessionSelection = {
     };
 };
 export type UserAuthorization = {
-    operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft" | "publish-task-issue" | "link-task-project" | "publish-task-evidence" | "publish-issue-progress";
+    operation: "implement" | "resume" | "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft" | "publish-task-issue" | "link-task-project" | "publish-task-evidence" | "publish-issue-progress";
     decision: "approve" | "revoke";
     targetBranch?: string;
+    requestedSourceBranch?: string;
     quote: string;
     supersession?: MergeSupersessionSelection;
     externalRetirement?: ExternalRetirementSelection;
@@ -41,6 +42,8 @@ export type AuthorizationReceipt = UserAuthorization & {
     turnId: string;
     instructionIndex: number;
     supplementId?: string;
+    sourceRequestId?: string;
+    instructionSequence?: number;
     intentId?: string;
     taskId?: string;
     projectRoot: string;
@@ -56,6 +59,9 @@ type RecordInput = {
     intentId?: string;
     taskId?: string;
     supplementId?: string;
+    sourceRequestId?: string;
+    recordedAt?: string;
+    instructionSequence?: number;
     source: AuthorizationReceipt["source"];
 };
 export type AuthorizationQuery = {
@@ -68,6 +74,7 @@ export type AuthorizationQuery = {
     externalRetirement?: ExternalRetirementSelection;
     issueProgressDigest?: string;
 };
+export declare function directInstructionLines(prompt: string): string[];
 export declare function parseUserAuthorizations(prompt: string): UserAuthorization[];
 export declare function recordUserAuthorizations(data: string, input: RecordInput): Promise<AuthorizationReceipt[]>;
 export declare function userAuthorizationStatus(data: string, query: AuthorizationQuery): Promise<{

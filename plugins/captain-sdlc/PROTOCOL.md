@@ -64,3 +64,19 @@ remain refused.
 - Present the handoff's `resumeDirective` verbatim.
 - Treat Captain's canonical worktree and signed run state as authoritative.
 - Keep client-specific conversation memory outside Captain's signed work ledger.
+
+## Instruction identity and operational checks
+
+A client turn can carry multiple signed instructions. Select the exact source request
+and preserve the original session and repository. Reuse authorization only for the
+applicable operation, task and target. Apply revocations before dispatch and on
+resumption. A client may present an existing signed identity. It cannot create a
+human instruction by passing arbitrary prompt text to the public MCP server.
+
+PreToolUse separates client and workspace effects from protected writes. Only the
+latter may need a live implementation permit. Independent controls apply to
+UserPromptSubmit, PreToolUse and Stop. All three must be observed for full acceptance.
+
+## Feature ticket selection
+
+For Captain feature work, both the original npm test ticket and the prebuilt package ticket require a selector before Red. Pass `ticket_filter` such as `node:policy.test.ts:denies a Git push` to `captain_record_red`. Use a regular file in the package tests directory and one exact top-level test title. Captain binds the file bytes, command and title. Only a matching assertion failure establishes Red. Use `captain_run_check` with scope `ticket` for Green. Keep the selected test unchanged. A missing test, infrastructure error, timeout or unrelated failure cannot count. This selection never narrows final proof.

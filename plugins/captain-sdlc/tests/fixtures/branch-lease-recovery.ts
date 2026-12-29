@@ -8,10 +8,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, writeAuthorized } from "../../src/authority.js";
 import { LifecycleStore } from "../../src/lifecycle.js";
+import { emptyRepository } from "./empty-repository.js";
 
 const exec = promisify(execFile);
 
 export const git = async (cwd: string, ...args: string[]) => (await exec("git", ["--no-optional-locks", ...args], { cwd, windowsHide: true })).stdout.trim();
+const initializeTarget = emptyRepository(git, { name: "Fixture", email: "fixture@example.invalid" });
 
 export const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -21,8 +23,7 @@ export async function fixture(t: TestContext, legacyStorage = false) {
   const container = await mkdtemp(path.join(tmpdir(), "captain-orphan-lease-"));
   t.after(async () => { assert.ok(path.basename(container).startsWith("captain-orphan-lease-")); await rm(container, { recursive: true, force: true }); });
   const target = path.join(container, "target"), data = path.join(container, "authority");
-  await mkdir(target); await git(target, "init", "-b", "main");
-  await git(target, "config", "core.autocrlf", "false"); await git(target, "config", "user.name", "Fixture"); await git(target, "config", "user.email", "fixture@example.invalid");
+  await initializeTarget(target);
   await writeFile(path.join(target, "product.txt"), "base\n"); await git(target, "add", "."); await git(target, "commit", "-m", "base");
   const commonGitDir = path.resolve(await git(target, "rev-parse", "--path-format=absolute", "--git-common-dir"));
   const leaseId = createHash("sha256").update(`${commonGitDir}\0refs/heads/main`.toLowerCase()).digest("hex");

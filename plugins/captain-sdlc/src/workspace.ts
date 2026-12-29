@@ -2,7 +2,7 @@ import { assertReleaseIntentChecker, releaseIntentCommand } from "./release-inte
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, createReadStream, type BigIntStats } from "node:fs";
+import { constants, createReadStream, lstatSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
 import { copyFile, cp, lstat, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -47,8 +47,47 @@ let isolatedGitControlRoot: Promise<string> | undefined;
 export type PreparedMerge = { preMergeHead: string; targetOid: string; strategy: "ort" | "ours"; operationToken?: string };
 export type PreparedCommitCore = { preCommitHead: string; candidate: string; tree: string; mergeHead?: string; scopedPaths?: string[] };
 
-function scrubbedEnvironment(): NodeJS.ProcessEnv { const env: NodeJS.ProcessEnv = { ...process.env }; for (const name of Object.keys(env)) if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || name === "PLUGIN_DATA" || name === "CAPTAIN_PLUGIN_DATA") delete env[name]; return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" }; }
-async function gitControls() { isolatedGitControlRoot ??= (async () => { const root = await mkdtemp(path.join(tmpdir(), "captain-git-controls-")); await writeFile(path.join(root, "attributes"), ""); return root; })(); return isolatedGitControlRoot; }
+function scrubbedEnvironment(): NodeJS.ProcessEnv { const env: NodeJS.ProcessEnv = { ...process.env }; for (const name of Object.keys(env)) if (/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|QUARANTINE_PATH|SHALLOW_FILE|NAMESPACE|EXEC_PATH|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|ATTR_SOURCE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_NOSYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS|EXTERNAL_DIFF|DIFF_OPTS|(?:LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS)|GIT_CONFIG_(?:KEY|VALUE)_\d+)$/i.test(name) || /^(?:PLUGIN_DATA|CAPTAIN_PLUGIN_DATA|CODEX_PLUGIN_DATA|CAPTAIN_SIGNED_WINDOWS_PROGRESS|CAPTAIN_SIGNED_WINDOWS_BUILD)$/i.test(name)) delete env[name]; return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_ATTR_NOSYSTEM: "1" }; }
+
+async function createGitControls() {
+  const root = await mkdtemp(path.resolve(tmpdir(), "captain-git-controls-"));
+  const attributes = path.join(root, "attributes");
+  const directory = await lstat(root, { bigint: true });
+  const sameEntry = (before: BigIntStats, after: BigIntStats) =>
+    !after.isSymbolicLink() && before.dev === after.dev && before.ino === after.ino &&
+    before.birthtimeNs === after.birthtimeNs;
+  let owned: BigIntStats | undefined;
+  // The exit event only permits synchronous cleanup. Never scan the temp directory,
+  // follow a replacement path, remove unknown files or mask a Git failure.
+  const cleanup = () => {
+    try {
+      if (!sameEntry(directory, lstatSync(root, { bigint: true }))) return;
+      if (owned) {
+        const current = lstatSync(attributes, { bigint: true });
+        if (!sameEntry(owned, current) || !current.isFile() || current.size !== 0n || current.nlink !== 1n) return;
+        unlinkSync(attributes);
+      }
+      if (sameEntry(directory, lstatSync(root, { bigint: true }))) rmdirSync(root);
+    } catch { /* Retain inaccessible, missing or nonempty directories. */ }
+  };
+  try {
+    const file = await open(attributes, "wx", 0o600);
+    try { owned = await file.stat({ bigint: true }); }
+    finally { await file.close(); }
+    process.once("exit", cleanup);
+    return root;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+function gitControls() {
+  return isolatedGitControlRoot ??= createGitControls().catch(error => {
+    isolatedGitControlRoot = undefined;
+    throw error;
+  });
+}
 const readOnlyGit = new AsyncLocalStorage<boolean>();
 /** Keep nested Git readers offline and avoid optional index refreshes. */
 export function withReadOnlyGit<T>(read: () => Promise<T>): Promise<T> {
@@ -151,7 +190,15 @@ export async function prepareGitTransaction(cwd: string) {
     })
   };
 }
-export const gateRunner: GateRunner = async (command, cwd) => { const env = scrubbedEnvironment(); delete env.NODE_TEST_CONTEXT; try { const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer }); return { exitCode: 0, stdout: result.stdout, stderr: result.stderr }; } catch (error: any) { return { exitCode: Number(error.code) || 1, stdout: error.stdout ?? "", stderr: error.stderr ?? error.message }; } };
+export const gateRunner: GateRunner = async (command, cwd, signedTicket) => {
+  const env = scrubbedEnvironment();
+  delete env.NODE_TEST_CONTEXT;
+  if (signedTicket) {
+    env.CAPTAIN_SIGNED_WINDOWS_PROGRESS = signedTicket.progress;
+    env.CAPTAIN_QUALIFICATION_PRODUCER = signedTicket.producerId;
+    env.CAPTAIN_SIGNED_WINDOWS_BUILD = signedTicket.buildSha256;
+  }
+  try { const result = await exec(process.platform === "win32" ? "cmd.exe" : "/bin/sh", process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-c", command], { cwd, windowsHide: true, env, maxBuffer: maxGitBuffer }); return { exitCode: 0, stdout: result.stdout, stderr: result.stderr }; } catch (error: any) { return { exitCode: Number(error.code) || 1, stdout: error.stdout ?? "", stderr: error.stderr ?? error.message }; } };
 async function hasIndexedGitAttributes(cwd: string): Promise<boolean> {
   return Boolean((await gitInvocation(["ls-files", "--cached", "-z", "--", ":(icase,glob)**/.gitattributes"], cwd)).stdout);
 }
@@ -727,14 +774,55 @@ export async function abortMerge(worktree: string, prepared: PreparedMerge, vali
 export async function preparedMergeState(worktree: string, prepared: PreparedMerge): Promise<"clean" | "pinned" | "diverged"> { const mergeHead = await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree), currentHead = await optionalGit(["rev-parse", "--verify", "HEAD^{commit}"], worktree); if (currentHead !== prepared.preMergeHead) return "diverged"; if (mergeHead?.toLowerCase() === prepared.targetOid.toLowerCase()) return "pinned"; if (mergeHead) return "diverged"; return await git(["status", "--porcelain"], worktree) ? "diverged" : "clean"; }
 export async function reconcilePreparedMerge(worktree: string, prepared: PreparedMerge) { if (await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) || await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree) !== prepared.preMergeHead || await git(["status", "--porcelain"], worktree)) throw new Error("stale merge authorization can be discarded only from its clean unchanged pre-merge state"); }
 const normalizeSourceStatus = (status: string) => status.split(/\r?\n/).filter(line => line && !(line.startsWith("?? ") && line.slice(3).trim().toLowerCase().endsWith(".meta"))).join("\n");
+async function readWorktreeIdentity(worktree: string) {
+  const branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? undefined;
+  const selectors = [["--show-toplevel"], ["--git-dir"], ["--git-common-dir"]];
+  if (process.platform !== "win32") {
+    // Git paths can contain literal newlines on these systems.
+    const [topLevel, gitDir, commonGitDir] = await readGitPaths(worktree, git, selectors);
+    const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree);
+    const branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : undefined;
+    return { topLevel, gitDir, commonGitDir, head, branch, branchHead };
+  }
+
+  // Windows paths cannot contain newlines. Validate each answer and resolve HEAD's
+  // symbolic name again to catch a switch even when the two branches share an OID.
+  const ref = branch ? `refs/heads/${branch}` : undefined;
+  const lines = (await git([
+    "rev-parse", "--path-format=absolute", ...selectors.flat(), "--revs-only",
+    "HEAD^{commit}", ...(ref ? [`${ref}^{commit}`] : []), "--symbolic-full-name", "HEAD", "--",
+  ], worktree)).split(/\r?\n/);
+  const paths = lines.slice(0, 3), commits = lines.slice(3, -1);
+  if (lines.length !== (ref ? 6 : 5) || !paths.every(value => path.isAbsolute(value))
+    || !commits.every(value => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value))) {
+    throw new Error("invalid Git worktree identity");
+  }
+  if (lines.at(-1) !== (ref ?? "HEAD")) throw new Error("worktree symbolic target branch binding diverged");
+  const [topLevel, gitDir, commonGitDir] = paths.map(value => path.resolve(value));
+  return { topLevel, gitDir, commonGitDir, head: commits[0], branch, branchHead: commits[1] };
+}
+
 export async function sourceState(worktree: string, policy?: ProjectPolicy) {
-  const topLevel = path.resolve(await git(["rev-parse", "--show-toplevel"], worktree)), gitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-dir"], worktree)), head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? undefined, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : undefined, commonGitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)), initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree)), tree = await git(["rev-parse", `${head}^{tree}`], worktree);
+  const { topLevel, gitDir, commonGitDir, head, branch, branchHead } = await readWorktreeIdentity(worktree);
+  const initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
+  const tree = await git(["rev-parse", `${head}^{tree}`], worktree);
   const manifests = await sourceManifest(worktree, policy?.sourceManifestExcludes ?? [], policy?.sourceManifestRootFileExcludes ?? [], policy?.commit && bookkeepingCaptured(policy.commit) ? policy.commit : undefined, policy);
   const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
   return { head, tree, status: initialStatus || finalStatus || (head === finalHead ? "" : "HEAD changed during source-state capture"), ...manifests, branch, branchHead, commonGitDir, topLevel, gitDir };
 }
 
-export async function assertWorktreeBinding(worktree: string, expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, requireClean = false, expectedGitDir?: string) { const real = await realpath(worktree), owned = path.resolve(worktree); if (path.resolve(real).toLowerCase() !== owned.toLowerCase()) throw new Error("worktree path resolves through a reparse point"); const topLevel = path.resolve(await git(["rev-parse", "--show-toplevel"], worktree)); if (topLevel.toLowerCase() !== owned.toLowerCase()) throw new Error("Git top-level does not match the owned worktree"); const branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree); if (!branch || (expectedBranch && branch !== expectedBranch)) throw new Error("worktree symbolic target branch binding diverged"); const [commonGitDir, gitDir] = await readGitPaths(worktree, git, [["--git-common-dir"], ["--git-dir"]]); if (expectedCommonGitDir && commonGitDir.toLowerCase() !== path.resolve(expectedCommonGitDir).toLowerCase()) throw new Error("worktree common Git directory binding diverged"); if (expectedGitDir && gitDir.toLowerCase() !== path.resolve(expectedGitDir).toLowerCase()) throw new Error("linked worktree Git directory binding diverged"); const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branchHead = await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree); if (head !== branchHead || (expectedHead && head !== expectedHead)) throw new Error("worktree target branch ref binding diverged"); if (requireClean && await git(["status", "--porcelain"], worktree)) throw new Error("target branch worktree must be clean before Captain uses it"); return { branch, commonGitDir, gitDir, topLevel, head }; }
+export async function assertWorktreeBinding(worktree: string, expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, requireClean = false, expectedGitDir?: string) {
+  const real = await realpath(worktree), owned = path.resolve(worktree);
+  if (path.resolve(real).toLowerCase() !== owned.toLowerCase()) throw new Error("worktree path resolves through a reparse point");
+  const { topLevel, gitDir, commonGitDir, head, branch, branchHead } = await readWorktreeIdentity(worktree);
+  if (topLevel.toLowerCase() !== owned.toLowerCase()) throw new Error("Git top-level does not match the owned worktree");
+  if (!branch || (expectedBranch && branch !== expectedBranch)) throw new Error("worktree symbolic target branch binding diverged");
+  if (expectedCommonGitDir && commonGitDir.toLowerCase() !== path.resolve(expectedCommonGitDir).toLowerCase()) throw new Error("worktree common Git directory binding diverged");
+  if (expectedGitDir && gitDir.toLowerCase() !== path.resolve(expectedGitDir).toLowerCase()) throw new Error("linked worktree Git directory binding diverged");
+  if (head !== branchHead || (expectedHead && head !== expectedHead)) throw new Error("worktree target branch ref binding diverged");
+  if (requireClean && await git(["status", "--porcelain"], worktree)) throw new Error("target branch worktree must be clean before Captain uses it");
+  return { branch, commonGitDir, gitDir, topLevel, head };
+}
 
 async function optionalGit(args: string[], cwd: string): Promise<string | null> { try { return await git(args, cwd); } catch { return null; } }
 async function validateTargetBranch(root: string, branch: string) { if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) || branch.includes("..") || branch.includes("//") || branch.includes("@{") || branch.endsWith("/") || branch.endsWith(".") || branch.toLowerCase().endsWith(".lock")) throw new Error("target branch name is unsafe"); await git(["check-ref-format", "--branch", branch], root); }

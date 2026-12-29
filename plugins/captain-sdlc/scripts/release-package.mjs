@@ -1,3 +1,4 @@
+import { limitMs } from "./windows-qualification-budget.mjs";
 import { createHash } from "node:crypto";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -14,22 +15,25 @@ export const readJson = async file => JSON.parse((await readFile(file, "utf8")).
 const pathKey = value => process.platform === "win32" ? path.resolve(value).replace(/^\\\\\?\\/, "").toLowerCase() : path.resolve(value);
 export const samePath = (a, b) => typeof a === "string" && typeof b === "string" && pathKey(a) === pathKey(b);
 
-async function packageFiles(root, relative = "", filter) {
+async function packageFiles(root, relative = "", filter, signal) {
+  signal?.throwIfAborted();
   const entries = await readdir(path.join(root, relative), { withFileTypes: true });
   const files = [];
   for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name))) {
     if (!relative && filter && !filter.has(entry.name)) continue;
     const name = relative ? relative + "/" + entry.name : entry.name;
-    if (entry.isDirectory()) files.push(...await packageFiles(root, name));
-    else if (entry.isFile()) files.push([name, sha256(await readFile(path.join(root, name)))]);
+    if (entry.isDirectory()) files.push(...await packageFiles(root, name, undefined, signal));
+    else if (entry.isFile()) files.push([name, sha256(await readFile(path.join(root, name), { signal }))]);
     else throw new Error("Captain package contains a linked or unsupported entry: " + name);
   }
   return files;
 }
 
-export async function packageIdentity(directory, developmentCheckout = false) {
+export async function packageIdentity(directory, developmentCheckout = false, signal) {
+  signal?.throwIfAborted();
   const root = await realpath(directory);
-  const files = await packageFiles(root, "", developmentCheckout ? distributionEntries : undefined);
+  const files = await packageFiles(root, "", developmentCheckout ? distributionEntries : undefined, signal);
+  signal?.throwIfAborted();
   const hashes = new Map(files);
   for (const name of ["package.json", ".codex-plugin/plugin.json", "dist/server.js", "hooks/hooks.json"]) {
     if (!hashes.has(name)) throw new Error("Incomplete Captain package. Missing " + name);
@@ -57,12 +61,27 @@ function assertQualification(qualified) {
   }
 }
 
+export function assertReleaseBudget(evidence) {
+  const [major,minor,patch] = String(evidence.version).split(".").map(Number);
+  // Keep rollback evidence issued before the first budgeted release readable.
+  if (major === 0 && (minor < 25 || minor === 25 && patch < 5)) return;
+  const {counts, elapsedMs, workers, completedFiles} = evidence;
+  const positive = n=>Number.isSafeInteger(n) && n>0;
+  if (evidence.limitMs !== limitMs || !positive(elapsedMs) || elapsedMs >= limitMs ||
+      !positive(workers) || workers>16 || !positive(completedFiles) || !digestPattern.test(evidence.reportSha256) ||
+      ![evidence.outstanding,evidence.active,evidence.pending].every(xs=>Array.isArray(xs) && !xs.length) ||
+      !positive(counts?.passed) || counts.cancelled !== 0 || counts.failed !== 0 ||
+      counts.total !== counts.passed + counts.skipped + counts.todo)
+    throw new Error("Windows qualification budget or coverage evidence is missing, incomplete or over the limit");
+}
+
 export async function qualificationForDistribution(source, installed, evidenceBytes) {
   const evidence = JSON.parse(evidenceBytes.toString("utf8").replace(/^\uFEFF/, ""));
   if (evidence?.kind !== "captain-windows-qualification" || evidence.schemaVersion !== 1 ||
       !qualificationChecks.every(check => evidence.checks?.[check] === 0)) {
     throw new Error("Expected a passed Captain Windows qualification report");
   }
+  assertReleaseBudget(evidence);
   const receipt = await qualifyPackage({ source, installed, sourceHead: evidence.sourceHead,
     qualificationEvidence: sha256(evidenceBytes) });
   if (evidence.packageSha256 !== receipt.packageSha256 || evidence.version !== receipt.version) {
@@ -190,18 +209,33 @@ export function connectedActivation({ receipt, connected, sourceIntegration, pro
     return pending("reconnect-required", "Connected MCP identity, registration or authority differs from the qualified installation");
   }
   if (!sameRuntime(connected.cli)) return pending("mixed-runtime", "The CLI resolves a different Captain package or authority");
-  const hooks = connected.hooks ?? [];
-  if (!connected.turnId || expectedHooks.some(event => !hooks.some(run => run.event === event && run.turnId === connected.turnId &&
-      run.completed && run.runId && run.pluginId === pluginId &&
-      samePath(run.sourcePath, path.join(installed.root, "hooks/hooks.json"))))) {
-    return pending("hook-verification-required", "Review Codex hook trust and dispatch the required hooks from the qualified package");
-  }
   stages.connectedRuntime = connected.observedAt;
+  const hookStatus = {};
+  const hookRuns = [];
+  for (const event of expectedHooks) {
+    const availability = connected.hookStatus ? connected.hookStatus[event] : "enabled";
+    if (availability !== "enabled") {
+      hookStatus[event] = availability ?? "missing";
+      continue;
+    }
+    const run = connected.turnId && connected.hooks?.find(hook => hook.event === event &&
+      hook.turnId === connected.turnId && hook.completed && hook.runId && hook.pluginId === pluginId &&
+      samePath(hook.sourcePath, path.join(installed.root, "hooks/hooks.json")));
+    hookStatus[event] = run ? "verified" : "unverified";
+    if (run) hookRuns.push({ event, runId: run.runId });
+  }
+  const connection = { threadId: connected.threadId, turnId: connected.turnId, codexVersion: connected.codexVersion,
+    mcpPid: connected.mcp.pid, mcpLoadedAt: connected.mcp.loadedAt, hookRuns };
+  if (hookRuns.length !== expectedHooks.length) {
+    const incomplete = expectedHooks.filter(event => hookStatus[event] !== "verified");
+    const reasons = incomplete.map(event => event + " (" + hookStatus[event] + ")").join(", ");
+    const detail = "Review Captain hook-control status and Codex /hooks, then verify again. Outstanding events: " + reasons;
+    const state = hookRuns.length ? "connected-partial" : "hook-verification-required";
+    return { ...pending(state, detail), connection, hookStatus, accepted: false };
+  }
   const accepted = Boolean(stages.sourceIntegrated && stages.protectedPromotion && stages.isolatedQualification);
   if (accepted) stages.operationalAcceptance = connected.observedAt;
   return { ...receipt, state: accepted ? "operationally-accepted" : "connected-verified", accepted, stages,
     ...(promotionPendingReason ? { promotionPendingReason } : {}),
-    connection: { threadId: connected.threadId, turnId: connected.turnId, codexVersion: connected.codexVersion,
-      mcpPid: connected.mcp.pid, mcpLoadedAt: connected.mcp.loadedAt,
-      hookRuns: hooks.map(({ event, runId }) => ({ event, runId })) } };
+    connection, hookStatus };
 }

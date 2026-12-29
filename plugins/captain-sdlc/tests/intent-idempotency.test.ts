@@ -17,7 +17,7 @@ test("issuance retries retain the original token and pinned branch after HEAD ad
   const first = await captainIssueIntent(store, args); await commit();
   const again = await captainIssueIntent(new LifecycleStore(data, async () => ({ exitCode: 0, stdout: "", stderr: "" })), args);
   assert.deepEqual(again, first); assert.equal((await store.validateIntent(first.intent_id, root)).targetOid, head);
-  await assert.rejects(() => captainIssueIntent(store, { ...args, task_id: "different" }), /issuance.*request|request.*issuance/);
+  await assert.rejects(() => captainIssueIntent(store, { ...args, task_id: "different" }), /Signed instruction scope changed.*recorded task and branch/);
 });
 
 test("concurrent retries converge and recovery after authorization failure preserves one token", async () => {

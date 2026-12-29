@@ -10,10 +10,10 @@
   },
   "commands": {
     "build": "npm --prefix plugins/captain-sdlc run build",
-    "ticket": "npm --prefix plugins/captain-sdlc test",
+    "ticket": "npm --prefix plugins/captain-sdlc run test:package",
     "feature-smoke": "npm --prefix plugins/captain-sdlc run smoke",
     "affected-regression": "npm --prefix plugins/captain-sdlc run typecheck",
-    "super-smoke": "npm --prefix plugins/captain-sdlc test && npm --prefix plugins/captain-sdlc run typecheck && npm --prefix plugins/captain-sdlc run smoke"
+    "super-smoke": "npm --prefix plugins/captain-sdlc run smoke:merge"
   },
   "artifactPaths": {
     "build": "plugins/captain-sdlc/dist",
@@ -23,7 +23,8 @@
     "schema_version": 1,
     "roots": {
       "build": ["plugins/captain-sdlc/dist"],
-      "feature-smoke": ["plugins/captain-sdlc/.captain-proof"]
+      "feature-smoke": ["plugins/captain-sdlc/.captain-proof"],
+      "super-smoke": ["plugins/captain-sdlc/Temp/automation-scratch/merge/.captain-proof"]
     }
   },
   "redGate": {

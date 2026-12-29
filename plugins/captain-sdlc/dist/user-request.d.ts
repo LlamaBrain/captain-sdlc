@@ -61,9 +61,19 @@ export type UserRequestStatus = {
     reason?: string;
     guidance: string;
 };
+/** Remove examples and quoted material before classifying the user's own instruction. */
+export declare function objectiveCandidates(prompt: string): string[];
+export declare function requestsTaskRestart(prompt: string): boolean;
+export declare function requestsTaskCancellation(prompt: string): boolean;
 export declare function requestsTaskContinuation(prompt: string): boolean;
 /** Persist original user evidence. The caller authenticates task ownership and resume links. */
 export declare function recordUserRequest(data: string, input: UserRequestInput): Promise<UserRequestReceipt>;
 /** Recollect authenticated existing receipts without creating keys or modifying evidence. */
 export declare function userRequestStatus(data: string, query: UserRequestQuery): Promise<UserRequestStatus>;
+/** A supplement attached to an existing task cannot be replayed as a second Begin. */
+export declare function boundInstructionIntent(data: string, query: {
+    sessionId: string;
+    turnId: string;
+    sourceIntentId: string;
+}): Promise<string | undefined>;
 export {};

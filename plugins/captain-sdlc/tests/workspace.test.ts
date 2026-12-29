@@ -1,15 +1,56 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { abortMerge, applyPreparedCommit, commitAtomic, commitEvidence, ensureWorktree, loadPolicy, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState } from "../src/workspace.js";
+import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, loadPolicy, prepareMerge, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState } from "../src/workspace.js";
 const exec = promisify(execFile);
 const runGit = (root: string, ...args: string[]) => exec("git", args, { cwd: root });
 async function repo() { const root = await mkdtemp(path.join(tmpdir(), "captain-workspace-")); await exec("git", ["init"], { cwd: root }); await exec("git", ["config", "user.name", "Captain Test"], { cwd: root }); await exec("git", ["config", "user.email", "captain@example.invalid"], { cwd: root }); await mkdir(path.join(root, ".captain-sdlc")); await writeFile(path.join(root, ".captain-sdlc", "codex-policy.json"), JSON.stringify({ profile: "feature", visualRequired: false, commands: { build: "build", ticket: "trusted", "feature-smoke": "smoke", "affected-regression": "affected" } })); await exec("git", ["add", "."], { cwd: root }); await exec("git", ["commit", "-m", "baseline"], { cwd: root }); return root; }
+
+test("Windows worktree identity probes use two Git launches and reject stale ownership", { skip: process.platform !== "win32" }, async t => {
+  const root = await repo();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const branch = (await runGit(root, "symbolic-ref", "--short", "HEAD")).stdout.trim();
+  const head = (await runGit(root, "rev-parse", "--verify", "HEAD^{commit}")).stdout.trim();
+  const gitDir = path.join(root, ".git");
+  const launches: ChildProcess[] = [];
+  const children = channel("child_process");
+  const record = (event: unknown) => launches.push((event as { process: ChildProcess }).process);
+  children.subscribe(record);
+  try {
+    const start = performance.now();
+    const binding = await assertWorktreeBinding(root, branch, gitDir, head, false, gitDir);
+    t.diagnostic(`binding: ${launches.length} Git launches in ${(performance.now() - start).toFixed(2)} ms`);
+    assert.deepEqual(binding, { head, branch, topLevel: root, gitDir, commonGitDir: gitDir });
+    assert.equal(launches.length, 2, "binding previously needed five separate Git launches");
+    launches.length = 0;
+    const state = await sourceState(root);
+    assert.equal(state.head, head);
+    assert.equal(state.branchHead, head);
+    assert.equal(state.branch, branch);
+    assert.equal(launches.findIndex(child => child.spawnargs.includes("HEAD^{commit}")), 1);
+    assert.ok(launches[1].spawnargs.includes(`refs/heads/${branch}^{commit}`));
+  } finally {
+    children.unsubscribe(record);
+  }
+  await assert.rejects(assertWorktreeBinding(path.join(root, ".captain-sdlc"), branch), /top-level/);
+  await assert.rejects(assertWorktreeBinding(root, branch, root), /common Git directory/);
+  await assert.rejects(assertWorktreeBinding(root, branch, gitDir, head, false, root), /linked worktree Git directory/);
+  await assert.rejects(assertWorktreeBinding(root, branch, gitDir, "0".repeat(head.length)), /target branch ref/);
+  await runGit(root, "checkout", "-b", "same-commit");
+  await assert.rejects(assertWorktreeBinding(root, branch, gitDir, head), /symbolic target/);
+  await runGit(root, "checkout", "--detach", head);
+  await assert.rejects(assertWorktreeBinding(root), /symbolic target/);
+  const detached = await sourceState(root);
+  assert.equal(detached.branch, undefined);
+  assert.equal(detached.branchHead, undefined);
+  assert.equal(detached.head, head);
+});
 
 const selfHostGeneratedRoots = ["plugins/captain-sdlc/bin", "plugins/captain-sdlc/Temp/automation-scratch", "plugins/captain-sdlc/.captain-proof"];
 async function selfHostConfiguredRepo(t: TestContext) {
@@ -587,4 +628,42 @@ test("Unreal and Python generated exclusions require ignored roots and retain tr
   await assert.rejects(loadPolicy(root,head),/ignored|ignore/i);
   await writeFile(path.join(root,".gitignore"),exclusions.map(x=>x+"/").join("\n")+"\n");await runGit(root,"add",".gitignore");await runGit(root,"add","-f","Saved/cache.bin");await runGit(root,"commit","-m","chore: retain generated-looking authored input");head=(await runGit(root,"rev-parse","HEAD")).stdout.trim();
   await assert.rejects(loadPolicy(root,head),/tracked base/i);
+});
+
+test("private Git controls are shared for one process and only its unchanged files are retired", async t => {
+  const scratch = await mkdtemp(path.join(tmpdir(), "captain-control-test-"));
+  t.after(async () => {
+    assert.equal(path.dirname(scratch), path.resolve(tmpdir()));
+    assert.ok(path.basename(scratch).startsWith("captain-control-test-"));
+    await rm(scratch, { recursive: true, force: true });
+  });
+  const sibling = path.join(scratch, "captain-git-controls-sibling");
+  await mkdir(sibling);
+  await writeFile(path.join(sibling, "attributes"), "another process");
+  const probe = async (mode: string) => {
+    const { stdout } = await exec(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", `
+      import { git } from "./src/workspace.ts";
+      import { mkdir, rename, writeFile } from "node:fs/promises";
+      import path from "node:path";
+      import assert from "node:assert/strict";
+      const [root, attributes] = await Promise.all(["core.hooksPath", "core.attributesFile"].map(key =>
+        git(["config", "--get", key], process.cwd())));
+      assert.equal(path.dirname(root), process.env.TEMP);
+      assert.equal(attributes, path.join(root, "attributes"));
+      if (process.env.PROBE === "replaced") {
+        await rename(root, root + ".saved");
+        await mkdir(root);
+        await writeFile(attributes, "");
+      }
+      if (process.env.PROBE === "modified") await writeFile(attributes, "retained");
+      console.log(root);
+    `], { cwd: path.resolve(import.meta.dirname, ".."), windowsHide: true,
+      env: { ...process.env, TEMP: scratch, TMP: scratch, TMPDIR: scratch, PROBE: mode } });
+    return stdout.trim();
+  };
+  const [owned, replaced, modified] = await Promise.all(["owned", "replaced", "modified"].map(probe));
+  assert.equal(await readFile(path.join(replaced, "attributes"), "utf8"), "");
+  assert.equal(await readFile(path.join(modified, "attributes"), "utf8"), "retained");
+  assert.equal(await readFile(path.join(sibling, "attributes"), "utf8"), "another process");
+  await assert.rejects(access(owned), { code: "ENOENT" });
 });

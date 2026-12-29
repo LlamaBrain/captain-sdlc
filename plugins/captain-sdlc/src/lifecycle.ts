@@ -1,10 +1,12 @@
+import { focusedNodeTicket, isCaptainPackageTicket, requireFocusedGreen } from "./focused-node-ticket.js";
+import { isDeepStrictEqual } from "node:util";
 import type { CheckpointGate } from "./metrics/checkpoint-observer.js";
 import { runReleaseIntentChecker, type ReleaseIntentChecker, type NativeCompatibilityDecision } from "./release-intent.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
-import { runAuthorizedNativeReleaseIntentChecker, acquireAuthorizedLease, assertIntentNotRepossessed, ensureAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration, writeAuthorized } from "./authority.js";
+import { readRunCheckpoints, runAuthorizedNativeReleaseIntentChecker, acquireAuthorizedLease, assertIntentNotRepossessed, ensureAuthorizedLease, putAuthorizedOnceExact, readAuthorized, readAuthorizedLease, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly, releaseAuthorizedLease, releaseAuthorizedLeaseAtGeneration, writeAuthorized } from "./authority.js";
 import { createBeginDiagnosticAdapter } from "./begin-diagnostic-adapter.js";
 import { probeSessionOwner, validateSessionOwner, type SessionOwner, type SessionOwnerProbe } from "./session-interruption.js";
 import type { BeginDiagnosticArgs } from "./begin-diagnostics.js";
@@ -14,7 +16,8 @@ import { compileSafeRegex, subjectVersion } from "./validation.js";
 import { bookkeepingCaptured, bookkeepingSubjectAllowed, type BookkeepingPolicy } from "./bookkeeping.js";
 import { recordUserAuthorizations, userAuthorizationStatus, type AuthorizationQuery } from "./user-authorization.js";
 import { recordUserRequest, userRequestStatus, type UserRequestInput, type UserRequestQuery, type UserRequestStatus } from "./user-request.js";
-import { readUserRequestSource, type UserRequestSourceQuery } from "./user-request-source.js";
+import { assertInstructionEligible } from "./instruction-queue.js";
+import { hookIntentId, readUserRequestSource, type UserRequestSourceQuery } from "./user-request-source.js";
 import { prepareScopeOutputs, type OutputRetention } from "./output-retention.js";
 import { captureProducerOutputs, retainedStorageOptions, type RetainedLifecycleStorage, type RetainedStoragePolicy, type RetainedStorageReport, type StorageCheckpoint } from "./lifecycle-storage.js";
 import { readWorktreeRegistration, storageRegistrationId, type WorktreeRegistration } from "./worktree-storage.js";
@@ -36,7 +39,32 @@ export function scopedTaskIntentId(commonGitDir: string, taskId: string, targetB
   return deterministicIntentId([process.platform === "win32" ? repository.toLowerCase() : repository, taskId, targetBranch ?? null]);
 }
 export type GateResult = { exitCode: number; stdout: string; stderr: string };
-export type GateRunner = (command: string, cwd: string) => Promise<GateResult>;
+type SignedWindowsTicket = { progress: string; producerId: string; buildSha256: string };
+export type GateRunner = (command: string, cwd: string, signedTicket?: SignedWindowsTicket) => Promise<GateResult>;
+
+// This opt-in applies only to the self-host feature contract. A current signed
+// scope supplies the preceding build. An environment request alone cannot
+// substitute for that artifact, change the policy or supply a passing verdict.
+function signedWindowsProducer(run: Run) {
+  const progress = process.env.CAPTAIN_SIGNED_WINDOWS_PROGRESS;
+  if (progress === undefined) return;
+  const producerId = process.env.CAPTAIN_QUALIFICATION_PRODUCER ?? "";
+  const { commands, artifactPaths } = run.policy;
+  const prefix = "npm --prefix plugins/captain-sdlc ";
+  const folder = path.dirname(progress);
+  const scratch = path.resolve(run.worktreePath, "plugins/captain-sdlc/Temp/automation-scratch");
+  if (process.platform !== "win32" || run.profile !== "feature" || run.policy.profile !== "feature" ||
+      run.visualRequired || run.policy.commit?.mode === "branch_driven" ||
+      commands.build !== prefix + "run build" || !isCaptainPackageTicket(commands.ticket) ||
+      commands["feature-smoke"] !== prefix + "run smoke" || commands["affected-regression"] !== prefix + "run typecheck" ||
+      artifactPaths?.build !== "plugins/captain-sdlc/dist" || artifactPaths.smoke !== "plugins/captain-sdlc/.captain-proof/smoke.json" ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(producerId) ||
+      !path.isAbsolute(progress) || path.relative(scratch, path.dirname(folder)) ||
+      !/^qualification-[a-zA-Z0-9-]+$/.test(path.basename(folder)) || path.basename(progress) !== "progress.json")
+    throw new Error("Signed Windows qualification requires the exact Captain feature policy and owned scratch directory");
+  return { progress, producerId };
+}
+
 type StorageProducerAuthority = { registration: WorktreeRegistration; assertOwner: () => Promise<void> };
 type ProofArtifact = { path: string; sha256: string; priorSha256: string | null; producedBy: string };
 type ProofStepResult = { run: Run; artifact?: ProofArtifact; reuse?: Record<string, unknown>; storageIssue?: RetainedStorageReport };
@@ -58,7 +86,7 @@ export type HitlFeedback = HitlFeedbackInput & { kind: "hitl_feedback"; recorded
 export type ProjectPolicy = { releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; retainedStorage?: RetainedStoragePolicy; redGate?: { expectedExitCodes: number[]; outputPattern: string }; dependencyPreparation?: DependencyPreparationPolicy; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[]; repositoryNative?: RepositoryNativePolicy };
 export type PlanReference = { label: string; sha256: string };
 export type ExternalTaskReference = { provider: string; key: string };
-export type Intent = { issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; generatedBranch?: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string; hostedRef?: string; commonGitDir?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference };
+export type Intent = { sourceRequestId?: string; issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; generatedBranch?: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string; hostedRef?: string; commonGitDir?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference };
 export type BeginOperation = { schemaVersion: 1; intentId: string; operationToken: string; leaseToken: string; runId: string; startedAt: string; sessionId: string; turnId: string; projectRoot: string; objective: string; taskId?: string; generatedBranch?: string; targetBranch?: string; targetOid?: string };
 export type BeginRepository = { schemaVersion: 1; operationToken: string; projectRoot: string; baseHead: string; commonGitDir: string; policySha256: string };
 export type BeginLease = { schemaVersion: 1; operationToken: string; leaseId?: string; leaseToken?: string; leaseRevision?: number; resourceGeneration?: string; commonGitDir?: string; targetBranch?: string; targetOid?: string };
@@ -112,11 +140,20 @@ export function effectiveGateDisclosure(run: Run) {
   };
 }
 
+async function iterationTicket(run: Run, scope: string, requested?: string): Promise<{command:string; binding?:TaskTicket; execute?:() => Promise<GateResult>}> {
+  if (scope === "ticket" && (run.taskTicket?.filter.startsWith("node:") || requested?.startsWith("node:"))) {
+    if (run.taskTicket && requested !== undefined && requested !== run.taskTicket.filter)
+      throw new Error("the focused ticket selector is immutable once bound");
+    return focusedNodeTicket(run, requested ?? run.taskTicket!.filter);
+  }
+  return taskTicketCommand(run, scope, requested);
+}
+
 /** Derive a task-owned scalar selector while preserving the captured policy command. */
 function taskTicketCommand(run: Run, scope: string, requestedFilter?: string): { command: string; binding?: TaskTicket } {
   const configured = run.policy.commands[scope];
   if (requestedFilter !== undefined && scope !== "ticket") throw new Error("ticket filter is only supported for the ticket scope");
-  if (scope !== "ticket" || (requestedFilter === undefined && !run.taskTicket)) return { command: configured };
+  if (scope !== "ticket" || (requestedFilter === undefined && (!run.taskTicket || run.taskTicket.filter.startsWith("node:")))) return { command: configured };
   if (run.profile !== "low" || run.policy.profile !== "low") throw new Error("task ticket filters are supported only by the LOW profile");
   const filter = requestedFilter ?? run.taskTicket!.filter;
   if (typeof filter !== "string" || filter.length > 512 || !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(filter)) throw new Error("ticket filter must be one bounded ASCII namespace, class, or method selector");
@@ -618,22 +655,34 @@ export class LifecycleStore {
       const competing = await this.intentRecord(nextId);
       if (!competing) throw error;
       verify(competing);
-      if (await cancelled(competing)) throw new Error("The new task selection was cancelled concurrently; select it in a new turn");
+      if (await cancelled(competing)) throw new Error("The new task selection was cancelled concurrently; resolve the signed cancellation before selecting a successor");
       return competing;
     }
   }
   async issueIdempotentIntent(request: { sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; resumeOf?: string; targetBranch?: string; hostedBase?: { ref: string; expected_oid: string }; action?: string; requestKind?: "instruction" | "goal"; sourceRequestId?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference }, factory: () => Promise<Intent>): Promise<Intent> {
+    if (request.sourceRequestId && await this.hostedAmendment(request.sourceRequestId)) throw new Error("This instruction already extends a hosted task. Continue the original binding.");
     const normalized = JSON.parse(JSON.stringify({ ...request, projectRoot: path.resolve(request.projectRoot) }));
-    const id = digest(JSON.stringify([normalized.projectRoot, request.sessionId, request.turnId]));
+    const key = [normalized.projectRoot, request.sessionId, request.turnId];
+    const legacyId = digest(JSON.stringify(key));
+    const id = request.sourceRequestId ? digest(JSON.stringify([...key, request.sourceRequestId])) : legacyId;
     type Receipt = { request: typeof normalized; intent: Intent };
     let receipt: Receipt | undefined;
     try { receipt = await this.load<Receipt>("intent-issuance", id); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+    // Old receipts were keyed by turn. Use one only for its original source. Never rewrite it.
+    if (!receipt && id !== legacyId) {
+      let legacy: Receipt | undefined;
+      try { legacy = await this.load<Receipt>("intent-issuance", legacyId); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+      if (legacy && (legacy.request.sourceRequestId === request.sourceRequestId ||
+          (!legacy.request.sourceRequestId && legacy.request.prompt === request.prompt && legacy.request.adapterPrompt !== undefined))) receipt = legacy;
+    }
     if (!receipt) {
       const candidate = { request: normalized, intent: await factory() };
       try { receipt = await putAuthorizedOnceExact(this.dataRoot, "intent-issuance", id, candidate); }
       catch (error) { try { receipt = await this.load<Receipt>("intent-issuance", id); } catch { throw error; } }
     }
-    if (JSON.stringify(receipt.request) !== JSON.stringify(normalized)) throw new Error("intent issuance request changed within the same turn; use a new turn for a different request");
+    const recorded = request.sourceRequestId ? { ...receipt.request, adapterPrompt: undefined, sourceRequestId: request.sourceRequestId } : receipt.request;
+    if (!isDeepStrictEqual(recorded, request.sourceRequestId ? { ...normalized, adapterPrompt: undefined } : normalized))
+      throw new Error("Signed instruction scope changed. Use its recorded task and branch, or select the applicable authenticated instruction.");
     try { const existing = await this.load<Intent>("intents", receipt.intent.intentId); if (JSON.stringify({ ...existing, consumed: undefined }) !== JSON.stringify({ ...receipt.intent, consumed: undefined })) throw new Error("issued intent differs from its signed issuance receipt"); }
     catch (error: any) { if (error.code !== "ENOENT") throw error; await putAuthorizedOnceExact(this.dataRoot, "intents", receipt.intent.intentId, receipt.intent); }
     return receipt.intent;
@@ -646,7 +695,47 @@ export class LifecycleStore {
     if (run.status !== "green" && run.status !== "paused") await this.assertSessionLease(run);
     return run;
   }
-  async recordUserRequest(input: UserRequestInput) { return recordUserRequest(this.dataRoot, input); }
+  async recordUserRequest(input: UserRequestInput) {
+    const request = await recordUserRequest(this.dataRoot, input);
+    if (input.source === "UserPromptSubmit" && input.sourceIntentId === input.intentId) {
+      const issued = await this.intentRecord(input.intentId);
+      if (issued?.hostedRef && issued.sourceRequestId) await this.applyHostedAmendments(issued);
+    }
+    return request;
+  }
+
+  // Rebuild from signed instruction selectors, never from adapter-provided prose.
+  // Begin repeats this after interrupted issuance. Both writes are idempotent.
+  private async applyHostedAmendments(intent: Intent) {
+    const {sessionId,turnId,projectRoot,intentId,taskId} = intent;
+    const query = {sessionId,turnId,projectRoot};
+    const parent = await this.userRequestSource({...query,sourceId:intent.sourceRequestId});
+    if (!parent || parent.originalText !== intent.prompt) throw new Error("Missing original hosted instruction");
+    const root = parent.parentSourceId ?? parent.id;
+    for (let index=(parent.instructionSequence ?? 0)+1;;index++) {
+      const slot = await readAuthorizedReadOnly<{id:string;parent:string;instructionSequence:number}>(
+        this.dataRoot,"instruction-order",root+"-"+index).catch(error=>{if(error.code!=="ENOENT") throw error;});
+      if (!slot) break;
+      if (slot.parent !== root || slot.instructionSequence !== index) throw new Error("Instruction order mismatch");
+      const link = await this.hostedAmendment(slot.id);
+      if (!link || link.after !== parent.id) continue;
+      const source = await this.userRequestSource({...query,sourceId:slot.id});
+      if (!source || source.parentSourceId !== root || source.instructionSequence !== index)
+        throw new Error("Invalid signed hosted amendment");
+      const binding = {...query,intentId,taskId,source:source.source,prompt:source.originalText};
+      await recordUserRequest(this.dataRoot, {...binding, sourceIntentId:hookIntentId(source.id),
+        sourceRecordedAt:source.recordedAt, requestKind:source.requestKind });
+      await recordUserAuthorizations(this.dataRoot, {...binding, sourceRequestId:source.id, supplementId:source.id,
+        instructionSequence:index, recordedAt:source.recordedAt});
+    }
+  }
+
+  private async hostedAmendment(id:string) {
+    const link = await readAuthorizedReadOnly<{sourceId:string;after:string}>(this.dataRoot,"hosted-amendments",id)
+      .catch(error=>{if(error.code!=="ENOENT") throw error;});
+    if (link && link.sourceId !== id) throw new Error("Hosted instruction binding mismatch");
+    return link;
+  }
   async userRequests(query: UserRequestQuery) { return userRequestStatus(this.dataRoot, query); }
   async userRequestSource(query: UserRequestSourceQuery) { return readUserRequestSource(this.dataRoot, query); }
   async validateIntent(intentId: string, projectRoot: string): Promise<Intent> { await this.assertBeginNotCancelled(intentId); const intent = await this.load<Intent>("intents", intentId); if (intent.consumed || intent.resumeOf) throw new Error("implementation intent is invalid or consumed"); if (path.resolve(intent.projectRoot) !== path.resolve(projectRoot)) throw new Error("intent project root mismatch"); return intent; }
@@ -661,9 +750,18 @@ export class LifecycleStore {
   }
   async beginOperationFor(intentId: string): Promise<BeginOperation> { return this.load("begin-operations", safeId(intentId)); }
   async activatedBeginRun(operation: BeginOperation): Promise<Run | undefined> { await this.assertBeginOperation(operation); try { const activated = await this.load<any>("begin-activated", operation.operationToken); if (activated.intentId !== operation.intentId || activated.runId !== operation.runId) throw new Error("activated begin checkpoint does not match its reservation"); const run = await this.run(operation.intentId); await this.assertSessionLease(run); const active = await this.load<any>("begin-active", operation.operationToken); await this.project("active", operation.sessionId, active); await this.project("runs", operation.intentId, run); await this.project("permits", `${run.sessionId}-${run.turnId}`, this.permit(run)); return run; } catch (error: any) { if (error.code === "ENOENT") return undefined; throw error; } }
+  private async assertIntentSource(intent: Intent) {
+    if (!intent.sourceRequestId) return; // Authenticated legacy intent or direct trusted adapter.
+    const query = { projectRoot: intent.projectRoot, sessionId: intent.sessionId, turnId: intent.turnId, sourceId: intent.sourceRequestId };
+    const source = await this.userRequestSource(query);
+    if (!source || source.originalText !== intent.prompt) throw new Error("Signed instruction source does not match the recorded intent");
+    if (intent.hostedRef) await this.applyHostedAmendments(intent);
+    await assertInstructionEligible(this.dataRoot, { ...query, intentId: intent.resumeOf ?? intent.intentId });
+  }
   async reserveBegin(input: { intentId: string; objective: string; projectRoot: string; taskId?: string; leaseToken?: string }): Promise<BeginOperation> {
     await this.assertBeginNotCancelled(input.intentId);
     const intent = await this.load<Intent>("intents", safeId(input.intentId)); if (intent.resumeOf) throw new Error("resume intent cannot reserve a new implementation");
+    await this.assertIntentSource(intent);
     let existing: BeginOperation | undefined;
     try { existing = await this.beginOperationFor(input.intentId); } catch (error: any) { if (error.code !== "ENOENT") throw error; }
     if (existing) { this.assertBeginReservation(existing, intent, { ...input, taskId: input.taskId ?? existing.taskId }); await putAuthorizedOnceExact(this.dataRoot, "begin-intent-consumed", existing.operationToken, { schemaVersion: 1, operationToken: existing.operationToken, intentId: existing.intentId }); if (!intent.consumed) await this.project("intents", input.intentId, { ...intent, consumed: true }); return existing; }
@@ -835,7 +933,7 @@ export class LifecycleStore {
     return this.pauseWithSessionFence(args.intentId, { summary: args.summary, nextSteps: args.nextSteps }, { args, reason: args.reason, requireStopped: false });
   }
   async resume(resumeIntentId: string): Promise<Run> {
-    const intent = await this.load<Intent>("intents", safeId(resumeIntentId)); if (!intent.resumeOf) throw new Error("resume intent is invalid or consumed"); await this.assertFrozenScope(intent.resumeOf); let priorRun = await this.run(intent.resumeOf);
+    const intent = await this.load<Intent>("intents", safeId(resumeIntentId)); if (!intent.resumeOf) throw new Error("resume intent is invalid or consumed"); await this.assertIntentSource(intent); await this.assertFrozenScope(intent.resumeOf); let priorRun = await this.run(intent.resumeOf);
     if (priorRun.status === "paused") {
       await this.completePendingSessionInterruption(priorRun);
       priorRun = await this.run(intent.resumeOf);
@@ -1124,7 +1222,13 @@ export class LifecycleStore {
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     if (!configured || (command && command !== configured)) throw new Error("red test must use the trusted ticket command");
     if (run.mutationOperation) throw new Error("An authorized worktree operation is in progress. Finish it before running Red.");
-    const selected = taskTicketCommand(run, "ticket", ticketFilter);
+    // A broad package failure has no causal relationship to this change.
+    // Only Red requires a new selector. Green inherits it and proof stays full.
+    if (run.profile === "feature" && run.policy.profile === "feature" && isCaptainPackageTicket(configured) &&
+        !(ticketFilter ?? run.taskTicket?.filter)?.startsWith("node:")) {
+      throw new Error("Captain feature Red needs ticket_filter=node:<file>.test.ts:<exact top-level test title>. Select one failing assertion in plugins/captain-sdlc/tests. The full suite was not started.");
+    }
+    const selected = await iterationTicket(run, "ticket", ticketFilter);
     const roots = run.policy.dependencyPreparation?.npmPackageRoots ?? [];
     return this.withOutputProducer(run, async (authority, assertOwner) => {
       const current = run;
@@ -1144,7 +1248,7 @@ export class LifecycleStore {
         }
       }
       const { result, storageIssue } = await this.runOutputScope(current, "ticket", selected.command,
-        () => this.runner(selected.command, current.worktreePath), authority);
+        selected.execute ?? (() => this.runner(selected.command, current.worktreePath)), authority);
       await assertOwner();
       const red = current.policy.redGate;
       if (this.probe) this.assertWorktreeBinding(current, await this.probe(current.worktreePath, current.policy), this.expectedHead(current));
@@ -1178,8 +1282,10 @@ export class LifecycleStore {
     return this.update({ ...run, preparedMerges: values.slice(0, -1), evidence: [...run.evidence, { kind: "merge_aborted", ...prepared }] });
   }
   async acquireWorktreeMutation(intentId: string, kind: WorktreeMutationOperation["kind"], request: unknown): Promise<WorktreeMutationOperation> {
-    await this.assertFrozenScope(intentId);
-    let run = await this.run(intentId); this.phase(run, "implement"); if (run.documentationScope && kind === "merge") throw new Error("documentation scope must complete commit and proof before standalone Merge Prep imports upstream code"); const requestSha256 = digest(JSON.stringify(request)), leaseId = digest(`worktree-mutation\0${run.runId}`);
+    const current = await this.run(intentId);
+    await this.assertPlans(current);
+    await this.assertMutationInstruction(current, kind);
+    let run = current; this.phase(run, "implement"); if (run.documentationScope && kind === "merge") throw new Error("documentation scope must complete commit and proof before standalone Merge Prep imports upstream code"); const requestSha256 = digest(JSON.stringify(request)), leaseId = digest(`worktree-mutation\0${run.runId}`);
     if (run.mutationOperation) {
       if (run.mutationOperation.kind !== kind || run.mutationOperation.requestSha256 !== requestSha256) throw new Error("another Captain commit operation or worktree mutation is already active for this run");
       await ensureAuthorizedLease(this.dataRoot, leaseId, { intentId, leaseToken: run.mutationOperation.leaseToken, runId: run.runId, operation: "worktree-mutation" });
@@ -1199,11 +1305,31 @@ export class LifecycleStore {
     if (!existing) return this.acquireWorktreeMutation(intentId, "abort", { prepared, action: "abort" });
     if (existing.kind === "abort" && existing.requestSha256 === requestSha256) { await this.assertWorktreeMutation(intentId, existing); return existing; }
     if (existing.kind !== "merge" || prepared.operationToken !== existing.leaseToken || !run.preparedMerges?.some(value => JSON.stringify(value) === JSON.stringify(prepared))) throw new Error("another Captain commit operation or worktree mutation is already active for this run"); if (!pinnedMergeStarted) throw new Error("the signed merge execution still owns the worktree fence; retry the exact prepare request from clean pre-merge state");
-    await this.assertWorktreeMutation(intentId, existing); const taken = { ...existing, kind: "abort" as const, requestSha256 };
+    await this.assertMutationLease(run, existing); const taken = { ...existing, kind: "abort" as const, requestSha256 };
     const updated = await this.update({ ...run, mutationOperation: taken, evidence: [...run.evidence, { kind: "worktree_mutation_taken_over", from: "merge", to: "abort", leaseId: existing.leaseId }] }); return updated.mutationOperation!;
   }
-  async assertWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<void> { const run = await this.run(intentId); if (!run.mutationOperation || JSON.stringify(run.mutationOperation) !== JSON.stringify(operation) || operation.stage !== "authorized") throw new Error("Captain worktree mutation authority changed before Git mutation"); const lease = await readAuthorizedLease<any>(this.dataRoot, operation.leaseId); if (lease.intentId !== intentId || lease.leaseToken !== operation.leaseToken || lease.runId !== run.runId || lease.operation !== "worktree-mutation") throw new Error("Captain worktree mutation lease ownership is invalid"); }
-  async releaseWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<Run> { const run = await this.run(intentId); if (!run.mutationOperation) { try { await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); } catch {} return run; } await this.assertWorktreeMutation(intentId, operation); const released = await this.update({ ...run, mutationOperation: undefined, evidence: [...run.evidence, { kind: "worktree_mutation_released", mutationKind: operation.kind, leaseId: operation.leaseId }] }); await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); return released; }
+  private async assertMutationInstruction(run: Run, kind: WorktreeMutationOperation["kind"]) {
+    if (kind === "abort") return; // Recovery never authorizes a new edit or commit.
+    await assertInstructionEligible(this.dataRoot, run);
+    if (kind === "commit" || kind === "merge") {
+      const { receipts } = await this.userAuthorizations({ projectRoot: run.projectRoot, intentId: run.intentId,
+        operation: kind, sourceBranch: run.branch, targetBranch: kind === "merge" ? run.branch : undefined });
+      if (receipts.at(-1)?.decision === "revoke") throw new Error(kind + " authorization revoked. Preserve the current worktree and evidence.");
+    }
+  }
+  private async assertMutationLease(run: Run, operation: WorktreeMutationOperation) {
+    if (!run.mutationOperation || JSON.stringify(run.mutationOperation) !== JSON.stringify(operation) || operation.stage !== "authorized")
+      throw new Error("Captain worktree mutation authority changed before Git mutation");
+    const lease = await readAuthorizedLease<any>(this.dataRoot, operation.leaseId);
+    if (lease.intentId !== run.intentId || lease.leaseToken !== operation.leaseToken || lease.runId !== run.runId || lease.operation !== "worktree-mutation")
+      throw new Error("Captain worktree mutation lease ownership is invalid");
+  }
+  async assertWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<void> {
+    const run = await this.run(intentId);
+    await this.assertMutationInstruction(run, operation.kind);
+    await this.assertMutationLease(run, operation);
+  }
+  async releaseWorktreeMutation(intentId: string, operation: WorktreeMutationOperation): Promise<Run> { const run = await this.run(intentId); if (!run.mutationOperation) { try { await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); } catch {} return run; } await this.assertMutationLease(run, operation); const released = await this.update({ ...run, mutationOperation: undefined, evidence: [...run.evidence, { kind: "worktree_mutation_released", mutationKind: operation.kind, leaseId: operation.leaseId }] }); await releaseAuthorizedLease(this.dataRoot, operation.leaseId, intentId, operation.leaseToken); return released; }
   async assertPreparedMergeAuthority(intentId: string, prepared: PreparedMerge, operation: WorktreeMutationOperation, expectedKind: "merge" | "abort" = "merge"): Promise<void> { const run = await this.run(intentId); if (!run.preparedMerges?.some(value => JSON.stringify(value) === JSON.stringify(prepared)) || (expectedKind === "merge" && prepared.operationToken !== operation.leaseToken) || operation.kind !== expectedKind) throw new Error("signed prepared merge authority changed before Git mutation"); await this.assertWorktreeMutation(intentId, operation); }
   async acquireCommitOperation(intentId: string, request: CommitOperationRequest): Promise<CommitOperation> {
     const operation = await this.reserveCommitOperation(intentId, request), run = await this.run(intentId); return this.authorizeCommitOperation(run, operation);
@@ -1211,6 +1337,7 @@ export class LifecycleStore {
   async reserveCommitOperation(intentId: string, request: CommitOperationRequest): Promise<CommitOperation> {
     await this.assertFrozenScope(intentId);
     let run = await this.run(intentId); this.phase(run, "implement"); await assertDocumentationScope(run); const requestSha256 = commitRequestSha256(request);
+    if (request.final) await requireFocusedGreen(run);
     if (run.preparedCommit && !run.commitOperation) throw new Error("signed prepared commit has no operation lease ownership");
     if (run.commitOperation) { if (run.commitOperation.requestSha256 !== requestSha256) throw new Error("another Captain commit operation is already active for this run"); return run.commitOperation; }
     const leaseId = digest(`prepared-commit\0${run.runId}`); let stale: any;
@@ -1309,6 +1436,7 @@ export class LifecycleStore {
   }
   async resumeTarget(resumeIntentId: string): Promise<Run> {
     const intent = await this.load<Intent>("intents", safeId(resumeIntentId));
+    await this.assertIntentSource(intent);
     if (!intent.resumeOf) throw new Error("resume intent is invalid or consumed");
     const run = await this.run(intent.resumeOf);
     if (!samePath(run.projectRoot, intent.projectRoot)) throw new Error("unrelated run cannot be resumed");
@@ -1430,6 +1558,7 @@ export class LifecycleStore {
     await this.assertFrozenScope(intentId);
     const run = await this.run(intentId); this.phase(run, "implement");
     await assertDocumentationScope(run, commit.head);
+    if (final) await requireFocusedGreen(run);
     const operation = run.commitOperation;
     if (run.targetBranch && (!run.preparedCommit || !operation) && !authorizedRecovery) throw new Error("governed target commits require signed prepared operation ownership");
     if (run.preparedCommit && !operation) throw new Error("signed prepared commit has no operation lease ownership");
@@ -1493,13 +1622,13 @@ export class LifecycleStore {
     if (run.preparedCommit) throw new Error("prepared commit recovery must complete before iteration checks");
     await assertDocumentationScope(run);
     const command = run.policy.commands[scope]; if (!command || !checkpointScope(scope)) throw new Error("iteration check must be a trusted implementation scope");
-    const selected = taskTicketCommand(run, scope, ticketFilter);
+    const selected = await iterationTicket(run, scope, ticketFilter);
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command,
-      () => this.runner(selected.command, run.worktreePath), authority));
+      selected.execute ?? (() => this.runner(selected.command, run.worktreePath)), authority));
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     await assertDocumentationScope(run);
-    const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+    const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.execute ? { outputSha256: digest(result.stdout + "\n" + result.stderr) } : {}), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
     const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
     return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
   }
@@ -1590,6 +1719,7 @@ export class LifecycleStore {
   async prove(intentId: string): Promise<Run> {
     await this.assertFrozenScope(intentId);
     let run = await this.run(intentId);
+    if (run.phase === "implement" || run.phase === "prove") await requireFocusedGreen(run);
     if (isPendingPlanReview(run)) {
       await this.releaseSettledProofProducer(run, digest("worktree-mutation\0" + run.runId));
       if (!this.probe || !run.committedState) throw new Error("HITL requires recorded source proof");
@@ -1770,11 +1900,22 @@ export class LifecycleStore {
     const relative = role && run.policy.artifactPaths![role];
     const priorSha256 = relative ? await optionalHash(run.worktreePath, relative) : null;
     await assertOwner();
-    const startedAt = invocationId ? new Date().toISOString() : undefined;
-    const started = invocationId ? performance.now() : 0;
+    const producer = signedWindowsProducer(run);
+    let signedTicket: SignedWindowsTicket | undefined;
+    if (producer && scope === "ticket") {
+      const build = run.evidence.filter(item => item.proofReceiptVersion === 1 && item.scope === "build").at(-1);
+      const artifact = build?.artifact as ProofArtifact | undefined;
+      if (!build || build.exitCode !== 0 || build.head !== source.head || build.tree !== source.tree ||
+          build.commandSha256 !== digest(run.policy.commands.build) || !artifact || artifact.producedBy !== "build" ||
+          artifact.path !== run.policy.artifactPaths?.build || !inputArtifacts.build || artifact.sha256 !== inputArtifacts.build)
+        throw new Error("The signed Windows package ticket needs a verified build for this exact candidate");
+      signedTicket = { ...producer, buildSha256: inputArtifacts.build };
+    }
+    const startedAt = invocationId || producer ? new Date().toISOString() : undefined;
+    const started = startedAt ? performance.now() : 0;
     const gate = await this.runOutputScope(run, scope, command, () => scope === "release-intent"
       ? checker?.kind === "native" ? this.nativeReleaseIntent(run) : runReleaseIntentChecker(checker!, run.worktreePath, [run.worktreePath, run.projectRoot])
-      : this.runner(command, run.worktreePath), producerAuthority);
+      : this.runner(command, run.worktreePath, signedTicket), producerAuthority);
     const { result } = gate;
     const measurement = startedAt ? {
       stage: "proof" as const, scope, invocationId, startedAt, endedAt: new Date().toISOString(),
@@ -1794,6 +1935,8 @@ export class LifecycleStore {
     await assertOwner();
     const receipt = { scope, commandSha256: digest(command), exitCode: result.exitCode,
       proofReceiptVersion: 1, head: source.head, tree: source.tree, inputArtifacts,
+      ...(producer && measurement ? { timing: { producerId: producer.producerId, startedAt: measurement.startedAt,
+        endedAt: measurement.endedAt, durationMs: Math.ceil(measurement.elapsedMs) } } : {}),
       ...(source.manifest ? { sourceManifest: source.manifest } : {}),
       ...(source.productManifest ? { productManifest: source.productManifest } : {}),
       ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),
@@ -1805,7 +1948,7 @@ export class LifecycleStore {
     const next = await this.update({ ...run,
       ...(result.exitCode === 0 ? {} : { phase: "implement" as const, status: "red" as const }),
       evidence: [...run.evidence, receipt] });
-    if (measurement) await this.observeCheckpointMetrics({ run: next, ...measurement });
+    if (measurement && invocationId) await this.observeCheckpointMetrics({ run: next, ...measurement });
     return { run: next, artifact, storageIssue: gate.storageIssue };
   }
 
@@ -1894,6 +2037,10 @@ export class LifecycleStore {
   private isFrozenPlan(run: Run, relative: string) { return (run.policy.approvedPlans ?? []).some(plan => plan.path.toLowerCase() === relative.replaceAll("\\", "/").toLowerCase()); }
   async assertFrozenScope(intentId: string): Promise<void> {
     const run = await this.run(intentId);
+    await assertInstructionEligible(this.dataRoot, run);
+    await this.assertPlans(run);
+  }
+  private async assertPlans(run: Run) {
     for (const plan of run.policy.approvedPlans ?? []) {
       try {
         const file = await safeArtifact(run.worktreePath, plan.path);
@@ -1960,9 +2107,27 @@ export class LifecycleStore {
   async permitFor(sessionId: string, turnId: string): Promise<ReturnType<LifecycleStore["permit"]> | null> { try { const permit = await this.load<ReturnType<LifecycleStore["permit"]>>("permits", `${sessionId}-${turnId}`), run = await this.run(permit.intentId), active = await this.load<any>("active", sessionId), activationToken = run.activationToken ?? run.operationToken, activated = await this.load<any>(activationToken === run.operationToken ? "begin-activated" : "resume-activated", activationToken); if (run.status === "green" || run.sessionId !== sessionId || run.turnId !== turnId || run.revision !== permit.runRevision || run.operationToken !== permit.operationToken || permit.activationToken !== activationToken || active.operationToken !== activationToken || activated.operationToken !== activationToken) return null; await this.assertSessionLease(run); return permit; } catch { return null; } }
   private permit(run: Run) { return { schemaVersion: 1, sessionId: run.sessionId, turnId: run.turnId, worktreePath: run.worktreePath, phase: run.phase, intentId: run.intentId, runId: run.runId, runRevision: run.revision, operationToken: run.operationToken, activationToken: run.activationToken ?? run.operationToken, sessionLeaseId: run.sessionLeaseId, sessionLeaseToken: run.sessionLeaseToken, frozenPlanPaths: run.policy.approvedPlans?.map(plan => plan.path) ?? [], activated: true }; }
   private phase(run: Run, expected: Run["phase"]) { if (run.phase !== expected) throw new Error(`expected ${expected} phase, found ${run.phase}`); }
-  private async run(id: string): Promise<Run> { const safe = safeId(id), prefix = `${safe}-`; let names: string[] = []; try { names = await readdir(path.join(this.dataRoot, "run-revisions")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } const revisions = names.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match): match is RegExpExecArray => Boolean(match)).map(match => Number(match[1])).sort((a, b) => a - b); if (!revisions.length) { const legacy = await this.load<Run>("runs", safe), normalized = { ...legacy, revision: legacy.revision ?? 0 }; if (normalized.schemaVersion !== 1 || normalized.documentationScope) throw new Error("legacy run cannot inject documentation schema without its audited revision chain"); await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${safe}-0`, normalized); await this.writeRunWatermark(normalized); return normalized; } for (let index = 0; index < revisions.length; index++) if (revisions[index] !== index) throw new Error("signed run revision sequence is not contiguous"); let latest!: Run, previous: Run | undefined; for (const revision of revisions) { latest = await this.load<Run>("run-revisions", `${safe}-${revision}`); if (latest.intentId !== id || latest.revision !== revision || (revision === 0 ? latest.previousRevisionSha256 !== undefined : latest.previousRevisionSha256 !== digest(JSON.stringify(previous)))) throw new Error("signed run revision binding is invalid"); assertRunRevisionTransition(previous, latest); await this.writeRunWatermark(latest); previous = latest; } let watermarkNames: string[] = []; try { watermarkNames = await readdir(path.join(this.dataRoot, "run-watermarks")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } const watermarks = watermarkNames.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match): match is RegExpExecArray => Boolean(match)).map(match => Number(match[1])); if (watermarks.some(revision => revision > latest.revision)) throw new Error("signed run revision tail regressed behind its monotonic watermark"); return latest; }
+  private async run(id: string): Promise<Run> { const safe = safeId(id), prefix = `${safe}-`; let names: string[] = []; try { names = await readdir(path.join(this.dataRoot, "run-revisions")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } const revisions = names.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match): match is RegExpExecArray => Boolean(match)).map(match => Number(match[1])).sort((a, b) => a - b); if (!revisions.length) { const legacy = await this.load<Run>("runs", safe), normalized = { ...legacy, revision: legacy.revision ?? 0 }; if (normalized.schemaVersion !== 1 || normalized.documentationScope) throw new Error("legacy run cannot inject documentation schema without its audited revision chain"); await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${safe}-0`, normalized); await this.writeRunWatermark(normalized); return normalized; } for (let index = 0; index < revisions.length; index++) if (revisions[index] !== index) throw new Error("signed run revision sequence is not contiguous");
+    let latest!: Run, previous: Run | undefined;
+    const missing: Run[] = [];
+    for await (const { revision, run, watermark } of readRunCheckpoints<Run>(this.dataRoot, safe, revisions.length)) {
+      latest = run;
+      if (latest.intentId !== id || latest.revision !== revision ||
+          (revision === 0 ? latest.previousRevisionSha256 !== undefined : latest.previousRevisionSha256 !== digest(JSON.stringify(previous))))
+        throw new Error("signed run revision binding is invalid");
+      assertRunRevisionTransition(previous, latest);
+      if (watermark === undefined) missing.push(latest);
+      else if (JSON.stringify(watermark) !== JSON.stringify(this.runWatermark(latest)))
+        throw new Error("signed authorized checkpoint does not match the existing operation");
+      previous = latest;
+    }
+    for (const run of missing) await this.writeRunWatermark(run);
+    let watermarkNames: string[] = []; try { watermarkNames = await readdir(path.join(this.dataRoot, "run-watermarks")); } catch (error: any) { if (error.code !== "ENOENT") throw error; } const watermarks = watermarkNames.map(name => new RegExp(`^${prefix}([0-9]+)\\.json$`).exec(name)).filter((match): match is RegExpExecArray => Boolean(match)).map(match => Number(match[1])); if (watermarks.some(revision => revision > latest.revision)) throw new Error("signed run revision tail regressed behind its monotonic watermark"); return latest; }
   private async update(run: Run) { const current = await this.run(run.intentId); if (current.revision !== run.revision || current.runId !== run.runId) throw new Error("Captain run changed concurrently; retry from authoritative status"); const { user_request: _context, storage_compaction: _storage, checkpoint: _checkpoint, ...persistedRun } = run; const next = { ...persistedRun, revision: current.revision + 1, previousRevisionSha256: digest(JSON.stringify(current)) }; const stored = await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${run.intentId}-${next.revision}`, next); await this.writeRunWatermark(stored); await this.hooks?.afterRunRevision?.(stored); await this.reconcileRunProjections(await this.run(run.intentId)); return stored; }
-  private async writeRunWatermark(run: Run) { await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", `${run.intentId}-${run.revision}`, { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 }); }
+  private runWatermark(run: Run) { return { schemaVersion: 1, intentId: run.intentId, runId: run.runId, revision: run.revision, runSha256: digest(JSON.stringify(run)), previousRevisionSha256: run.previousRevisionSha256 }; }
+  private async writeRunWatermark(run: Run) {
+    await putAuthorizedOnceExact(this.dataRoot, "run-watermarks", run.intentId + "-" + run.revision, this.runWatermark(run));
+  }
   private async reconcileRunProjections(run: Run) { const latest = await this.run(run.intentId); await this.project("runs", latest.intentId, latest); if (latest.status !== "green" && latest.status !== "paused" && latest.sessionLeaseId && latest.sessionLeaseToken) try { const activated = await this.load<any>("begin-activated", latest.operationToken); if (activated.operationToken === latest.operationToken) { await this.assertSessionLease(latest); await this.project("permits", `${latest.sessionId}-${latest.turnId}`, this.permit(latest)); } } catch (error: any) { if (error.code !== "ENOENT" && !String(error.message).includes("not held")) throw error; } }
   private assertStableRun(previous: Run, current: Run) { assertRunRevisionTransition(previous, current); }
   private async project(bucket: string, id: string, value: unknown) { let failure: unknown; for (let attempt = 0; attempt < 3; attempt++) try { await this.save(bucket, id, value); return; } catch (error) { failure = error; try { if (JSON.stringify(await this.load(bucket, id)) === JSON.stringify(value)) return; } catch {} } throw failure; }

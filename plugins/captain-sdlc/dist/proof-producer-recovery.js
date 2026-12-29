@@ -1,3 +1,4 @@
+import { isCaptainPackageTicket } from "./focused-node-ticket.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
@@ -77,7 +78,7 @@ async function prior(root, bucket, key) {
 // The Captain ticket runner overwrites this TAP path on retry. Archive the exact
 // bytes separately from accepted gate receipts. Other producers retain their own outputs.
 async function archivePartial(root, generation, run) {
-    if (run.policy.commands.ticket !== "npm --prefix plugins/captain-sdlc test")
+    if (!isCaptainPackageTicket(run.policy.commands.ticket))
         return;
     const file = path.resolve(run.worktreePath, "plugins/captain-sdlc/Temp/automation-scratch/package-test.tap");
     let actual;
