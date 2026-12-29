@@ -1,4 +1,4 @@
-import { focusedNodeTicket, requireFocusedGreen } from "./focused-node-ticket.js";
+import { focusedNodeTicket, isCaptainPackageTicket, requireFocusedGreen } from "./focused-node-ticket.js";
 import { isDeepStrictEqual } from "node:util";
 import type { CheckpointGate } from "./metrics/checkpoint-observer.js";
 import { runReleaseIntentChecker, type ReleaseIntentChecker, type NativeCompatibilityDecision } from "./release-intent.js";
@@ -55,7 +55,7 @@ function signedWindowsProducer(run: Run) {
   const scratch = path.resolve(run.worktreePath, "plugins/captain-sdlc/Temp/automation-scratch");
   if (process.platform !== "win32" || run.profile !== "feature" || run.policy.profile !== "feature" ||
       run.visualRequired || run.policy.commit?.mode === "branch_driven" ||
-      commands.build !== prefix + "run build" || commands.ticket !== prefix + "test" ||
+      commands.build !== prefix + "run build" || !isCaptainPackageTicket(commands.ticket) ||
       commands["feature-smoke"] !== prefix + "run smoke" || commands["affected-regression"] !== prefix + "run typecheck" ||
       artifactPaths?.build !== "plugins/captain-sdlc/dist" || artifactPaths.smoke !== "plugins/captain-sdlc/.captain-proof/smoke.json" ||
       !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(producerId) ||
@@ -1222,6 +1222,12 @@ export class LifecycleStore {
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     if (!configured || (command && command !== configured)) throw new Error("red test must use the trusted ticket command");
     if (run.mutationOperation) throw new Error("An authorized worktree operation is in progress. Finish it before running Red.");
+    // A broad package failure has no causal relationship to this change.
+    // Only Red requires a new selector. Green inherits it and proof stays full.
+    if (run.profile === "feature" && run.policy.profile === "feature" && isCaptainPackageTicket(configured) &&
+        !(ticketFilter ?? run.taskTicket?.filter)?.startsWith("node:")) {
+      throw new Error("Captain feature Red needs ticket_filter=node:<file>.test.ts:<exact top-level test title>. Select one failing assertion in plugins/captain-sdlc/tests. The full suite was not started.");
+    }
     const selected = await iterationTicket(run, "ticket", ticketFilter);
     const roots = run.policy.dependencyPreparation?.npmPackageRoots ?? [];
     return this.withOutputProducer(run, async (authority, assertOwner) => {

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, realpathSync, readFileSync } from "node:fs";
+import { mkdirSync, lstatSync, realpathSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,8 +24,8 @@ function signedPackage(env, platform, args) {
     throw new Error("Signed package testing requires a verified feature build, bounded Windows producer and fresh qualification directory");
 }
 
-// Standalone development builds first. Only the governed feature ticket has a
-// preceding signed build and an outer controller responsible for other gates.
+// Standalone npm test builds first. The explicit test:package event follows
+// the separate build gate. Both ticket forms retain signed Windows validation.
 export function testRoute(env, platform, args) {
   if (env.CAPTAIN_SIGNED_WINDOWS_PROGRESS !== undefined) {
     signedPackage(env, platform, args);
@@ -39,6 +39,12 @@ export function testRoute(env, platform, args) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const args = process.argv.slice(2);
+  const prebuilt = process.env.npm_lifecycle_event === "test:package";
+  if (prebuilt) {
+    if (args.shift() !== "--prebuilt" || process.env.CAPTAIN_QUALIFICATION_RECEIPT)
+      throw new Error("The prebuilt package gate cannot launch a nested release qualification");
+    mkdirSync("Temp/automation-scratch", { recursive: true });
+  }
   const route = testRoute(process.env, process.platform, args);
   if (route === "qualification") {
     const { runWindowsQualification } = await import("./windows-qualification-runner.mjs");
@@ -57,7 +63,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       if (r.error) throw r.error;
       return r.status ?? 1;
     };
-    const build = route === "development" ? run([process.env.npm_execpath, "run", "build"]) : 0;
+    const build = !prebuilt && route === "development" ? run([process.env.npm_execpath, "run", "build"]) : 0;
     process.exitCode = build || run(["scripts/package-test-runner.mjs", ...args]);
   }
 }

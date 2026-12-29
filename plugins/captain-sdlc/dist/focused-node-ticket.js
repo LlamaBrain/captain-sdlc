@@ -3,7 +3,12 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 const sha = (value) => createHash("sha256").update(value).digest("hex");
-const trusted = "npm --prefix plugins/captain-sdlc test";
+// Existing signed runs keep the original npm ticket. Newly captured policies
+// use the prebuilt package suite. Never match arbitrary command suffixes.
+export function isCaptainPackageTicket(command) {
+    return command === "npm --prefix plugins/captain-sdlc test" ||
+        command === "npm --prefix plugins/captain-sdlc run test:package";
+}
 // The reporter runs in Node's controller, outside the test subprocess. Never
 // interpret test stdout, an assertion's message or a shell exit as a verdict.
 const reporter = `
@@ -24,7 +29,7 @@ async function identity(run, filter) {
     const match = /^node:([A-Za-z0-9][A-Za-z0-9_-]*\.test\.ts):([A-Za-z0-9][A-Za-z0-9 _.,-]{0,239})$/.exec(filter);
     if (!match || filter.length > 512 || filter !== filter.trim())
         throw new Error("invalid focused Node selector");
-    if (run.profile !== "feature" || run.policy.profile !== "feature" || run.policy.commands.ticket !== trusted)
+    if (run.profile !== "feature" || run.policy.profile !== "feature" || !isCaptainPackageTicket(run.policy.commands.ticket))
         throw new Error("focused Node selectors require the trusted Captain feature ticket");
     const [, file, title] = match;
     const cwd = path.join(run.worktreePath, "plugins/captain-sdlc");
@@ -34,7 +39,7 @@ async function identity(run, filter) {
         throw new Error("focused Node test must be a regular file inside its owned worktree");
     const args = ["--import", "tsx", "--test", "--test-timeout=60000", "--test-name-pattern=^" + title.replaceAll(".", "\\.") + "$", test];
     const command = JSON.stringify({ node: process.execPath, args, reporterSha256: sha(reporter), testSha256: sha(await readFile(test)) });
-    const binding = { filter, command, commandSha256: sha(command), policyCommandSha256: sha(trusted) };
+    const binding = { filter, command, commandSha256: sha(command), policyCommandSha256: sha(run.policy.commands.ticket) };
     const prior = run.taskTicket;
     if (prior && (prior.filter !== filter || prior.command !== command || prior.commandSha256 !== binding.commandSha256 || prior.policyCommandSha256 !== binding.policyCommandSha256))
         throw new Error("focused Node test or bound immutable selector changed");

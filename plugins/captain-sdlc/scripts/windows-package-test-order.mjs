@@ -12,7 +12,12 @@ const reportPath = "Temp/automation-scratch/package-test.tap";
 // Windows 82573eb29bf34d1380cb20dce32337dcd4b681ab, 16 workers.
 // Qualification report SHA-256 90657a90ed238cbc141681d83468048b919be4fc3183193b9c20117106efe15a
 // Timing evidence only (two failures). Observed worker duration per file in ms.
+// Review fixtures measured separately on Windows use conservative estimates
+// for parallel Git, hook and npm startup until the next complete timing sample.
 const durationMs = new Map([
+  ["focused-node-ticket.test.ts", 58000],
+  ["pre-release-plan.test.ts", 190000],
+  ["scoped-receipts.test.ts", 78000],
   ["adapter-fluidity.test.ts", 10997],
   ["aith-task-evidence.test.ts", 250],
   ["authority-generation.test.ts", 1164],
@@ -130,7 +135,7 @@ const durationMs = new Map([
   ["metrics-usage-adapters.test.ts", 651],
   ["native-issue-authorization.test.ts", 444],
   ["native-release-intent.test.ts", 75672],
-  ["npm-qualification.test.ts", 231],
+  ["npm-qualification.test.ts", 105000],
   ["opencode.test.ts", 376],
   ["ordinary-retirement-startup.test.ts", 202659],
   ["ordinary-storage-assessment.test.ts", 21178],
@@ -143,7 +148,7 @@ const durationMs = new Map([
   ["project-membership-binding.test.ts", 486],
   ["project-membership-github.test.ts", 300],
   ["project-membership.test.ts", 723],
-  ["proof-source-repair.test.ts", 200752],
+  ["proof-source-repair.test.ts", 312000],
   ["reconciliation-startup.test.ts", 6353],
   ["recovery-inventory.test.ts", 804],
   ["reference-archive.test.ts", 36808],
@@ -185,7 +190,7 @@ const durationMs = new Map([
   ["topic-ref-retirement.test.ts", 14325],
   ["transaction-inputs.test.ts", 2375],
   ["user-authorization.test.ts", 14945],
-  ["user-request-hook.test.ts", 123854],
+  ["user-request-hook.test.ts", 355000],
   ["user-request-integration.test.ts", 18435],
   ["user-request-order-integration.test.ts", 5298],
   ["user-request-source-integration.test.ts", 8401],

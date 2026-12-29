@@ -63,6 +63,7 @@ export type UserRequestStatus = {
 };
 /** Remove examples and quoted material before classifying the user's own instruction. */
 export declare function objectiveCandidates(prompt: string): string[];
+export declare function requestsTaskRestart(prompt: string): boolean;
 export declare function requestsTaskCancellation(prompt: string): boolean;
 export declare function requestsTaskContinuation(prompt: string): boolean;
 /** Persist original user evidence. The caller authenticates task ownership and resume links. */

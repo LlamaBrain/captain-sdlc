@@ -582,12 +582,12 @@ export class MergeWorkflowStore {
                         const planReference = digest(record.lfs_fast_forward);
                         const authorize = async () => {
                             await assertAuthority();
-                            await this.assertLocalBackConsent(record);
                             const current = await this.read(record.merge_id);
                             if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference ||
                                 digest(this.assertRetirementAuthorization(current)) !== digest(retirement_authorization)) {
                                 throw new Error("signed Git LFS fast-forward authority changed");
                             }
+                            await this.assertLocalBackConsent(record);
                         };
                         await applyLfsFastForward(plan, git, authorize, phase => this.fastForwardCheckpoint(phase), () => this.validateLfsFastForwardInputs(record, plan));
                         await this.assertReady(record, true);
@@ -620,8 +620,13 @@ export class MergeWorkflowStore {
                         record = await this.update({ ...record, state: "integrating", retirement_authorization, lfs_fast_forward: { id, sha256: digest(plan) } }, assertAuthority);
                         await this.fastForwardCheckpoint("prepared");
                         const planReference = digest(record.lfs_fast_forward);
-                        const authorize = async () => { await assertAuthority(); await this.assertLocalBackConsent(record); const current = await this.read(record.merge_id); if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference)
-                            throw new Error("signed Git LFS fast-forward authority changed"); };
+                        const authorize = async () => {
+                            await assertAuthority();
+                            const current = await this.read(record.merge_id);
+                            if (current.state !== "integrating" || digest(current.lfs_fast_forward) !== planReference)
+                                throw new Error("signed Git LFS fast-forward authority changed");
+                            await this.assertLocalBackConsent(record);
+                        };
                         const validateInputs = async () => this.validateLfsFastForwardInputs(record, plan);
                         await applyLfsFastForward(plan, git, authorize, phase => this.fastForwardCheckpoint(phase), validateInputs);
                         await this.assertReady(record, true);
@@ -630,8 +635,8 @@ export class MergeWorkflowStore {
                     }
                     record = await this.update({ ...record, state: "integrating", retirement_authorization }, assertAuthority);
                     await this.assertReady(record);
-                    await this.assertLocalBackConsent(record);
                     await assertAuthority();
+                    await this.assertLocalBackConsent(record);
                     // git() isolates hooks, external configuration, filters and ambient Git redirection.
                     await git(["merge", "--ff-only", sourceHead], record.target_worktree);
                     await this.assertReady(record, true);

@@ -240,3 +240,12 @@ The controller runs the existing signed commands once. Build establishes the art
 The 25-minute diagnostic and 30-minute deadline include signed closeout. On an independent gate failure use the authenticated failed report and `--retry` with a new output file. Leave interrupted signed operations for Captain's normal recovery. The controller never restarts them. Historical and pre-release contracts cannot be converted into feature evidence. Use standalone qualification when the exact feature contract is unavailable.
 
 Windows builds select Roslyn from the local .NET SDK and keep the .NET Framework 4 runtime references. Use the same SDK for staging and proof. Both executables must reproduce byte for byte. A changed compiler or executable invalidates the package comparison. Never substitute a partial package digest.
+
+## Pre-release proof
+
+For new runs the committed policy executes build, the prebuilt package suite,
+feature smoke, typecheck and merge smoke once each. Standalone `npm test`
+still builds first. The two merge probes write to
+`Temp/automation-scratch/merge/.captain-proof` so a retry preserves the
+feature smoke receipt. Reuse earlier proof only when the signed inputs and
+artifact hashes still match. Preserve the commands of existing signed runs.

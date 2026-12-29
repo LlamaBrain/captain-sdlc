@@ -589,7 +589,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.25.8" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.25.9" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -723,7 +723,7 @@ const iterationTicketFilter = z.string().min(1).max(512)
   .regex(/^(?:[A-Za-z_][A-Za-z0-9_.]*|node:[A-Za-z0-9][A-Za-z0-9_-]*\.test\.ts:[A-Za-z0-9][A-Za-z0-9 _.,-]{0,239})$/)
   .describe("LOW PowerShell selector or feature node:file.test.ts:exact test title. The signed policy selects the runner.")
   .optional();
-server.registerTool("captain_record_red", { description: "Run the trusted ticket test and require it to fail before implementation.", inputSchema: { intent_id: z.string(), ticket_filter: iterationTicketFilter } }, async ({ intent_id, ticket_filter }) => guarded(() => store.recordRed(intent_id, undefined, ticket_filter)));
+server.registerTool("captain_record_red", { description: "Run the trusted ticket test and require it to fail before implementation. Captain feature work requires ticket_filter=node:<file>.test.ts:<exact top-level test title>. Green reuses this selection.", inputSchema: { intent_id: z.string(), ticket_filter: iterationTicketFilter } }, async ({ intent_id, ticket_filter }) => guarded(() => store.recordRed(intent_id, undefined, ticket_filter)));
 server.registerTool("captain_run_check", { description: "Run a trusted ticket/smoke/regression check during the implementation loop.", inputSchema: { intent_id: z.string(), scope: z.enum(["ticket", "feature-smoke", "affected-regression"]), ticket_filter: iterationTicketFilter } }, async ({ intent_id, scope, ticket_filter }) => guarded(() => store.runCheck(intent_id, scope, ticket_filter)));
 server.registerTool("captain_verify_checkpoint", {
   description: "Verify the exact signed local checkpoint with a captured trusted check. An eligible checkpoint continues the existing authorized draft publication workflow. Full proof, review and integration still require their own gates.",

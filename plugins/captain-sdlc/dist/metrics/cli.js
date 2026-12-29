@@ -4978,6 +4978,14 @@ var init_bookkeeping = __esm({
   }
 });
 
+// src/receipt-index.ts
+var init_receipt_index = __esm({
+  "src/receipt-index.ts"() {
+    "use strict";
+    init_authority();
+  }
+});
+
 // src/intent-display.ts
 var init_intent_display = __esm({
   "src/intent-display.ts"() {
@@ -5948,6 +5956,7 @@ var init_user_request_source = __esm({
 var init_user_authorization = __esm({
   "src/user-authorization.ts"() {
     "use strict";
+    init_receipt_index();
     init_authority();
     init_user_request_source();
     init_workspace();
@@ -5968,6 +5977,7 @@ var init_user_request = __esm({
   "src/user-request.ts"() {
     "use strict";
     init_user_authorization();
+    init_receipt_index();
     init_intent();
     init_authority();
     init_workspace();

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { publishReceipts, scopedReceiptIds } from "./receipt-index.js";
 import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorized, readAuthorizedBatchReadOnly, readAuthorizedReadOnly } from "./authority.js";
 import { readUserRequestSource } from "./user-request-source.js";
@@ -138,7 +138,8 @@ export function parseUserAuthorizations(prompt) {
             continue;
         const text = quote.replace(/\bdon\u2019t\b/gi, "don't").replace(/[.!]+$/, "").replace(/^(?:please\s+|go ahead and\s+)/i, "");
         const negative = /^(?:do not|don't|stop|cancel|revoke)\s+/i.test(text);
-        const action = negative ? text.replace(/^(?:do not|don't|stop|cancel|revoke)\s+(?:the\s+)?/i, "") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
+        // A gerund is actionable only under a withdrawal. Preserve the signed quote and exact branch pair.
+        const action = negative ? text.replace(/^(?:do not|don't|stop|cancel|revoke)\s+(?:the\s+)?/i, "").replace(/^merging\b/i, "merge") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
         const decision = negative ? "revoke" : "approve";
         if (/^(?:stop|cancel)(?:\s+(?:all |the |this )?(?:work|task|implementation))?$/i.test(text)) {
             for (const operation of ["implement", "resume", "commit", "merge"])
@@ -246,12 +247,34 @@ async function associatedIntent(data, receipt) {
         return undefined;
     }
 }
+const authorizations = "user-authorizations";
+const scopeKey = (owner, id, operation, target) => hash([owner, id, operation ?? "*", target === undefined ? [] : [target]]);
+async function receiptScopes(data, receipt) {
+    const intentId = await associatedIntent(data, receipt);
+    const keys = (owner, id) => [scopeKey(owner, id),
+        scopeKey(owner, id, receipt.operation), scopeKey(owner, id, receipt.operation, receipt.targetBranch ?? null)];
+    return [...keys("session", receipt.sessionId), ...(intentId ? keys("intent", intentId) : []),
+        ...(receipt.externalRetirement ? [externalSelectionKey(receipt.externalRetirement)] : [])];
+}
+function queryScopes(query) {
+    if (query.externalRetirement)
+        return [externalSelectionKey(query.externalRetirement)];
+    const keys = (owner, id) => query.operation && query.targetBranch
+        ? [scopeKey(owner, id, query.operation, query.targetBranch), scopeKey(owner, id, query.operation, null)]
+        : [scopeKey(owner, id, query.operation)];
+    if (!query.intentId)
+        return keys("session", query.sessionId);
+    return [...keys("intent", query.intentId), ...(query.issueProgressDigest ? keys("session", query.sessionId) : [])];
+}
 export async function recordUserAuthorizations(data, input) {
     const events = parseUserAuthorizations(input.prompt);
     if (!events.length)
         return [];
     if (!input.sessionId || !input.turnId)
         throw new Error("User authorization needs its source session and turn");
+    return publishReceipts(data, authorizations, receipt => receiptScopes(data, receipt), append => publishAuthorizations(data, input, events, append));
+}
+async function publishAuthorizations(data, input, events, append) {
     const scope = await repositoryScope(input.projectRoot), receipts = [];
     const sourceId = input.sourceRequestId ?? input.supplementId;
     let instruction = {};
@@ -282,7 +305,7 @@ export async function recordUserAuthorizations(data, input) {
             if (!prior.intentId && input.intentId) {
                 // The prompt can arrive before intake resolves the task. A one-time signed
                 // association preserves the original unbound receipt and prevents retargeting.
-                await putAuthorizedOnceExact(data, "authorization-tasks", source.id, {
+                await append(data, "authorization-tasks", source.id, {
                     sourceId: source.id, commonGitDir: scope.commonGitDir, intentId: input.intentId,
                 });
             }
@@ -310,7 +333,7 @@ export async function recordUserAuthorizations(data, input) {
         }
         const receipt = { schemaVersion: 1, id, ...binding, recordedAt };
         try {
-            receipts.push(await putAuthorizedOnceExact(data, "user-authorizations", id, receipt));
+            receipts.push(await append(data, "user-authorizations", id, receipt));
         }
         catch (error) {
             // A simultaneous replay may have published the same user event first.
@@ -330,18 +353,11 @@ export async function userAuthorizationStatus(data, query) {
         query.operation !== "publish-issue-progress" || !query.intentId || !query.sessionId || query.externalRetirement)) {
         throw new Error("Exact issue progress lookup requires the digest, recorded intent and owning session");
     }
-    let names;
-    try {
-        names = await readdir(path.join(data, "user-authorizations"));
-    }
-    catch (error) {
-        if (error.code === "ENOENT")
-            return { receipts: [], guidance };
-        throw error;
-    }
+    const ids = await scopedReceiptIds(data, authorizations, queryScopes(query));
+    if (!ids.length)
+        return { receipts: [], guidance };
     const scope = await repositoryScope(query.projectRoot), receipts = [];
     const ambientVetoes = [];
-    const ids = names.filter(value => /^[a-f0-9]{64}\.json$/.test(value)).map(name => name.slice(0, -5));
     for await (const { id: storedId, payload: receipt } of readAuthorizedBatchReadOnly(data, "user-authorizations", ids)) {
         if (receipt.schemaVersion !== 1 || pathKey(receipt.commonGitDir) !== pathKey(scope.commonGitDir))
             continue;

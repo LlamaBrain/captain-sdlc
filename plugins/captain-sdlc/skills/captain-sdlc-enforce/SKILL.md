@@ -144,6 +144,12 @@ Keep one task in its existing worktree across turns, models and sessions. Use th
 adapter's structured target branch for a requested branch; verify the returned branch and
 base before editing. Never silently fall back to the current branch.
 
+After a user stop, "Resume the task" or "Restart this task" restores the uniquely
+identified task. "Continue" and "I approve" alone preserve the stop. Task resumption
+leaves Git restrictions in force. Before Merge Back, check the latest signed decision
+for the actual source and target, including generic and targeted withdrawals.
+Preserve the ready Prep if the user withdraws permission.
+
 Ordinary human wording to resume is sufficient. Resolve a unique task in the same repository
 through signed status/handoff, then use the adapter's resume action/task ID or resume_of.
 The human need not reproduce an intent token. Ambiguous tasks require clarification;
@@ -221,7 +227,7 @@ repository root. Keep durable evidence, policy and handoffs in their documented 
 1. Call `captain_begin_implementation` with the intent id, exact objective, repository root, and the repository task id when the trusted commit policy requires a task trailer. Profile and visual requirements come from trusted policy, not caller input.
 2. Switch all implementation work to the canonical worktree returned by Captain.
 3. Write the ticket test first, then call `captain_record_red`. The trusted ticket command must fail for the expected missing behavior.
-For Captain feature work using the captured `npm --prefix plugins/captain-sdlc test` ticket, pass `ticket_filter` such as `node:policy.test.ts:denies a Git push` to `captain_record_red`. Use a regular file in the package tests directory and one exact top-level test title. Captain binds the file bytes, command and title. Only a matching assertion failure establishes Red. Use `captain_run_check` with scope `ticket` for Green. Keep the selected test unchanged. A missing test, infrastructure error, timeout or unrelated failure cannot count. This selection never narrows final proof.
+For Captain feature work, both the original npm test ticket and the prebuilt package ticket require a selector before Red. Pass `ticket_filter` such as `node:policy.test.ts:denies a Git push` to `captain_record_red`. Use a regular file in the package tests directory and one exact top-level test title. Captain binds the file bytes, command and title. Only a matching assertion failure establishes Red. Use `captain_run_check` with scope `ticket` for Green. Keep the selected test unchanged. A missing test, infrastructure error, timeout or unrelated failure cannot count. This selection never narrows final proof.
 
 For a LOW run whose captured ticket selects an unrelated Unity fixture, pass the
 smallest task-relevant class or method as `ticket_filter` to `captain_record_red`.

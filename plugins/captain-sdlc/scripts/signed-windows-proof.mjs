@@ -8,27 +8,32 @@ import { authorityRoot } from "./hook-control.mjs";
 
 const prefix = "npm --prefix plugins/captain-sdlc ";
 export const signedCommands = Object.freeze({
-  build: prefix + "run build", ticket: prefix + "test",
+  build: prefix + "run build", ticket: prefix + "run test:package",
   "feature-smoke": prefix + "run smoke", "affected-regression": prefix + "run typecheck",
 });
 const stages = {build:"build", ticket:"test:package", "feature-smoke":"smoke", "affected-regression":"typecheck"};
 
+// Old feature tasks captured npm test. Verify against that exact command
+// without rewriting the policy or exchanging receipts between the two forms.
 function validateSelection(run, {head,tree,intentId}) {
+  const commands = run.policy.commands.ticket === prefix + "test"
+    ? { ...signedCommands, ticket: prefix + "test" } : signedCommands;
   if (!intentId || run.intentId !== intentId || run.profile !== "feature" || run.policy.profile !== "feature" ||
       run.committedState?.head !== head || run.committedState?.tree !== tree || run.visualRequired ||
-      Object.entries(signedCommands).some(([k,v])=>run.policy.commands[k]!==v))
+      Object.entries(commands).some(([k,v])=>run.policy.commands[k]!==v))
     throw new Error("A signed Windows proof needs the exact Captain feature policy, intent and candidate");
+  return commands;
 }
 
 export function validateSignedGates(run, expected) {
-  validateSelection(run,expected);
+  const commands = validateSelection(run,expected);
   const {head,tree,producerId}=expected;
   const last=run.evidence.findLast(entry => !["target_lease_released","session_lease_released"].includes(entry.kind));
   if (run.phase !== "complete" || run.status !== "green" || last?.kind !== "proof_passed" ||
       last.head !== head || last.tree !== tree || !producerId)
     throw new Error("Signed feature proof has not completed on this tree");
   const result={};
-  for (const [scope,command] of Object.entries(signedCommands)) {
+  for (const [scope,command] of Object.entries(commands)) {
     const matches=run.evidence.filter(e=>e.scope===scope && e.timing?.producerId===producerId);
     const receipt=matches[0];
     if (matches.length!==1 || receipt.proofReceiptVersion!==1 || receipt.kind!==undefined ||

@@ -1,9 +1,10 @@
-import { directInstructionLines } from "./user-authorization.js";
+import { directInstructionLines, parseUserAuthorizations } from "./user-authorization.js";
 import { createHash } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { publishReceipts, scopedReceiptIds } from "./receipt-index.js";
 import path from "node:path";
 import { shortImplementationScope } from "./intent.js";
-import { putAuthorizedOnceExact, readAuthorizedBatchReadOnly, readAuthorizedReadOnly } from "./authority.js";
+import { readAuthorizedBatchReadOnly, readAuthorizedReadOnly } from "./authority.js";
+import { stat } from "node:fs/promises";
 import { git } from "./workspace.js";
 const bucket = "user-requests";
 const guidance = "Use the original objective and expressed consent to continue the same task without asking again. "
@@ -50,6 +51,13 @@ const explicitApproval = /^(?:(?:i\s+)?(?:approve|authorize)(?:\s+(?:it|this|thi
 const revocation = /^(?:(?:please\s+)?(?:stop|cancel)\s+(?:it|this|that|working|(?:(?:all|the|this) )?(?:task|work|implementation))\b|(?:i\s+)?revoke\s+(?:the\s+)?(?:approval|consent|authorization)\b|(?:do not|don't)\s+(?:(?:continue|resume|proceed)\b|do\s+(?:it|that|this task|the task|the same task)\b))/i;
 const operationRestriction = /^(?:please\s+)?(?:(?:do not|don't|stop|cancel)\s+(?:(?:do|perform)\s+(?:a|the)\s+)?|(?:i\s+)?revoke\s+(?:the\s+)?)(commit(?:ting)?|merg(?:e|ing)|push(?:ing)?|publish(?:ing)?)\b/i;
 const explicitAgain = /^(?:(?:please\s+)?restart (?:this task|the task|the same task)[.!]*$|(?:(?:please\s+)?(?:do|perform|execute|resume)\s+(?:it|this task|the task|the same task)\s+again)[.!]*$)/i;
+// A bare acknowledgement can confirm ongoing work but cannot undo a Stop.
+export function requestsTaskRestart(prompt) {
+    const lines = objectiveCandidates(prompt).map(cleanLine).filter(Boolean);
+    return lines.length === 1 && (explicitAgain.test(lines[0])
+        || /^(?:please\s+)?resume (?:this task|the task|the same task)[.!]*$/i.test(lines[0])
+        || /^(?:i\s+)?(?:approve|authorize)\s+(?:this|the)\s+task(?:\s+again)?[.!]*$/i.test(lines[0]));
+}
 function soleOperation(lines) {
     const meaningful = lines.map(cleanLine).filter(Boolean);
     if (meaningful.length !== 1 || /\b(?:and|then|also)\s+(?:do|fix|repair|implement|build|run|verify|test|commit|merge|push|publish)\b/i.test(meaningful[0]))
@@ -59,6 +67,19 @@ function soleOperation(lines) {
 const baseOperation = (value) => value.toLowerCase().replace(/committing$/, "commit").replace(/merging$/, "merge").replace(/pushing$/, "push").replace(/publishing$/, "publish");
 const discussion = /^(?:if\b|when i (?:say|ask)\b|one idea\b|it (?:would|could|might)\b|explain\b|what\b|why\b|should\b|for discussion\b|hypothetically\b)/i;
 const cleanLine = (line) => line.trim().replace(/\bdon\u2019t\b/gi, "don't").replace(/^(?:[-*+]\s+|[0-9]+[.)]\s+)/, "");
+// A restriction on one source/target cannot revoke a different explicit pair.
+// A generic withdrawal still applies when either side omits the binding.
+function restrictsObjective(objective, operation, line) {
+    const match = operationRestriction.exec(line);
+    if (!match || baseOperation(match[1]) !== operation)
+        return false;
+    if (operation !== "merge")
+        return true;
+    const grant = parseUserAuthorizations(objective.join("\n")).find(item => item.operation === "merge" && item.decision === "approve");
+    const veto = parseUserAuthorizations(line).find(item => item.operation === "merge" && item.decision === "revoke");
+    return !(grant?.targetBranch && veto?.targetBranch && grant.targetBranch !== veto.targetBranch) &&
+        !(grant?.requestedSourceBranch && veto?.requestedSourceBranch && grant.requestedSourceBranch !== veto.requestedSourceBranch);
+}
 export function requestsTaskCancellation(prompt) {
     return objectiveCandidates(prompt).map(cleanLine).some(line => revocation.test(line) || /^(?:please\s+)?(?:stop|cancel)[.!]*$/i.test(line));
 }
@@ -83,9 +104,10 @@ function classify(input, candidates, history) {
     const repair = meaningful.some(line => /^(?:please\s+)?(?:fix|repair|implement)\s+\S/i.test(line) && !line.endsWith("?"));
     if (restrictions.length && !repair) {
         const operation = original && soleOperation(original.objectiveLines);
-        return { decision: operation && restrictions.some(match => baseOperation(match[1]) === operation) ? "revoked" : "unclear", ...inherited };
+        return { decision: operation && restrictions.some(match => restrictsObjective(original.objectiveLines, operation, match.input)) ? "revoked" : "unclear", ...inherited };
     }
-    const approval = meaningful.length === 1 && (explicitApproval.test(meaningful[0]) || explicitAgain.test(meaningful[0]));
+    const approval = prior?.decision === "revoked" ? requestsTaskRestart(input.prompt)
+        : meaningful.length === 1 && (explicitApproval.test(meaningful[0]) || explicitAgain.test(meaningful[0]));
     const continuing = meaningful.length === 1 && continuation.test(meaningful[0]);
     if (approval || continuing) {
         const targetMatches = input.targetBranch === undefined || input.targetBranch === inherited.targetBranch;
@@ -109,19 +131,18 @@ function effective(receipts) {
     let current;
     const defining = receipts.find(receipt => receipt.objectiveLines.length > 0), operation = defining && soleOperation(defining.objectiveLines);
     for (const receipt of receipts) {
-        const restriction = operation && objectiveCandidates(receipt.originalText).map(cleanLine).some(line => {
-            const match = operationRestriction.exec(line);
-            return match && baseOperation(match[1]) === operation;
-        });
+        const restriction = operation && objectiveCandidates(receipt.originalText).map(cleanLine)
+            .some(line => restrictsObjective(defining.objectiveLines, operation, line));
         const meaningful = objectiveCandidates(receipt.originalText).map(cleanLine).filter(Boolean);
         const reapproval = defining && receipts.indexOf(receipt) >= receipts.indexOf(defining)
-            && meaningful.length === 1 && (explicitApproval.test(meaningful[0]) || explicitAgain.test(meaningful[0]))
+            && (current?.decision === "revoked" ? requestsTaskRestart(receipt.originalText)
+                : meaningful.length === 1 && (explicitApproval.test(meaningful[0]) || explicitAgain.test(meaningful[0])))
             && (receipt.requestedTargetBranch === undefined || receipt.requestedTargetBranch === defining.targetBranch);
         // Recollect a literal later approval after delayed baseline publication, without rewriting its signed receipt.
         const candidate = restriction ? { ...receipt, decision: "revoked" }
             : reapproval ? { ...receipt, decision: "expressed", basis: "explicit_approval" } : receipt;
         // A supporting request captured before a delayed Stop receipt cannot become implicit reapproval.
-        if (current?.decision === "revoked" && candidate.decision === "expressed" && candidate.basis !== "explicit_approval")
+        if (current?.decision === "revoked" && candidate.decision === "expressed" && !reapproval)
             continue;
         if (candidate.decision !== "unclear" || !current)
             current = candidate;
@@ -145,21 +166,13 @@ function assertReceipt(receipt, id) {
         throw new Error("signed user request source or task binding is invalid");
     }
 }
+const requestScopes = (receipt) => [hash(receipt.intentId)];
 async function readReceipts(data, intentId) {
-    let names;
-    try {
-        names = await readdir(path.join(data, bucket));
-    }
-    catch (error) {
-        if (error.code === "ENOENT")
-            return [];
-        throw error;
-    }
     const receipts = [];
-    const ids = names.filter(value => /^[a-f0-9]{64}\.json$/.test(value)).map(name => name.slice(0, -5));
+    const ids = await scopedReceiptIds(data, bucket, [hash(intentId)]);
     for await (const { id, payload: receipt } of readAuthorizedBatchReadOnly(data, bucket, ids)) {
         assertReceipt(receipt, id);
-        if (intentId === undefined || receipt.intentId === intentId)
+        if (receipt.intentId === intentId)
             receipts.push(receipt);
     }
     receipts.sort((left, right) => sourceTime(left) - sourceTime(right)
@@ -185,13 +198,23 @@ export async function recordUserRequest(data, input) {
         prompt: input.prompt, taskId: input.taskId ?? null, targetBranch: input.targetBranch ?? null, requestKind: input.requestKind ?? null, sourceRecordedAt: input.sourceRecordedAt ?? null });
     const id = hash(sourceIdentity(input));
     return serialized(pathKey(data) + "\0" + pathKey(scope.commonGitDir) + "\0" + input.intentId, async () => {
-        const all = await readReceipts(data), existing = all.find(receipt => receipt.id === id);
+        const [receipt] = await publishReceipts(data, bucket, requestScopes, async (append) => [await publish(append)]);
+        return receipt;
+    });
+    async function publish(append) {
+        const exists = await stat(path.join(data, bucket, id + ".json")).catch(error => {
+            if (error.code === "ENOENT" && error.path === path.join(data, bucket, id + ".json"))
+                return;
+            throw error;
+        });
+        const existing = exists && await readAuthorizedReadOnly(data, bucket, id);
         if (existing) {
+            assertReceipt(existing, id);
             if (existing.inputSha256 !== inputSha256)
                 throw new Error("User request source event is immutable and does not match the existing binding");
             return existing;
         }
-        const history = all.filter(receipt => receipt.intentId === input.intentId && pathKey(receipt.commonGitDir) === pathKey(scope.commonGitDir));
+        const history = (await readReceipts(data, input.intentId)).filter(receipt => pathKey(receipt.commonGitDir) === pathKey(scope.commonGitDir));
         const recordedAt = new Date().toISOString(), eventTime = Date.parse(input.sourceRecordedAt ?? recordedAt);
         // Publication can be delayed; classify against the authenticated source event's actual preceding history.
         const atSource = history.filter(receipt => sourceTime(receipt) <= eventTime);
@@ -209,7 +232,7 @@ export async function recordUserRequest(data, input) {
             recordedAt, ...(input.sourceRecordedAt !== undefined ? { sourceRecordedAt: input.sourceRecordedAt } : {}),
         };
         try {
-            return await putAuthorizedOnceExact(data, bucket, id, receipt);
+            return await append(data, bucket, id, receipt);
         }
         catch (error) {
             // Only replay this exact source event; never adopt another task's receipt.
@@ -219,7 +242,7 @@ export async function recordUserRequest(data, input) {
                 throw error;
             return published;
         }
-    });
+    }
 }
 /** Recollect authenticated existing receipts without creating keys or modifying evidence. */
 export async function userRequestStatus(data, query) {

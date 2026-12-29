@@ -8,7 +8,6 @@ import { promisify } from "node:util";
 import { parseUserAuthorizations, recordUserAuthorizations, userAuthorizationStatus } from "../src/user-authorization.js";
 import { recordPromptSubmission } from "../src/user-request-source.js";
 
-import { recordUserAuthorizations } from "../src/user-authorization.js";
 import { MergeWorkflowStore } from "../src/merge-workflow.js";
 import { commit, fixture, git, ok } from "./fixtures/merge-workflow.js";
 
@@ -68,28 +67,61 @@ test("same-turn consent, cancellation and resumption preserve order and never re
   assert.deepEqual((await userAuthorizationStatus(data, { ...selection, sourceBranch: "feature/topic" })).receipts, [entry]);
 });
 
-test("local Merge Back honors same-turn revocation and exact reapproval without rerunning Prep", async t => {
+test("DF-035 local Merge Back honors same-turn revocation and exact reapproval without rerunning Prep", async t => {
   const f = await fixture();
   t.after(() => rm(f.container, { recursive:true, force:true }));
   let gates = 0;
   const store = new MergeWorkflowStore(f.data, async () => { gates++; return ok; });
   await commit(f.source, "work.txt", "task");
   const previous = await git(f.target, "rev-parse", "HEAD");
-  const prep = await store.prep(f.args);
+  await git(f.target,"branch","-m","dev");
+  const prep = await store.prep({...f.args,target_branch:"dev"});
   const back = { merge_id: prep.merge_id, session_id: f.args.session_id };
   const capture = async (prompt: string) => {
     const input = { projectRoot:f.source, sessionId:f.args.session_id, turnId:"same", source:"UserPromptSubmit" as const, prompt };
     const { source } = await recordPromptSubmission(f.data, input);
     await recordUserAuthorizations(f.data, { ...input, sourceRequestId:source.id });
   };
-  await capture("Merge task into main");
+  await capture("Merge into dev");
+  await capture("Stop merging into dev.");
+  await capture("Merge into main");
+  await assert.rejects(store.back(back), /revoked/i);
+  assert.equal((await store.status(back)).state,"ready");
+  assert.equal(await git(f.target,"rev-parse","HEAD"),previous);
+  await capture("Merge task into dev");
   await capture("Do not merge");
-  await capture("Merge unrelated into main");
+  await capture("Merge unrelated into dev");
   await assert.rejects(store.back(back), /revoked/i);
   assert.equal(await git(f.target, "rev-parse", "HEAD"), previous);
-  await capture("Please merge task into main");
+  await capture("Please merge task into dev");
   assert.equal((await store.back(back)).state, "merged");
   await capture("Stop merge back");
   assert.equal((await store.back(back)).state, "merged");
   assert.equal(gates, 1);
+});
+
+test("DF-035 targeted merge withdrawal only applies to the named target, including replay", () => {
+  assert.deepEqual(parseUserAuthorizations("Merge into dev\nStop merging into dev.").map(x=>[x.targetBranch,x.decision]),
+    [["dev","approve"],["dev","revoke"]]);
+  assert.deepEqual(parseUserAuthorizations("Stop merging task into dev.").map(x=>[x.requestedSourceBranch,x.targetBranch,x.decision]),
+    [["task","dev","revoke"]]);
+  assert.deepEqual(parseUserAuthorizations("Merging into dev."), []);
+  assert.deepEqual(parseUserAuthorizations("Example: Stop merging into dev."), []);
+});
+
+test("DF-035 withdrawing a distinct named target leaves the other merge task intact",async t=>{
+  const directory=await mkdtemp(path.join(tmpdir(),"merge-task-"));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const projectRoot=path.join(directory,"repo"),data=path.join(directory,"authority");
+  await promisify(execFile)("git",["init","-b","topic",projectRoot],{windowsHide:true});
+  const {recordUserRequest,userRequestStatus}=await import("../src/user-request.js");
+  const task={projectRoot,intentId:"intent-topic",sessionId:"owner"};
+  async function capture(prompt:string,turnId:string) {
+    await recordUserRequest(data,{...task,turnId,sourceIntentId:turnId,source:"UserPromptSubmit",prompt});
+    return (await userRequestStatus(data,task)).status;
+  }
+  assert.equal(await capture("Merge topic into main","one"),"expressed");
+  assert.equal(await capture("Stop merging into dev.","two"),"expressed");
+  assert.equal(await capture("Stop merging unrelated into main.","three"),"expressed");
+  assert.equal(await capture("Stop merging into main.","four"),"revoked");
 });

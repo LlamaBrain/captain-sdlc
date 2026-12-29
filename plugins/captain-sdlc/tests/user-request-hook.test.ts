@@ -620,3 +620,108 @@ test("hosted intake gap binds scope and withdrawal arriving before issuance to t
   await assert.rejects(captainIssueIntent(f.store,{ session_id:"owner",turn_id:"live",project_root:f.projectRoot,
     source_request_id:source.id,action:"start",hosted_base:issue.hosted_base,prompt:amendment },f.data,"mcp"), /already extends/);
 });
+
+async function reviewClient(data:string) {
+  const {Client}=await import("@modelcontextprotocol/sdk/client/index.js");
+  const {StdioClientTransport}=await import("@modelcontextprotocol/sdk/client/stdio.js");
+  const client=new Client({name:"supplement-review",version:"1"});
+  const env={...process.env,PLUGIN_DATA:data,CAPTAIN_PLUGIN_DATA:data,CODEX_PLUGIN_DATA:data} as Record<string,string>;
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[path.join(plugin,"dist/server.js")],env}));
+  return {close:()=>client.close(),call:async(name:string,args:Record<string,unknown>)=>{
+    const result=await client.callTool({name:"captain_"+name,arguments:args});
+    const text=(result.content as {text:string}[])[0].text;
+    if(result.isError) throw new Error(text);
+    return JSON.parse(text);
+  }};
+}
+
+test("DF-034 restore one task after Stop through hook and MCP without reviving Git decisions",async t=>{
+  const f=await fixture(t), session_id="owner", cwd=f.projectRoot;
+  const send=async(turn_id:string,prompt:string,message_id:string=turn_id)=>{
+    const response=await hook(f.data,{cwd,session_id,turn_id,message_id,prompt});
+    assert.equal(response.code,0,response.stderr);
+    return response.context;
+  };
+  await send("first","Fix the parser\n[Captain plan: PARSER]");
+  const [intent]=await records(f.data,"intents");
+  const started=await begin(f,intent.intentId);
+  const task={project_root:cwd,session_id,intent_id:intent.intentId};
+  const client=await reviewClient(f.data);
+  t.after(()=>client.close());
+  const status=()=>client.call("user_request_status",task);
+  const before=await status();
+  assert.equal(before.status,"expressed");
+  await send("first","Implement extra parser coverage. Do not merge.","amendment");
+  await send("first","Stop","cancel");
+  assert.equal((await status()).status,"revoked");
+  for(const prompt of ["Continue","I approve"]) {
+    const response=await send("first",prompt,prompt.replace(" ","-"));
+    assert.equal((await status()).status,"revoked",prompt);
+    assert.doesNotMatch(response,/captain_resume_implementation/);
+  }
+  for(const [index,prompt] of ["Resume the task","Restart this task"].entries()) {
+    const turn=index ? "restart" : "first";
+    if(index) {
+      await send("cancel-again","Stop");
+      const generic=await send("vague","Continue");
+      assert.doesNotMatch(generic,/captain_resume_implementation/);
+      assert.equal((await status()).status,"revoked");
+      await f.store.pause(intent.intentId,{summary:"Stopped with changes retained",nextSteps:["Resume the original parser task"]});
+      await hook(f.data,{cwd,session_id:"other",turn_id:"foreign",prompt});
+      assert.equal((await status()).status,"revoked");
+    }
+    const context=await send(turn,prompt,"resume"+index);
+    assert.match(context,/"status":"expressed"/);
+    assert.doesNotMatch(context,/confirm again|fresh turn|captain_begin_implementation/);
+    const token=context.match(/resume_intent_id=([a-z0-9-]+)/)?.[1];
+    if(index) assert.ok(token,"paused run needs one bound resume");
+    if(token) {
+      assert.match(await send(turn,prompt,"resume"+index), new RegExp("resume_intent_id="+token));
+      const resumed=await client.call("resume_implementation",{resume_intent_id:token});
+      assert.equal(resumed.intentId,started.intentId);
+      assert.equal(resumed.runId,started.runId);
+      assert.equal(resumed.sessionId,session_id);
+    }
+    const count=(await records(f.data,"intents")).length;
+    await send(turn,prompt,"resume"+index);
+    assert.equal((await records(f.data,"intents")).length,count);
+    const request=await status();
+    assert.equal(request.status,"expressed");
+    assert.equal(request.scopeSha256,before.scopeSha256);
+    assert.ok(request.receipts.some((r:any)=>r.originalText==="Implement extra parser coverage. Do not merge."));
+    for(const operation of ["commit","merge","resume"]) {
+      const {receipts}=await client.call("user_authorization_status",{...task,operation});
+      assert.equal(receipts.at(-1)?.decision,operation==="resume"?"approve":"revoke");
+    }
+  }
+  assert.equal((await records(f.data,"intents")).filter(i=>!i.resumeOf).length,1);
+});
+
+test("DF-035 hook and MCP retain the applicable merge withdrawal across reconnect", async t=>{
+  const f=await fixture(t);
+  const session_id="owner";
+  const send=async(turn_id:string,prompt:string,message_id:string)=>{
+    const event=await hook(f.data,{cwd:f.worktreePath,session_id,turn_id,prompt,message_id});
+    assert.equal(event.code,0,event.stderr);
+  };
+  let client=await reviewClient(f.data);
+  t.after(()=>client.close());
+  const latest=async(target_branch:string)=>(await client.call("user_authorization_status",{project_root:f.worktreePath,
+    session_id,source_branch:"captain/task",target_branch,operation:"merge"})).receipts.map((r:any)=>r.decision);
+  await send("one","Merge into dev","approval");
+  await send("one","Merge into main","other");
+  await send("one","Stop merging into dev.","withdraw");
+  await send("one","Merge into dev","approval");
+  await client.close();
+  client=await reviewClient(f.data);
+  assert.deepEqual(await latest("dev"),["approve","revoke"]);
+  assert.deepEqual(await latest("main"),["approve"]);
+  await send("two","Merge into dev","reapprove");
+  await send("three","Stop merging into dev.","withdraw-later");
+  assert.deepEqual(await latest("dev"),["approve","revoke","approve","revoke"]);
+  await send("four","Stop","all");
+  assert.equal((await latest("main")).at(-1),"revoke");
+  await send("five","Merge into dev","final");
+  assert.equal((await latest("main")).at(-1),"revoke");
+  assert.equal((await latest("dev")).at(-1),"approve");
+});

@@ -12,7 +12,7 @@ import { acquireAuthorizedLease } from "../dist/authority.js";
 // Only disposable fixture repositories are integrated; production repositories are untouched.
 const pluginRoot = path.resolve(process.argv[2] || path.join(import.meta.dirname, ".."));
 const pluginVersion = JSON.parse(await readFile(path.join(pluginRoot, "package.json"), "utf8")).version;
-const evidenceRoot = path.resolve(process.argv[3] || path.join(pluginRoot, ".captain-proof"));
+const evidenceRoot = path.resolve(process.argv[3] || path.join(pluginRoot, "Temp/automation-scratch/merge/.captain-proof"));
 const scratchRoot = path.resolve(process.argv[4] || path.join(pluginRoot, "Temp", "automation-scratch", "merge-mcp"));
 await mkdir(scratchRoot, { recursive: true });
 const run = await mkdtemp(path.join(scratchRoot, "run-"));

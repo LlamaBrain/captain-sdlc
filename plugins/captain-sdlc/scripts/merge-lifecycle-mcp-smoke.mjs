@@ -12,7 +12,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 // Public MCP only: fresh Git repositories and isolated authority per fixture.
 // Optional argv[5] runs an additional upgrade/recovery fixture using an old server.
 const pluginRoot = path.resolve(process.argv[2] || path.join(import.meta.dirname, ".."));
-const evidenceRoot = path.resolve(process.argv[3] || path.join(pluginRoot, ".captain-proof"));
+const evidenceRoot = path.resolve(process.argv[3] || path.join(pluginRoot, "Temp/automation-scratch/merge/.captain-proof"));
 const scratchRoot = path.resolve(process.argv[4] || path.join(tmpdir(), "cml"));
 const legacyRoot = process.argv[5] ? path.resolve(process.argv[5]) : undefined;
 const exec = promisify(execFile);

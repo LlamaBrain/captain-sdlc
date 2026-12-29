@@ -15,6 +15,9 @@
 
 ### Fixed
 
+- Honor scoped merge withdrawals immediately before Merge Back and restore the intended stopped task only on an explicit restart or resume (DF-035, DF-034, v0.25.9).
+- Scope signed receipt reads to the relevant task and operation, retaining recovery from interrupted index updates (DF-039, v0.25.9).
+- Require a matching focused assertion for Captain feature Red and Green. Run each pre-release gate once and retain separate merge smoke evidence (DF-040, DF-041, v0.25.9).
 - Rebuild both Windows launchers byte for byte so signed proof and the installed distribution retain the same package identity (v0.25.8).
 - Apply pending hosted instructions and withdrawals to the exact signed task before admitting changes (v0.25.7).
 - Run signed Windows feature qualification and independent release checks under one deadline, using each measured gate once (v0.25.7).

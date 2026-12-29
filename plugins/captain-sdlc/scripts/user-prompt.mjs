@@ -6,7 +6,7 @@ import { classifyImplementationIntent, extractAuthorizedTargetBranch, extractCap
 import { formatIntentDisplay, newIntentDisplay, safeTaskTitle } from "../dist/intent-display.js";
 import { putAuthorizedOnceExact, readAuthorized, writeAuthorized } from "../dist/authority.js";
 import { directInstructionLines, recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-authorization.js";
-import { recordUserRequest, requestsTaskCancellation, requestsTaskContinuation, userRequestStatus } from "../dist/user-request.js";
+import { recordUserRequest, requestsTaskCancellation, requestsTaskRestart, requestsTaskContinuation, userRequestStatus } from "../dist/user-request.js";
 import { previousInstruction, queueInstruction } from "../dist/instruction-queue.js";
 import { hookIntentId, readUserRequestSource, recordPromptSubmission } from "../dist/user-request-source.js";
 import { git } from "../dist/workspace.js";
@@ -174,10 +174,11 @@ if (lowStrictness || governedRoot) {
 const plannedTaskId = extractCaptainPlanTask(prompt), explicitResumeOf = extractCaptainResumeIntent(prompt);
 const continuation = requestsTaskContinuation(prompt) || /^retry begin[.!]*$/i.test(prompt.trim());
 const implementationRequest = correctiveGoal || classifyImplementationIntent(prompt);
-let activeRun, pending;
+let activeRun, pending, pausedRun;
 try {
-  ({ activeRun, pending } = await sessionStartup(data, input.session_id, {
+  ({ activeRun, pending, pausedRun } = await sessionStartup(data, input.session_id, {
     inspectPending: implementationRequest || continuation,
+    inspectReleased: !plannedTaskId && !explicitResumeOf && requestsTaskRestart(prompt),
     recoverLegacy: /^(?:please\s+)?(?:continue|resume|do it|keep going|retry begin)[.!]*$/i.test(prompt.trim()),
   }));
 } catch {
@@ -193,6 +194,11 @@ if (plannedTaskId && explicitResumeOf) throw new Error("Captain plan and resume 
 if (activeRun) await validateRepositoryBinding(activeRun);
 
 let resumedRun;
+if (pausedRun && pathKey(pausedRun.projectRoot) === pathKey((await repositoryContext(promptRoot))?.projectRoot ?? promptRoot)) {
+  const request = await userRequestStatus(data, { projectRoot: pausedRun.projectRoot, sessionId: input.session_id, intentId: pausedRun.intentId });
+  const retry = requestSource && request.receipts.some(item => item.sourceIntentId === hookIntentId(requestSource.id));
+  if ((request.status === "revoked" || retry) && request.objectiveLines.length) resumedRun = pausedRun;
+}
 if (explicitResumeOf) {
   resumedRun = await latestRun(data, explicitResumeOf);
   if (resumedRun.status === "green") throw new Error("Captain resume directive names a completed run");
@@ -322,6 +328,15 @@ if (shortScope && requestSource && (governed || lowStrictness)) {
     JSON.stringify(proposed) + ". Continue the returned exact task. Preserve a competing owner or unclear match." + checkpointCadence + "\n" + context);
   process.exit(0);
 }
+// Keep a later generic continuation as signed history, without manufacturing a
+// resume ticket that the server must reject while the task is still cancelled.
+if (existingBinding && !queuedBehind && continuation && !requestsTaskRestart(prompt)
+    && (await userRequestStatus(data, existingBinding)).status === "revoked") {
+  const context = await captureUserContext({ ...existingBinding, sourceIntentId });
+  await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired:false });
+  emitContext("The task remains stopped. Preserve its signed handoff and Git restrictions.\n" + context);
+  process.exit(0);
+}
 if (lowStrictness) {
   const implementationRequired = Boolean(plannedTaskId || explicitResumeOf || shortImplementationScope(prompt));
   await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, {
@@ -332,7 +347,7 @@ if (lowStrictness) {
   process.exit(0);
 }
 
-const implementationRequired = governed && (implementationRequest || Boolean((activeRun || pendingBegin) && continuation));
+const implementationRequired = governed && (implementationRequest || Boolean((activeRun || pendingBegin || resumedRun) && continuation));
 await writeAuthorized(data, "turns", input.session_id + "-" + input.turn_id, { implementationRequired });
 if (!implementationRequired) {
   emitContext(await captureUserContext(existingBinding && requestSource?.parentSourceId
@@ -397,7 +412,7 @@ if (requestedTargetBranch) {
   targetOid = await git(["rev-parse", "--verify", matches[0] + "^{commit}"], projectRoot);
   if (!/^[0-9a-f]{40,64}$/i.test(targetOid)) throw new Error("Captain target branch did not resolve to a full commit oid");
 }
-const resumeOf = queuedBehind ? undefined : activeRun?.intentId || explicitResumeOf;
+const resumeOf = queuedBehind ? undefined : activeRun?.intentId || resumedRun?.intentId;
 const owner = queuedBehind ? undefined : boundRun;
 const requestBinding = {
   intentId: resumeOf || intentId,
