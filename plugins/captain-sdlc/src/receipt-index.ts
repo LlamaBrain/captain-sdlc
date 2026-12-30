@@ -113,11 +113,30 @@ async function update<T extends {id:string}>(data: string, bucket: Bucket, scope
   await writeAuthorized(data,cache,bucket,head);
 }
 
-// An OS-owned local pipe serializes the hook and MCP appenders. Process exit
-// releases ownership even if the previous writer died between receipt and head.
-async function writer(data: string, bucket: Bucket) {
+// Local writers take turns before attempting the OS pipe. A slow publication
+// must not spend the cross-process retry budget of its own queued successors.
+const writers = new Map<string, Promise<void>>();
+async function withWriter<T>(data: string, bucket: Bucket, publish: () => Promise<T>): Promise<T> {
   const directory = process.platform === "win32" ? path.resolve(data).toLowerCase() : path.resolve(data);
   const name = "captain-receipts-" + sha([directory,bucket]).slice(0,32);
+  const previous = writers.get(name);
+  let finish!: () => void;
+  const turn = new Promise<void>(resolve => { finish = resolve; });
+  writers.set(name, turn);
+  await previous;
+  try {
+    const release = await writer(name);
+    try { return await publish(); }
+    finally { await release(); }
+  } finally {
+    if (writers.get(name) === turn) writers.delete(name);
+    finish();
+  }
+}
+
+// An OS-owned local pipe serializes the hook and MCP appenders. Process exit
+// releases ownership even if the previous writer died between receipt and head.
+async function writer(name: string) {
   const address = process.platform === "win32" ? "\\\\.\\pipe\\"+name :
     process.platform === "linux" ? "\0"+name : path.join("/tmp",name);
   for (let i=0;;i++) {
@@ -137,8 +156,7 @@ async function writer(data: string, bucket: Bucket) {
 
 export async function publishReceipts<T extends {id:string}>(data: string, bucket: Bucket, scopes: Scopes<T>,
   publish: (append: typeof putAuthorizedOnceExact) => Promise<T[]>): Promise<T[]> {
-  const release = await writer(data,bucket);
-  try {
+  return withWriter(data, bucket, async () => {
     let prior = await current(data,bucket);
     // Only advance the recorded stamp for our own canonical inserts. In
     // particular, a legacy hook can publish a veto during source validation
@@ -152,5 +170,5 @@ export async function publishReceipts<T extends {id:string}>(data: string, bucke
     const records = await publish(append);
     await update(data,bucket,scopes,records,prior);
     return records;
-  } finally { await release(); }
+  });
 }

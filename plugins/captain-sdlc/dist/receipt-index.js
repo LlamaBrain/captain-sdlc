@@ -117,11 +117,35 @@ async function update(data, bucket, scopes, records, prior) {
         throw new Error("Receipt store changed during index recovery. Retry the same instruction.");
     await writeAuthorized(data, cache, bucket, head);
 }
-// An OS-owned local pipe serializes the hook and MCP appenders. Process exit
-// releases ownership even if the previous writer died between receipt and head.
-async function writer(data, bucket) {
+// Local writers take turns before attempting the OS pipe. A slow publication
+// must not spend the cross-process retry budget of its own queued successors.
+const writers = new Map();
+async function withWriter(data, bucket, publish) {
     const directory = process.platform === "win32" ? path.resolve(data).toLowerCase() : path.resolve(data);
     const name = "captain-receipts-" + sha([directory, bucket]).slice(0, 32);
+    const previous = writers.get(name);
+    let finish;
+    const turn = new Promise(resolve => { finish = resolve; });
+    writers.set(name, turn);
+    await previous;
+    try {
+        const release = await writer(name);
+        try {
+            return await publish();
+        }
+        finally {
+            await release();
+        }
+    }
+    finally {
+        if (writers.get(name) === turn)
+            writers.delete(name);
+        finish();
+    }
+}
+// An OS-owned local pipe serializes the hook and MCP appenders. Process exit
+// releases ownership even if the previous writer died between receipt and head.
+async function writer(name) {
     const address = process.platform === "win32" ? "\\\\.\\pipe\\" + name :
         process.platform === "linux" ? "\0" + name : path.join("/tmp", name);
     for (let i = 0;; i++) {
@@ -141,8 +165,7 @@ async function writer(data, bucket) {
     }
 }
 export async function publishReceipts(data, bucket, scopes, publish) {
-    const release = await writer(data, bucket);
-    try {
+    return withWriter(data, bucket, async () => {
         let prior = await current(data, bucket);
         // Only advance the recorded stamp for our own canonical inserts. In
         // particular, a legacy hook can publish a veto during source validation
@@ -158,8 +181,5 @@ export async function publishReceipts(data, bucket, scopes, publish) {
         const records = await publish(append);
         await update(data, bucket, scopes, records, prior);
         return records;
-    }
-    finally {
-        await release();
-    }
+    });
 }

@@ -4,9 +4,11 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { Server } from "node:net";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { publishReceipts } from "../src/receipt-index.js";
 import { writeAuthorized } from "../src/authority.js";
 import { userRequestStatus, recordUserRequest } from "../src/user-request.js";
 import { userAuthorizationStatus, recordUserAuthorizations } from "../src/user-authorization.js";
@@ -136,4 +138,36 @@ test("DF-039 competing process appenders and reconnect preserve all signed recei
   const actual = (await userAuthorizationStatus(data,query)).receipts;
   assert.deepEqual(actual.map(r=>r.turnId).sort(),["a","b","c","first"]);
   assert.equal(actual.at(-1)?.decision,"revoke");
+});
+
+test("receipt writers queue by pipe before listening and hand off after a failed publication", async t => {
+  const data = await fs.mkdtemp(path.join(tmpdir(), "captain-receipt-queue-"));
+  t.after(() => fs.rm(data, { recursive: true, force: true }));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const listen = t.mock.method(Server.prototype, "listen");
+  const order: string[] = [];
+  const first = publishReceipts(data, "user-authorizations", () => [], async () => {
+    entered.resolve();
+    await release.promise;
+    throw new Error("interrupted publication");
+  });
+  await entered.promise;
+  const second = publishReceipts(data + path.sep + ".", "user-authorizations", () => [], async () => {
+    order.push("second");
+    return [];
+  });
+  const third = publishReceipts(data, "user-authorizations", () => [], async () => {
+    order.push("third");
+    return [];
+  });
+  const independent = publishReceipts(data, "user-requests", () => [], async () => []);
+  // Let immediate acquisitions reach the real OS pipe while the first writer holds it.
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const addresses = listen.mock.calls.map(call => String(call.arguments[0]))
+    .filter(address => address.includes("captain-receipts-"));
+  release.resolve();
+  await Promise.all([assert.rejects(first, /interrupted publication/), second, third, independent]);
+  assert.equal(new Set(addresses).size, 2, "the other bucket must listen independently");
+  assert.equal(addresses.length, 2, "local waiters must not spend pipe retries");
+  assert.deepEqual(order, ["second", "third"]);
 });

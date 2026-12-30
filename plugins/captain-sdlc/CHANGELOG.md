@@ -16,6 +16,8 @@
 
 ### Fixed
 
+- Queue local receipt writers by authority and bucket so concurrent intent retries preserve the pipe retry budget for other processes (DF-057, v0.26.1).
+
 - Isolate smoke fixture authorities and keep Windows live progress responsive during file contention (CAP-PR47-ISOLATION, v0.25.15).
 
 - Preserve first-use bookkeeping while refusing lost authority keys on existing signed history (CAP-P0-ENFORCEMENT-PERF-FRESH, v0.25.14).

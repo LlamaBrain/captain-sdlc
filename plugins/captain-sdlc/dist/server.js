@@ -1535,9 +1535,29 @@ async function update(data, bucket7, scopes, records3, prior) {
   if (before !== await generation(data, bucket7)) throw new Error("Receipt store changed during index recovery. Retry the same instruction.");
   await writeAuthorized(data, cache, bucket7, head);
 }
-async function writer(data, bucket7) {
+async function withWriter(data, bucket7, publish) {
   const directory3 = process.platform === "win32" ? path8.resolve(data).toLowerCase() : path8.resolve(data);
   const name2 = "captain-receipts-" + sha3([directory3, bucket7]).slice(0, 32);
+  const previous = writers.get(name2);
+  let finish;
+  const turn = new Promise((resolve) => {
+    finish = resolve;
+  });
+  writers.set(name2, turn);
+  await previous;
+  try {
+    const release = await writer(name2);
+    try {
+      return await publish();
+    } finally {
+      await release();
+    }
+  } finally {
+    if (writers.get(name2) === turn) writers.delete(name2);
+    finish();
+  }
+}
+async function writer(name2) {
   const address = process.platform === "win32" ? "\\\\.\\pipe\\" + name2 : process.platform === "linux" ? "\0" + name2 : path8.join("/tmp", name2);
   for (let i = 0; ; i++) {
     const server = createServer((stream) => stream.destroy());
@@ -1554,8 +1574,7 @@ async function writer(data, bucket7) {
   }
 }
 async function publishReceipts(data, bucket7, scopes, publish) {
-  const release = await writer(data, bucket7);
-  try {
+  return withWriter(data, bucket7, async () => {
     let prior = await current(data, bucket7);
     const append = async (root, store, id6, payload) => {
       if (prior && prior.generation !== await generation(data, bucket7)) prior = void 0;
@@ -1566,11 +1585,9 @@ async function publishReceipts(data, bucket7, scopes, publish) {
     const records3 = await publish(append);
     await update(data, bucket7, scopes, records3, prior);
     return records3;
-  } finally {
-    await release();
-  }
+  });
 }
-var cache, sha3, partition;
+var cache, sha3, partition, writers;
 var init_receipt_index = __esm({
   "src/receipt-index.ts"() {
     "use strict";
@@ -1578,6 +1595,7 @@ var init_receipt_index = __esm({
     cache = "receipt-index-v1";
     sha3 = (value) => createHash7("sha256").update(JSON.stringify(value)).digest("hex");
     partition = (key9) => key9.slice(0, 2);
+    writers = /* @__PURE__ */ new Map();
   }
 });
 
@@ -47901,7 +47919,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.26.0" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.26.1" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
