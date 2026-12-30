@@ -6603,21 +6603,21 @@ function posixDirectoryLookup(plan) {
     return void 0;
   }
   if (!Array.isArray(plan.posix_directories) || plan.posix_directories.length > 2e5) throw new Error("signed POSIX fast-forward plan lacks directory identities");
-  const lookup = /* @__PURE__ */ new Map();
+  const lookup2 = /* @__PURE__ */ new Map();
   for (const directory2 of plan.posix_directories) {
     const relative2 = safeRelative(directory2.path);
-    if (lookup.has(relative2) || !directory2.id || !directory2.id.dev || !directory2.id.ino) throw new Error("invalid signed POSIX directory identity");
-    lookup.set(relative2, directory2.id);
+    if (lookup2.has(relative2) || !directory2.id || !directory2.id.dev || !directory2.id.ino) throw new Error("invalid signed POSIX directory identity");
+    lookup2.set(relative2, directory2.id);
   }
-  return lookup;
+  return lookup2;
 }
-async function verifyPosixChangeParents(plan, name2, lookup) {
+async function verifyPosixChangeParents(plan, name2, lookup2) {
   if (process.platform === "win32") return;
-  if (!lookup) throw new Error("signed POSIX fast-forward plan lacks directory identities");
+  if (!lookup2) throw new Error("signed POSIX fast-forward plan lacks directory identities");
   let relative2 = "";
   for (const component of name2.split("/").slice(0, -1)) {
     relative2 = relative2 ? `${relative2}/${component}` : component;
-    const expected = lookup.get(relative2), target = path22.join(plan.root, ...relative2.split("/"));
+    const expected = lookup2.get(relative2), target = path22.join(plan.root, ...relative2.split("/"));
     if (!expected) throw new Error(`signed POSIX fast-forward plan lacks a destination parent: ${relative2}`);
     await safeDir(target);
     if (!sameDirectoryIdentity2(expected, await directoryIdentity(target))) throw new Error(`POSIX destination directory identity changed: ${relative2}`);
@@ -7420,8 +7420,8 @@ function copyRepository({ id: id6, fullName }) {
 function sameRepository(expected, observed) {
   return expected.id === observed?.id && expected.fullName === observed.fullName;
 }
-function validArtifactPath(path61) {
-  return nonEmptyText(path61) && !/[\\:%]/.test(path61) && path61.split("/").every((segment) => segment.length > 0 && segment.toLowerCase() !== ".git" && !/[. ]$/.test(segment));
+function validArtifactPath(path62) {
+  return nonEmptyText(path62) && !/[\\:%]/.test(path62) && path62.split("/").every((segment) => segment.length > 0 && segment.toLowerCase() !== ".git" && !/[. ]$/.test(segment));
 }
 function validArtifactMetadata(artifact) {
   return validArtifactPath(artifact.path) && nonEmptyText(artifact.mediaType) && nonEmptyText(artifact.encoding) && (artifact.visibility === "public-safe" || artifact.visibility === "private" || artifact.visibility === "local-only") && typeof artifact.required === "boolean";
@@ -7452,17 +7452,17 @@ function buildTaskEvidenceManifest(input) {
   const provenance = snapshotProvenance(input);
   const paths = /* @__PURE__ */ new Set();
   const artifacts = input.artifacts.map((artifact) => {
-    const { path: path61, mediaType, encoding, visibility, required: required2, bytes } = artifact;
-    if (!validArtifactMetadata(artifact) || paths.has(path61) || !(bytes instanceof Uint8Array)) {
+    const { path: path62, mediaType, encoding, visibility, required: required2, bytes } = artifact;
+    if (!validArtifactMetadata(artifact) || paths.has(path62) || !(bytes instanceof Uint8Array)) {
       throw new Error("Evidence artifacts must have unique canonical paths and byte payloads");
     }
-    paths.add(path61);
-    return { path: path61, mediaType, encoding, visibility, required: required2, bytes: bytes.byteLength, sha256: digest7(bytes) };
+    paths.add(path62);
+    return { path: path62, mediaType, encoding, visibility, required: required2, bytes: bytes.byteLength, sha256: digest7(bytes) };
   });
   return { schemaVersion: 1, ...provenance, artifacts };
 }
-function blocked(reason, path61) {
-  return { state: "blocked", retainOriginal: true, reason, ...path61 === void 0 ? {} : { path: path61 } };
+function blocked(reason, path62) {
+  return { state: "blocked", retainOriginal: true, reason, ...path62 === void 0 ? {} : { path: path62 } };
 }
 async function verifyTaskEvidenceCustody(manifest, selection, reader) {
   let binding3;
@@ -7489,13 +7489,13 @@ async function verifyTaskEvidenceCustody(manifest, selection, reader) {
     if (artifact.required && !selected.has(artifact.path)) return blocked("required-artifact-omitted", artifact.path);
   }
   const expected = [];
-  for (const path61 of selected) {
-    const artifact = descriptors.get(path61);
+  for (const path62 of selected) {
+    const artifact = descriptors.get(path62);
     if (!artifact) return blocked("invalid-selection");
     if (artifact.visibility === "local-only" || visibility === "public" && artifact.visibility !== "public-safe") {
-      return blocked("artifact-visibility-denied", path61);
+      return blocked("artifact-visibility-denied", path62);
     }
-    expected.push({ path: path61, bytes: artifact.bytes, sha256: artifact.sha256 });
+    expected.push({ path: path62, bytes: artifact.bytes, sha256: artifact.sha256 });
   }
   const repository = copyRepository(selection.repository);
   try {
@@ -8069,7 +8069,7 @@ async function verifiedHostedBase(root, selection) {
     "credential.helper=",
     ...!local ? ["-c", "credential.helper=!gh auth git-credential"] : []
   ];
-  const lookup = async () => {
+  const lookup2 = async () => {
     try {
       const result = await gitInvocation([...fixed, "ls-remote", "--exit-code", "--refs", "origin", ref], root, void 0, 3e4);
       return result.stdout.trim();
@@ -8077,7 +8077,7 @@ async function verifiedHostedBase(root, selection) {
       throw new Error("Cannot verify hosted branch. Check origin access and the exact branch, then retry issuance.");
     }
   };
-  if (await lookup() !== expected + "	" + ref)
+  if (await lookup2() !== expected + "	" + ref)
     throw new Error("Hosted branch changed. Refresh the hosted commit and request the current base.");
   if (await optionalGit(["cat-file", "-t", expected], root) !== "commit") {
     try {
@@ -8097,7 +8097,7 @@ async function verifiedHostedBase(root, selection) {
     } catch {
       throw new Error("Hosted object unavailable. Check origin access and refresh the exact hosted pin.");
     }
-    if (await lookup() !== expected + "	" + ref) throw new Error("Hosted branch changed while fetching. Refresh the base.");
+    if (await lookup2() !== expected + "	" + ref) throw new Error("Hosted branch changed while fetching. Refresh the base.");
   }
   if (await git(["cat-file", "-t", expected], root) !== "commit") throw new Error("Hosted base must be a commit");
   await assertSafeGitAttributesAtCommit(root, expected);
@@ -8344,8 +8344,8 @@ async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commi
   await stageLfsSelection(worktree, safePaths, git);
   const pending = await pendingCommitChanges(worktree);
   const canScope = allowUnrelatedIntermediate && !mergeHead && authorize && validateAuthority;
-  const stagedOutsideScope = pending.staged.some(({ path: path61 }) => !selectedPath(safePaths, path61));
-  if (!pending.staged.some(({ path: path61 }) => selectedPath(safePaths, path61)) || !canScope && stagedOutsideScope) {
+  const stagedOutsideScope = pending.staged.some(({ path: path62 }) => !selectedPath(safePaths, path62));
+  if (!pending.staged.some(({ path: path62 }) => selectedPath(safePaths, path62)) || !canScope && stagedOutsideScope) {
     throw new Error("commit preflight found staged paths outside the explicit selection");
   }
   const scoped = canScope && (stagedOutsideScope || pending.unstaged.length || pending.untracked.length);
@@ -12317,8 +12317,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path61) {
-      let input = path61;
+    function removeDotSegments(path62) {
+      let input = path62;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -12723,8 +12723,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path61 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path61 && path61 !== "/" ? path61 : void 0;
+        const path62 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path62 && path62 !== "/" ? path62 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -16729,8 +16729,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path61, errorMaps, issueData } = params;
-  const fullPath = [...path61, ...issueData.path || []];
+  const { data, path: path62, errorMaps, issueData } = params;
+  const fullPath = [...path62, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -16846,11 +16846,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path61, key8) {
+  constructor(parent, value, path62, key8) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path61;
+    this._path = path62;
     this._key = key8;
   }
   get path() {
@@ -20414,8 +20414,8 @@ function observationKey(value, id6 = value.id, producer = value.producer.name) {
 }
 
 // src/metrics/input.ts
-async function readMetricsInput(path61, limit = maxSourceBytes, preserveBom = false) {
-  const file = await open5(path61, constants3.O_RDONLY | constants3.O_NONBLOCK);
+async function readMetricsInput(path62, limit = maxSourceBytes, preserveBom = false) {
+  const file = await open5(path62, constants3.O_RDONLY | constants3.O_NONBLOCK);
   try {
     const metadata2 = await file.stat();
     if (!metadata2.isFile() || metadata2.size > limit) throw new Error("metrics input must be a bounded regular file");
@@ -20788,11 +20788,11 @@ import path25 from "node:path";
 init_authority();
 
 // src/metrics/dependencies.ts
-function validParents(timed, lookup, diagnostic) {
+function validParents(timed, lookup2, diagnostic) {
   const parents = /* @__PURE__ */ new Map();
   for (const node of timed) {
     if (!node.span.parentId || node.span.timingRole === "envelope") continue;
-    const parent = lookup.get(observationKey(node.span, node.span.parentId));
+    const parent = lookup2.get(observationKey(node.span, node.span.parentId));
     if (!parent || parent === node) {
       diagnostic("missing-or-invalid-parent", node.span.evidence.id);
       continue;
@@ -20820,7 +20820,7 @@ function validParents(timed, lookup, diagnostic) {
       current = parents.get(current);
     }
     if (current && chain.has(current)) {
-      diagnostic("cyclic-parents", lookup.get(current)?.span.evidence.id);
+      diagnostic("cyclic-parents", lookup2.get(current)?.span.evidence.id);
       while (parents.has(current)) {
         const next = parents.get(current);
         parents.delete(current);
@@ -20831,7 +20831,7 @@ function validParents(timed, lookup, diagnostic) {
   }
   return parents;
 }
-function dependencyTime(timed, lookup, diagnostic) {
+function dependencyTime(timed, lookup2, diagnostic) {
   const edges = /* @__PURE__ */ new Map();
   const indegree = new Map(timed.map((value) => [value.key, 0]));
   for (const node of timed) {
@@ -20840,7 +20840,7 @@ function dependencyTime(timed, lookup, diagnostic) {
       ...(node.span.dependencyRefs ?? []).map((ref) => observationKey(node.span, ref.id, ref.producer))
     ]);
     for (const key8 of keys) {
-      const dependency = lookup.get(key8);
+      const dependency = lookup2.get(key8);
       if (!dependency?.interval || !node.interval || dependency === node || dependency.interval[1] > node.interval[0] || dependency.span.confidence === "estimated" || node.span.confidence === "estimated") {
         diagnostic("unverified-dependency", node.span.evidence.id);
         continue;
@@ -20863,7 +20863,7 @@ function dependencyTime(timed, lookup, diagnostic) {
       longest.set(next, Math.max(longest.get(next) ?? 0, chain));
       const pending = indegree.get(next) - 1;
       indegree.set(next, pending);
-      if (!pending) queue.push(lookup.get(next));
+      if (!pending) queue.push(lookup2.get(next));
     }
   }
   if (queue.length !== timed.length) diagnostic("cyclic-dependencies");
@@ -20936,11 +20936,11 @@ function wallTotals(points, totals) {
 }
 function accountSpans(spans, diagnostic) {
   const timed = spans.map((span2) => timeSpan(span2, diagnostic));
-  const lookup = new Map(timed.map((value) => [value.key, value]));
+  const lookup2 = new Map(timed.map((value) => [value.key, value]));
   const covered = /* @__PURE__ */ new Map();
   const untimedChildren = /* @__PURE__ */ new Set();
-  for (const [childKey, parentKey] of validParents(timed, lookup, diagnostic)) {
-    const child = lookup.get(childKey), parent = lookup.get(parentKey);
+  for (const [childKey, parentKey] of validParents(timed, lookup2, diagnostic)) {
+    const child = lookup2.get(childKey), parent = lookup2.get(parentKey);
     if (child.interval && parent.interval) {
       const intervals = covered.get(parentKey) ?? [];
       intervals.push(child.interval);
@@ -20995,7 +20995,7 @@ function accountSpans(spans, diagnostic) {
     processMs,
     ...wallTotals(points, totals),
     explicitHumanMs: totals["human-attention"].processMs,
-    ...dependencyTime(timed, lookup, diagnostic),
+    ...dependencyTime(timed, lookup2, diagnostic),
     unknownWallSpans: timed.filter((value) => !value.interval && value.span.timingRole !== "envelope").length,
     unknownElapsedSpans: timed.filter((value) => value.elapsed === void 0).length,
     timed,
@@ -21513,7 +21513,7 @@ function entry(value, binding3) {
     origin2 = { kind: "captain-signed-run-payload", receiptSha256: value.evidence.sha256 };
   }
   const paths = [value.evidence.id, value.reference.artifactId];
-  if (paths.some((path61) => path61 && /^(?:[A-Za-z]:[/\\]|[/\\])/.test(path61))) {
+  if (paths.some((path62) => path62 && /^(?:[A-Za-z]:[/\\]|[/\\])/.test(path62))) {
     throw new Error("Portable metrics evidence IDs must exclude private absolute paths");
   }
   return entrySchema.parse({
@@ -22045,10 +22045,10 @@ var LineageBlock = class extends Error {
 function requireLineage(condition, reason) {
   if (!condition) throw new LineageBlock(reason);
 }
-async function committedBytes(read, authority, path61, unavailable) {
+async function committedBytes(read, authority, path62, unavailable) {
   let bytes;
   try {
-    bytes = await read({ repositoryId: authority.repositoryId, targetRef: authority.targetRef, commit: authority.commit, path: path61 });
+    bytes = await read({ repositoryId: authority.repositoryId, targetRef: authority.targetRef, commit: authority.commit, path: path62 });
   } catch {
     throw new LineageBlock(unavailable);
   }
@@ -22438,10 +22438,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path61) {
-  if (!path61)
+function getElementAtPath(obj, path62) {
+  if (!path62)
     return obj;
-  return path61.reduce((acc, key8) => acc?.[key8], obj);
+  return path62.reduce((acc, key8) => acc?.[key8], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -22761,11 +22761,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path61, issues) {
+function prefixIssues(path62, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path61);
+    iss.path.unshift(path62);
     return iss;
   });
 }
@@ -26178,11 +26178,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path61) {
-  if (path61.length === 0) {
+function getDotPath(path62) {
+  if (path62.length === 0) {
     return "object root";
   }
-  return path61.reduce((acc, seg, index) => {
+  return path62.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -32441,8 +32441,8 @@ var StdioServerTransport = class {
 // src/server.ts
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import os8 from "node:os";
-import path60 from "node:path";
-import { createHash as createHash62, randomUUID as randomUUID15 } from "node:crypto";
+import path61 from "node:path";
+import { createHash as createHash63, randomUUID as randomUUID15 } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay6 } from "node:timers/promises";
 
@@ -33946,7 +33946,7 @@ var WorktreeCompaction = class {
           plannedBytes += candidate.bytes;
         }
         const plan = { schema: 1, owner, nonce: randomUUID8().replaceAll("-", ""), files };
-        const reference = options2.referenceArchive ?? await options2.referenceFor?.(files.map(({ path: path61, sha256: sha25613, bytes }) => ({ path: path61, sha256: sha25613, bytes })));
+        const reference = options2.referenceArchive ?? await options2.referenceFor?.(files.map(({ path: path62, sha256: sha25613, bytes }) => ({ path: path62, sha256: sha25613, bytes })));
         if (reference) plan.referenceArchive = this.archiveRequest(owner, files, reference);
         const id6 = digest16(plan);
         await this.verifyOwner(binding3, owner, assertOwner);
@@ -36019,9 +36019,9 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
       readAttempt: (id6, number3) => get(attempt(id6, number3)),
       listJobs: (id6, number3, page, perPage) => get(attempt(id6, number3) + "/jobs?" + new URLSearchParams(pages(page, perPage))),
       listArtifacts: (id6, page, perPage) => get(run(id6) + "/artifacts?" + new URLSearchParams(pages(page, perPage))),
-      readWorkflowDefinition(path61, revision2) {
-        assert2(githubWorkflowPath.test(path61) && oidPattern.test(revision2), "Actions workflow definition needs an exact path and revision");
-        return get(endpoint + "/contents/" + path61 + "?ref=" + revision2);
+      readWorkflowDefinition(path62, revision2) {
+        assert2(githubWorkflowPath.test(path62) && oidPattern.test(revision2), "Actions workflow definition needs an exact path and revision");
+        return get(endpoint + "/contents/" + path62 + "?ref=" + revision2);
       }
     };
   }
@@ -36173,9 +36173,9 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
         const { metadata: metadata2 } = await repositoryMetadata(repository);
         return { repository, visibility: verifiedVisibility(metadata2) };
       },
-      async readArtifact({ repository, commit: commit2, path: path61 }) {
+      async readArtifact({ repository, commit: commit2, path: path62 }) {
         assert2(oidPattern.test(commit2), "Invalid exact GitHub evidence revision");
-        assert2(validArtifactPath(path61), "Invalid exact GitHub evidence path");
+        assert2(validArtifactPath(path62), "Invalid exact GitHub evidence path");
         const head = await readTopicHead(repository, ref);
         assert2(head, "GitHub evidence ref is unavailable");
         const endpoint = "/repos/" + repository.fullName;
@@ -36191,7 +36191,7 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
             "GitHub evidence revision is not reachable from the configured ref"
           );
         }
-        const relative2 = path61.split("/").map(encodeURIComponent).join("/");
+        const relative2 = path62.split("/").map(encodeURIComponent).join("/");
         const { stdout, exitCode } = await invokeEvidence([
           "api",
           "--hostname",
@@ -36214,7 +36214,7 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
         const bytes = stdout.subarray(separator.index + separator[0].length);
         assert2(bytes.length <= maxEvidenceBytes, "GitHub evidence payload exceeded the bounded byte limit");
         assert2(await readTopicHead(repository, ref) === head, "GitHub evidence ref changed during retrieval");
-        return { repository, commit: commit2, path: path61, bytes };
+        return { repository, commit: commit2, path: path62, bytes };
       }
     };
   }
@@ -38128,15 +38128,15 @@ Captain-Retirement: ${nonce}`.trimStart();
     const hosted = record6.hosted_integration;
     if (!source || record6.integrated_head !== (hosted?.landed ?? source.head) || record6.gates.length !== record6.scopes.length || record6.gates.some((gate, index) => gate.exitCode !== 0 || gate.scope !== record6.scopes[index] || gate.commandSha256 !== hash8(record6.captured_policy.commands[gate.scope])))
       throw new Error("signed merged operation has no complete integration proof");
-    const lookup = await this.historicalRepository(record6);
+    const lookup2 = await this.historicalRepository(record6);
     if (hosted) {
       const authorization = this.assertRetirementAuthorization(record6).hosted;
-      if (!authorization || hosted.approvedHead !== source.head || hosted.approvedBase !== record6.target_binding.head || hosted.number !== authorization.number || hosted.sourceRef !== authorization.sourceRef || hosted.targetRef !== authorization.targetRef || digest19(hosted.repository) !== digest19(authorization.repository) || !await ancestor2(hosted.landed, hosted.targetHead, lookup)) {
+      if (!authorization || hosted.approvedHead !== source.head || hosted.approvedBase !== record6.target_binding.head || hosted.number !== authorization.number || hosted.sourceRef !== authorization.sourceRef || hosted.targetRef !== authorization.targetRef || digest19(hosted.repository) !== digest19(authorization.repository) || !await ancestor2(hosted.landed, hosted.targetHead, lookup2)) {
         throw new Error("Signed hosted integration no longer matches the approved source and destination.");
       }
     } else {
-      const targetHead = await git(["rev-parse", "--verify", `refs/heads/${record6.target_branch}^{commit}`], lookup);
-      if (!await ancestor2(source.head, targetHead, lookup)) throw new Error("integrated commit is no longer retained by the target");
+      const targetHead = await git(["rev-parse", "--verify", `refs/heads/${record6.target_branch}^{commit}`], lookup2);
+      if (!await ancestor2(source.head, targetHead, lookup2)) throw new Error("integrated commit is no longer retained by the target");
     }
     for (const root of record6.cleanup?.removed_worktrees ?? []) {
       const registration = await readWorktreeRegistration(this.dataRoot, record6.target_binding.commonGitDir, root);
@@ -38212,7 +38212,7 @@ Captain-Retirement: ${nonce}`.trimStart();
         stashWorktrees.set(key8, prior);
       }
     }
-    const lookup = await this.historicalRepository(record6);
+    const lookup2 = await this.historicalRepository(record6);
     for (let index = 0; index < candidates.size; index++) {
       if (candidates.size > 256) throw new Error("worktree chain exceeds the bounded cleanup graph");
       const candidate = [...candidates.values()][index], parent = candidate.registration.parent_worktree;
@@ -38223,7 +38223,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       }
       for (const previous of merged) if (!previous.hosted_integration && samePath14(previous.target_worktree, candidate.registration.worktree_path)) {
         const previousHead = previous.integrated_head;
-        if (previousHead && await ancestor2(previousHead, candidate.head, lookup)) await add(previous.source_worktree, previousHead, await this.compactEvidence(previous), Object.values(previous.captured_policy.outputRetention?.roots ?? {}).flat());
+        if (previousHead && await ancestor2(previousHead, candidate.head, lookup2)) await add(previous.source_worktree, previousHead, await this.compactEvidence(previous), Object.values(previous.captured_policy.outputRetention?.roots ?? {}).flat());
       }
     }
     const pendingReferenceOwners = new Map(merged.filter((previous) => previous.merge_id !== record6.merge_id && previous.reference_policy?.required && !previous.cleanup?.removed_worktrees.some((root) => samePath14(root, previous.source_worktree))).map((previous) => [storageRegistrationId(common2, previous.source_worktree), previous.merge_id]));
@@ -40616,7 +40616,7 @@ async function inspectBoundDirt(binding3) {
     const current = await Promise.all(notebookChanges.map((change) => snapshot2(binding3, change.path)));
     changed_during_inspection = JSON.stringify(snapshots) !== JSON.stringify(current);
   }
-  const expected_files = notebook_changes.map(({ path: path61, index_oid, working_sha256 }) => ({ path: path61, index_oid, working_sha256 }));
+  const expected_files = notebook_changes.map(({ path: path62, index_oid, working_sha256 }) => ({ path: path62, index_oid, working_sha256 }));
   const requirements = [];
   if (dirty.length !== notebookChanges.length) requirements.push("Resolve the other changed paths separately and inspect again.");
   if (finalStatus.uninspected.length) requirements.push("Verify paths with Git index flags or submodule content before deciding.");
@@ -44980,8 +44980,8 @@ function addObject(objects, object6) {
 function newTree() {
   return { files: /* @__PURE__ */ new Map(), children: /* @__PURE__ */ new Map() };
 }
-function place(root, path61, id6) {
-  const segments = path61.split("/");
+function place(root, path62, id6) {
+  const segments = path62.split("/");
   const file = segments.pop();
   let current = root;
   for (const segment of segments) {
@@ -45225,8 +45225,8 @@ async function readTaskEvidenceCapture(worktree, policy, selection) {
   }
   const artifacts = [];
   for (const file of selection) {
-    const { path: path61, mediaType, encoding, visibility, required: required2 } = file;
-    artifacts.push({ path: path61, mediaType, encoding, visibility, required: required2, bytes: await readCapture(root, file) });
+    const { path: path62, mediaType, encoding, visibility, required: required2 } = file;
+    artifacts.push({ path: path62, mediaType, encoding, visibility, required: required2, bytes: await readCapture(root, file) });
   }
   return artifacts;
 }
@@ -45431,8 +45431,8 @@ function recordHash2(value) {
 function retaining(state, reason, previousReceipt) {
   return { state, retainOriginal: true, ...reason ? { reason } : {}, ...previousReceipt ? { previousReceipt } : {} };
 }
-function goodPath(path61) {
-  return typeof path61 === "string" && path61 === path61.trim() && !/[\\:%\u0000-\u001f\u007f]/.test(path61) && path61.split("/").every((segment) => segment && segment.toLowerCase() !== ".git" && !/[. ]$/.test(segment));
+function goodPath(path62) {
+  return typeof path62 === "string" && path62 === path62.trim() && !/[\\:%\u0000-\u001f\u007f]/.test(path62) && path62.split("/").every((segment) => segment && segment.toLowerCase() !== ".git" && !/[. ]$/.test(segment));
 }
 function goodSelection(selection) {
   const { repository, visibility, commit: commit2, selectedPaths: selectedPaths2 } = selection;
@@ -45452,15 +45452,15 @@ function makePlan(operationId, manifest, selection) {
   }
   const artifacts = [];
   let size = 0;
-  for (const path61 of paths) {
-    const artifact = descriptors.get(path61);
+  for (const path62 of paths) {
+    const artifact = descriptors.get(path62);
     if (!artifact) return "invalid-selection";
     if (artifact.visibility === "local-only" || destination.visibility === "public" && artifact.visibility !== "public-safe") {
       return "artifact-visibility-denied";
     }
     size += artifact.bytes;
     if (!Number.isSafeInteger(size)) return "budget-exceeded";
-    artifacts.push({ path: path61, sha256: artifact.sha256, bytes: artifact.bytes });
+    artifacts.push({ path: path62, sha256: artifact.sha256, bytes: artifact.bytes });
   }
   const exactSelection2 = { ...destination, selectedPaths: [...paths] };
   const scopeSha256 = recordHash2({ schemaVersion: 1, operationId, manifestSha256: recordHash2(manifest), selection: exactSelection2 });
@@ -45730,12 +45730,12 @@ function validateTree2(input, maxBytes2, commit2) {
   let remaining = maxBytes2;
   for (const entry2 of input) {
     const row = jsonObject(entry2, "tree-mismatch");
-    const { path: path61, mode, type, sha: sha3, size } = row;
-    requireMatch6(evidencePath(path61) && !paths.has(path61.toLowerCase()) && objectId6(sha3) && sha3.length === commit2.length, "tree-mismatch");
-    paths.add(path61.toLowerCase());
+    const { path: path62, mode, type, sha: sha3, size } = row;
+    requireMatch6(evidencePath(path62) && !paths.has(path62.toLowerCase()) && objectId6(sha3) && sha3.length === commit2.length, "tree-mismatch");
+    paths.add(path62.toLowerCase());
     if (type === "tree") {
       requireMatch6(mode === "040000", "tree-mismatch");
-      directories.add(path61);
+      directories.add(path62);
     } else {
       requireMatch6(
         type === "blob" && mode === "100644" && typeof size === "number" && Number.isSafeInteger(size) && size >= 0,
@@ -45743,7 +45743,7 @@ function validateTree2(input, maxBytes2, commit2) {
       );
       requireMatch6(size <= maxBlobBytes3 && size <= remaining, "budget-exceeded");
       remaining -= size;
-      files.push({ path: path61, mode, type, sha: sha3, size });
+      files.push({ path: path62, mode, type, sha: sha3, size });
     }
   }
   const usedDirectories = /* @__PURE__ */ new Set();
@@ -45808,8 +45808,8 @@ async function inspectLocal(directory2, commit2, maxBytes2) {
   const files = validateTree2(decoded.slice(0, -1).split("\0").map((line) => {
     const parsed = row.exec(line);
     requireMatch6(parsed, "tree-mismatch");
-    const [, mode, type, sha3, size, path61] = parsed;
-    return { path: path61, mode, type, sha: sha3, size: size === "-" ? void 0 : Number(size) };
+    const [, mode, type, sha3, size, path62] = parsed;
+    return { path: path62, mode, type, sha: sha3, size: size === "-" ? void 0 : Number(size) };
   }), maxBytes2, commit2);
   const entries3 = [];
   for (const row2 of files) {
@@ -46031,7 +46031,7 @@ function createTaskEvidenceBindings(dataRoot, store, dependencies = {}) {
       if (!policy?.evidence) return { state: "local-only", retain_original: true };
       const origin2 = projectCaptainEvidenceAttempt(run, selection.receiptIndex, "1");
       const task2 = taskBudgetKey(run);
-      const files = selection.captures.map(({ path: path61, sourcePath: sourcePath2, sha256: sha25613, byteLength, mediaType, encoding, visibility, required: required2 }) => ({ path: path61, sourcePath: sourcePath2, sha256: sha25613, byteLength, mediaType, encoding, visibility, required: required2 })).sort((left, right) => left.path < right.path ? -1 : left.path === right.path ? 0 : 1);
+      const files = selection.captures.map(({ path: path62, sourcePath: sourcePath2, sha256: sha25613, byteLength, mediaType, encoding, visibility, required: required2 }) => ({ path: path62, sourcePath: sourcePath2, sha256: sha25613, byteLength, mediaType, encoding, visibility, required: required2 })).sort((left, right) => left.path < right.path ? -1 : left.path === right.path ? 0 : 1);
       const stageId = hash11({
         task: task2,
         attempt: origin2.binding.attemptId,
@@ -46124,7 +46124,7 @@ function createTaskEvidenceBindings(dataRoot, store, dependencies = {}) {
         }
       }
       if (plan.schemaVersion !== 1 || plan.stageId !== stageId || plan.task !== task2 || plan.visibility !== policy.visibility || plan.targetRef !== policy.targetRef || plan.manifest.binding.attemptId !== origin2.binding.attemptId || plan.manifest.binding.runId !== run.runId) throw new Error("Signed evidence staging plan does not match the proof selection");
-      const publication = { schemaVersion: 1, artifacts: plan.manifest.artifacts.map(({ path: path61, sha256: sha25613, bytes: bytes2 }) => ({ path: path61, sha256: sha25613, bytes: bytes2 })) };
+      const publication = { schemaVersion: 1, artifacts: plan.manifest.artifacts.map(({ path: path62, sha256: sha25613, bytes: bytes2 }) => ({ path: path62, sha256: sha25613, bytes: bytes2 })) };
       const bytes = gitEvidenceManifestBytes(publication).byteLength + publication.artifacts.reduce((total, item) => total + item.bytes, 0);
       if (bytes > policy.evidence.maxSelectedBytes) return { state: "blocked", reason: "selection_byte_budget", retain_original: true };
       const budget2 = await reserveTaskEvidenceBytes(dataRoot, { task: task2, selection: stageId, bytes, limit: policy.evidence.maxRetainedBytes });
@@ -46208,9 +46208,9 @@ function createTaskEvidenceBindings(dataRoot, store, dependencies = {}) {
         async authorize(scope) {
           return await verify() ? { id: first.id, scopeSha256: scope.scopeSha256 } : void 0;
         },
-        async readOriginal(path61) {
+        async readOriginal(path62) {
           localCandidate ??= transport2.inspectCandidate(reference.commit, staged.bytes);
-          const entry2 = (await localCandidate).entries.find((item) => item.path === path61);
+          const entry2 = (await localCandidate).entries.find((item) => item.path === path62);
           if (!entry2) throw new Error("Staged evidence artifact is unavailable");
           return entry2.bytes;
         },
@@ -46365,7 +46365,7 @@ var manifestSchema3 = external_exports.object({ schemaVersion: external_exports.
 })).min(1).max(33) });
 var sha25612 = (bytes) => createHash61("sha256").update(bytes).digest("hex");
 var sameRepository10 = (a, b) => a.id === b.id && a.fullName === b.fullName;
-var blocked3 = (reason, path61) => ({ state: "blocked", reason, ...path61 === void 0 ? {} : { path: path61 } });
+var blocked3 = (reason, path62) => ({ state: "blocked", reason, ...path62 === void 0 ? {} : { path: path62 } });
 var parse3 = (bytes) => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 async function recoverTaskEvidence(input, reader) {
   const { reference, ref, visibility, maxBytes: maxBytes2 } = input;
@@ -46417,6 +46417,186 @@ async function recoverTaskEvidence(input, reader) {
   } catch {
     return blocked3("evidence_provider_unavailable");
   }
+}
+
+// src/dispatch-admission.ts
+init_authority();
+init_user_request_source();
+init_user_request();
+import { createHash as createHash62 } from "node:crypto";
+import { watch } from "node:fs";
+import { mkdir as mkdir14, readdir as readdir27 } from "node:fs/promises";
+import path60 from "node:path";
+var admissionHash = (input) => createHash62("sha256").update(JSON.stringify(input)).digest("hex");
+var dispatchRequestsBucket = "dispatch-requests";
+async function signedMessage(data, key8) {
+  const source = await readUserRequestSource(data, key8);
+  if (!source) return;
+  if (!key8.supplementId) return source.originalText;
+  const note = await readAuthorizedReadOnly(data, "user-request-supplements", key8.supplementId);
+  const { id: id6, recordedAt, ...binding3 } = note;
+  if (id6 !== key8.supplementId || admissionHash(binding3) !== id6 || binding3.sourceId !== source.id || binding3.sourceSha256 !== admissionHash(source)) throw new Error("Supplement does not match the authenticated source");
+  return binding3.originalText;
+}
+async function admissionPermission(data, key8) {
+  const prompt = await signedMessage(data, key8);
+  if (!prompt) return "unverified";
+  const status = await userRequestStatus(data, key8);
+  if (status.status === "revoked") return "stop";
+  const receipt = status.receipts.find((r) => r.objectiveLines.length);
+  if (status.status !== "expressed" || receipt?.decision !== "expressed" || receipt.basis !== "direct_instruction" || receipt.source !== "UserPromptSubmit" || receipt.sessionId !== key8.sessionId || receipt.turnId !== key8.turnId || receipt.originalText !== prompt || receipt.scopeSha256 !== status.scopeSha256) return "unverified";
+  return receipt;
+}
+function canonicalWriterPaths(paths) {
+  if (!paths.length) throw new Error("Empty writer scope");
+  return paths.map((name2) => {
+    if (name2.split("/").some((segment) => !segment || /[. ]$|[\\:*?"<>|\x00-\x1f]/.test(segment)))
+      throw new Error("Expected canonical repository-relative paths");
+    return name2.normalize("NFC").toLowerCase();
+  });
+}
+function overlap(a, b) {
+  return a.some((x) => b.some((y) => x === y || x.startsWith(y + "/") || y.startsWith(x + "/")));
+}
+function admissionBinding(view, receipt) {
+  const { activeIntentId, activeRunId, generation: generation4, parts: parts2 } = view;
+  if (!generation4 || !activeIntentId || !activeRunId || !parts2.length || new Set(parts2.map((p) => p.id)).size !== parts2.length)
+    throw new Error("Expected an exact admission generation and unique approved portions");
+  for (const part of parts2) {
+    if (!part.id) throw new Error("Missing portion identity");
+    canonicalWriterPaths(part.paths);
+  }
+  return { activeIntentId, activeRunId, generation: generation4, parts: parts2, intentId: receipt.intentId, receiptId: receipt.id, scope: receipt.scopeSha256 };
+}
+function admissionBlocker(view, job) {
+  const { operationId } = job;
+  const claims = view.claims.map((claim) => ({ owner: claim.owner, paths: canonicalWriterPaths(claim.paths) }));
+  if (!Number.isSafeInteger(view.remaining) || view.remaining < 1) return { operationId, state: "budget" };
+  const conflict = claims.find((c) => overlap(c.paths, canonicalWriterPaths(job.paths)));
+  if (conflict) return { operationId, state: "overlap", owner: conflict.owner };
+  if (!Number.isSafeInteger(view.freeSlots) || view.freeSlots < 1) return { operationId, state: "capacity" };
+}
+var inFlight = /* @__PURE__ */ new WeakMap();
+async function lookup(host2, id6) {
+  try {
+    return await host2.lookup(id6);
+  } catch {
+    return "unknown";
+  }
+}
+async function admitIndependentWork(data, key8, host2) {
+  const parts2 = [];
+  const receipt = await admissionPermission(data, key8);
+  if (typeof receipt === "string") return { state: receipt, parts: parts2 };
+  const initial = structuredClone(await host2.inspect(receipt));
+  if (key8.activeIntentId !== void 0 && key8.activeIntentId !== initial.activeIntentId || key8.runId !== void 0 && key8.runId !== initial.activeRunId) throw new Error("Dispatch owner changed");
+  if (initial.disposition !== "add") return { state: initial.disposition, parts: parts2 };
+  if (initial.activeIntentId === key8.intentId) return { state: "correct", parts: parts2 };
+  if (!Number.isSafeInteger(initial.remaining) || initial.remaining < 1) return { state: "budget", parts: parts2 };
+  const plan = admissionBinding(initial, receipt);
+  const id6 = key8.supplementId ?? key8.sourceId;
+  await putAuthorizedOnceExact(data, "dispatch-admissions", id6, plan);
+  const planHash = admissionHash(plan);
+  const pending = inFlight.get(host2) ?? /* @__PURE__ */ new Map();
+  inFlight.set(host2, pending);
+  for (const part of plan.parts) {
+    const operationId = admissionHash([id6, planHash, part.id]);
+    const job = { ...part, operationId, intentId: key8.intentId, generation: plan.generation };
+    const observed = await lookup(host2, operationId);
+    if (observed !== "absent") {
+      parts2.push({ operationId, state: observed === "started" ? "started" : "uncertain" });
+      continue;
+    }
+    const recheck = async () => {
+      const current = await admissionPermission(data, key8);
+      if (typeof current === "string") throw new Error("Admission permission changed or withdrawn");
+      const view = await host2.inspect(current);
+      if (view.disposition !== "add" || admissionHash(admissionBinding(view, current)) !== planHash)
+        throw new Error("Admission changed before reservation");
+      return admissionBlocker(view, job);
+    };
+    const wait2 = await recheck();
+    if (wait2) {
+      parts2.push(wait2);
+      continue;
+    }
+    const reserve = async () => {
+      const prior = await lookup(host2, operationId);
+      if (prior !== "absent") return { operationId, state: prior === "started" ? "started" : "uncertain" };
+      let failedFence;
+      const fence = async () => {
+        try {
+          if (await recheck()) throw new Error("Admission capacity or writer ownership changed");
+        } catch (e) {
+          failedFence = e;
+          throw e;
+        }
+      };
+      try {
+        return { operationId, state: await host2.reserveOnce(job, fence) };
+      } catch {
+        if (failedFence) throw failedFence;
+        const state = await lookup(host2, operationId);
+        return { operationId, state: state === "started" ? "started" : "uncertain" };
+      }
+    };
+    const localKey = JSON.stringify([path60.resolve(data), operationId]);
+    let task2 = pending.get(localKey);
+    if (!task2) {
+      task2 = reserve().finally(() => pending.delete(localKey));
+      pending.set(localKey, task2);
+    }
+    parts2.push(await task2);
+  }
+  return { state: "admitted", parts: parts2 };
+}
+async function observeDispatchRequests(data, host2) {
+  const dir = path60.join(data, dispatchRequestsBucket);
+  await mkdir14(dir, { recursive: true });
+  let closed = false, pending = false;
+  let active2;
+  const inspect = async (file) => {
+    const id6 = file.slice(0, -5);
+    const key8 = await readAuthorizedReadOnly(data, dispatchRequestsBucket, id6);
+    if ((key8.supplementId ?? key8.sourceId) !== id6) throw new Error("Dispatch request identity changed");
+    const prompt = await signedMessage(data, key8);
+    if (!prompt || closed) return;
+    const intentId = await host2.resolve({ ...key8, prompt });
+    if (!intentId || closed || intentId === key8.activeIntentId) return;
+    await admitIndependentWork(data, { ...key8, intentId }, host2);
+  };
+  const scan = async () => {
+    do {
+      pending = false;
+      for (const file of await readdir27(dir)) {
+        if (closed) return;
+        if (/^[a-f0-9]{64}\.json$/.test(file)) await inspect(file).catch(host2.onError);
+      }
+    } while (pending && !closed);
+  };
+  const wake = () => {
+    if (closed) return;
+    if (active2) {
+      pending = true;
+      return;
+    }
+    active2 = scan().catch(host2.onError).finally(() => {
+      active2 = void 0;
+    });
+  };
+  const watcher = watch(dir, (_, name2) => {
+    if (!name2 || name2.endsWith(".json")) wake();
+  });
+  watcher.on("error", host2.onError);
+  const unsubscribe = host2.subscribe?.(wake);
+  wake();
+  await active2;
+  return { async close() {
+    closed = true;
+    watcher.close();
+    unsubscribe?.();
+    await active2;
+  } };
 }
 
 // src/server.ts
@@ -46676,17 +46856,17 @@ async function captainIssueIntent(store, { session_id, turn_id, project_root, pr
   const references = { ...plan_reference ? { planReference: plan_reference } : {}, ...external_task_ref ? { externalTaskReference: external_task_ref } : {} };
   const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, ...hosted_base ? { hostedBase: hosted_base } : {}, action: action3, requestKind: request_kind, sourceRequestId: source_request_id, ...references, ...source ? { adapterPrompt } : {} }, async () => {
     if (!resume_of && task_id && action3 !== "start") {
-      const commonGitDir2 = path60.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
-      const selected2 = (await store.doctor(commonGitDir2)).activeRuns.filter((run) => run.taskId === task_id && path60.resolve(run.projectRoot) === path60.resolve(project_root));
+      const commonGitDir2 = path61.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
+      const selected2 = (await store.doctor(commonGitDir2)).activeRuns.filter((run) => run.taskId === task_id && path61.resolve(run.projectRoot) === path61.resolve(project_root));
       const candidates = await Promise.all(selected2.map((run) => store.status(run.intentId)));
-      const matching = candidates.filter((run) => (run.status !== "green" || isPendingPlanReview(run)) && run.taskId === task_id && path60.resolve(run.projectRoot) === path60.resolve(project_root));
+      const matching = candidates.filter((run) => (run.status !== "green" || isPendingPlanReview(run)) && run.taskId === task_id && path61.resolve(run.projectRoot) === path61.resolve(project_root));
       if (matching.length > 1) throw new Error("task resume is ambiguous; supply resume_of for the intended run");
       resume_of = matching[0]?.intentId;
     }
     if (action3 === "resume" && !resume_of) throw new Error("no unfinished run found; supply task_id or resume_of");
     if (resume_of) {
       const run = await store.status(resume_of);
-      if (run.status === "green" && !isPendingPlanReview(run) || path60.resolve(run.projectRoot) !== path60.resolve(project_root)) throw new Error("resume target is completed or belongs to a different project");
+      if (run.status === "green" && !isPendingPlanReview(run) || path61.resolve(run.projectRoot) !== path61.resolve(project_root)) throw new Error("resume target is completed or belongs to a different project");
       if (task_id && run.taskId !== task_id) throw new Error("resume task_id conflicts with the existing run");
       if (external_task_ref) {
         const previousSelector = (await store.intentRecord(run.intentId))?.externalTaskReference;
@@ -46730,14 +46910,14 @@ async function captainIssueIntent(store, { session_id, turn_id, project_root, pr
       targetOid = await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root);
       await repositoryIdentity(project_root, target_branch, targetOid);
     }
-    const commonGitDir = task_id && !resume_of ? path60.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root)) : void 0;
+    const commonGitDir = task_id && !resume_of ? path61.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root)) : void 0;
     const intentId2 = commonGitDir && task_id ? scopedTaskIntentId(commonGitDir, task_id, target_branch) : `intent-${randomUUID15()}`;
     const selected = {
       intentId: intentId2,
       issuedAt: source?.recordedAt ?? (/* @__PURE__ */ new Date()).toISOString(),
       sessionId: session_id,
       turnId: turn_id,
-      projectRoot: path60.resolve(project_root),
+      projectRoot: path61.resolve(project_root),
       prompt,
       ...task_id ? { taskId: task_id } : {},
       ...resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId2, task_id, task_title, milestone),
@@ -47003,10 +47183,10 @@ async function captainAbortMerge(store, { intent_id }, dependencies = mergeDepen
   await store.releaseWorktreeMutation(intent_id, mutation);
   return discarded;
 }
-async function startCaptainMcp() {
+async function startCaptainMcp(dispatchHost) {
   const loadedAt = (/* @__PURE__ */ new Date()).toISOString();
-  const entrySha256 = "sha256:" + createHash62("sha256").update(readFileSync(fileURLToPath3(import.meta.url))).digest("hex");
-  const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path60.join(process.env.CODEX_HOME || path60.join(os8.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
+  const entrySha256 = "sha256:" + createHash63("sha256").update(readFileSync(fileURLToPath3(import.meta.url))).digest("hex");
+  const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path61.join(process.env.CODEX_HOME || path61.join(os8.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
   const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
   const checkpointMetrics = createCheckpointObserver(process.env.CAPTAIN_METRICS_CONFIG, dataRoot);
   const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
@@ -47017,7 +47197,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.26.0" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -47037,7 +47217,7 @@ async function startCaptainMcp() {
       ...fingerprints,
       pid: process.pid,
       loadedAt,
-      ...include_local_paths ? { root, authorityRoot: path60.resolve(dataRoot) } : {}
+      ...include_local_paths ? { root, authorityRoot: path61.resolve(dataRoot) } : {}
     };
   }));
   server.registerTool("captain_runtime_task_compatibility", {
@@ -47045,9 +47225,9 @@ async function startCaptainMcp() {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { intent_id: external_exports.string().regex(/^[A-Za-z0-9_-]+$/), project_root: external_exports.string().min(1) }
   }, async ({ intent_id, project_root }) => guarded(async () => {
-    const actual = path60.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
+    const actual = path61.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
     const run = await store.readRuntimeCompatibleRun(intent_id);
-    const expected = path60.resolve(run.commonGitDir);
+    const expected = path61.resolve(run.commonGitDir);
     const matches2 = process.platform === "win32" ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
     if (!matches2) throw new Error("Signed task belongs to a different repository");
     return {
@@ -47060,7 +47240,7 @@ async function startCaptainMcp() {
       phase: run.phase,
       status: run.status,
       worktree: run.worktreePath,
-      policySha256: createHash62("sha256").update(JSON.stringify(run.policy)).digest("hex")
+      policySha256: createHash63("sha256").update(JSON.stringify(run.policy)).digest("hex")
     };
   }));
   server.registerTool("captain_record_external_retirement", {
@@ -47359,7 +47539,7 @@ async function startCaptainMcp() {
   }, async (args) => guarded(async () => {
     const run = await store.readHistoricalRun(args.intent_id);
     const common2 = await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], args.checkout);
-    const sameRepository11 = process.platform === "win32" ? path60.resolve(common2).toLowerCase() === path60.resolve(run.commonGitDir).toLowerCase() : path60.resolve(common2) === path60.resolve(run.commonGitDir);
+    const sameRepository11 = process.platform === "win32" ? path61.resolve(common2).toLowerCase() === path61.resolve(run.commonGitDir).toLowerCase() : path61.resolve(common2) === path61.resolve(run.commonGitDir);
     if (!sameRepository11) throw new Error("Evidence attempt belongs to another local Git repository");
     return projectCaptainEvidenceAttempt(run, args.receipt_index, "1");
   }));
@@ -47804,9 +47984,13 @@ async function startCaptainMcp() {
       ...recovery ? { commit_recovery: recovery } : {}
     };
   }));
+  const admissions = dispatchHost && await observeDispatchRequests(dataRoot, dispatchHost);
+  if (admissions) server.server.onclose = () => {
+    void admissions.close();
+  };
   await server.connect(new StdioServerTransport());
 }
-if (process.argv[1] && path60.resolve(process.argv[1]) === fileURLToPath3(import.meta.url)) await startCaptainMcp();
+if (process.argv[1] && path61.resolve(process.argv[1]) === fileURLToPath3(import.meta.url)) await startCaptainMcp();
 export {
   captainAbortMerge,
   captainBegin,
