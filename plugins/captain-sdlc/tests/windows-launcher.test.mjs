@@ -52,6 +52,7 @@ test('Codex hook groups route every Windows hook through the hidden launcher', (
     UserPromptSubmit: 'user-prompt.mjs',
     PreToolUse: 'mutation-gate.mjs',
     Stop: 'completion-gate.mjs',
+    SubagentStop: 'completion-gate.mjs',
   };
   assert.deepEqual(Object.keys(config.hooks).sort(), Object.keys(scripts).sort());
   for (const [event, script] of Object.entries(scripts)) {
@@ -65,6 +66,25 @@ test('Codex hook groups route every Windows hook through the hidden launcher', (
     assert.equal(handler.commandWindows, `try { $hook = Start-Process -FilePath (Join-Path $env:PLUGIN_ROOT 'bin/captain-hook.exe') -ArgumentList ('"{0}"' -f (Join-Path $env:PLUGIN_ROOT 'scripts/${script}')) -NoNewWindow -Wait -PassThru -ErrorAction Stop; exit $hook.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`);
     assert.equal(handler.async, undefined);
   }
+});
+
+test('DF-057 registered Windows commands preserve distinct parent and child observations', async t => {
+  const { mkdtemp, readdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const data = await mkdtemp(path.join(tmpdir(), 'captain-stop-'));
+  t.after(() => rm(data, { recursive:true, force:true }));
+  const env = { ...process.env, PLUGIN_ROOT:root, PLUGIN_DATA:data, CAPTAIN_PLUGIN_DATA:data, CODEX_PLUGIN_DATA:data };
+  for (const event of ['SubagentStop', 'Stop', 'SubagentStop']) {
+    const [handler] = config.hooks[event][0].hooks;
+    const input = JSON.stringify({ hook_event_name:event, session_id:'parent', cwd:root, turn_id:'turn',
+      ...(event === 'SubagentStop' ? {agent_type:'worker', agent_id:'child'} : {}) });
+    const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', handler.commandWindows],
+      { env, input, encoding:'utf8', windowsHide:true, timeout:15000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+  }
+  const names = await readdir(path.join(data, 'completion-observations'));
+  assert.deepEqual(names.map(name => name.split('-')[0]).sort(), ['Stop', 'SubagentStop']);
 });
 
 test('DF-009 registered Windows hook accepts shell_command inspection before Begin', () => {

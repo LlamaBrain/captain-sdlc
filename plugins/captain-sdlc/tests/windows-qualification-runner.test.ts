@@ -98,3 +98,111 @@ test("precharged retries cannot admit a worker in the shutdown reserve", async t
   assert.equal(clock.workExpired(), true);
   assert.equal(clock.expired(), false);
 });
+
+function performanceFailure(id: string, sourceHead: string, progress: unknown) {
+  return { schemaVersion:1, kind:"captain-windows-performance", id, state:"failed",
+    identity:{sourceHead}, stages:{"signed-proof":{status:1}}, progress };
+}
+
+test("DF-057 replays a missed provisional failure once and reconciles only a matching final report", async t => {
+  const { observeQualification } = await import("../scripts/windows-qualification-runner.mjs");
+  assert.equal(typeof observeQualification, "function", "missing owner diagnosis during drain");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = await mkdtemp(join(tmpdir(), "captain-qualification-observe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const attempt = "7d8b0936-6091-475d-9de9-a98255690909";
+  const binding = { attempt, producer: attempt, candidate: "a".repeat(40), owner: "intent-" + attempt };
+  const diagnostics: unknown[] = [];
+  const open = () => observeQualification(directory, binding, (event: unknown, receive: () => boolean) => { if (receive()) diagnostics.push(event); });
+  const first = { file:"tests/b-fast.test.ts", passed:false, observedAt:123, message:"private text" };
+  const progress = { ...binding, snapshotAt:135, completed:[first], active:[{file:"tests/a-slow.test.ts"}] };
+  const report = performanceFailure(attempt, binding.candidate, progress);
+  const owner = open();
+  for (const changed of [{candidate:"b".repeat(40)}, {producer:"other"}, {attempt:"old"}, {owner:"another"}]) {
+    owner.observe({ ...progress, ...changed });
+  }
+  owner.observe({ ...progress, completed:[{...first, passed:true}] });
+  owner.observe({ ...progress, completed:[{...first, file:"../private.test.ts"}] });
+  owner.observe({ ...progress, completed:[{...first, cancelled:true}] });
+  assert.deepEqual(diagnostics, []);
+  // No live delivery. Recover from the durable progress snapshot after restart.
+  const restored = open();
+  restored.observe(progress);
+  restored.observe(progress);
+  open().observe({ ...progress, completed:[first, {...first, file:"tests/c.test.ts"}] });
+  assert.deepEqual(diagnostics, [{ ...binding, kind:"provisional", action:"diagnose-read-only",
+    evidence:"progress.json#/completed/0", file:first.file, observedAt:123 }]);
+  assert.equal(restored.reconcile({...report, id:"other"}), false);
+  assert.equal(restored.reconcile({...report, identity:{sourceHead:"b".repeat(40)}}), false);
+  assert.equal(restored.reconcile(report), true);
+  assert.equal(open().reconcile(report), false);
+  open().observe(progress);
+  assert.equal(diagnostics.length, 1);
+});
+
+test("DF-057 reattaches after a missed snapshot and never wakes for a cancelled or finalized attempt", async t => {
+  const { observeQualification } = await import("../scripts/windows-qualification-runner.mjs");
+  const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const attempt = "17275bdc-e3ad-433a-85d6-3526472d3a79";
+  const binding = { attempt, producer:attempt, candidate:"b".repeat(40), owner:"intent-" + attempt };
+  for (const state of ["draining", "cancelled", "failed", "passed"]) {
+    const directory = await mkdtemp(join(tmpdir(), "captain-qualification-restore-"));
+    t.after(() => rm(directory, {recursive:true, force:true}));
+    const progress = { ...binding, snapshotAt:200, completed:[{ file:"tests/test-one.test.ts",
+      observedAt:100, passed:state === "passed" }] };
+    const report = performanceFailure(attempt, binding.candidate, progress);
+    await writeFile(join(directory, "progress.json"), JSON.stringify(progress));
+    if (state === "cancelled") await writeFile(join(directory, "progress.json.cancel"), "cancel");
+    if (state === "failed") await writeFile(join(directory, "report.json"), JSON.stringify(report));
+    const events: unknown[] = [];
+    const open = () => observeQualification(directory, binding, (event: unknown, receive: () => boolean) => { if (receive()) events.push(event); });
+    open().follow()();
+    open().follow()();
+    assert.equal(events.length, state === "draining" ? 1 : 0);
+    if (state === "draining") {
+      await writeFile(join(directory, "report.json"), JSON.stringify(report));
+      open().follow()();
+      const final = JSON.parse(await readFile(join(directory, "diagnosis-result.json"), "utf8"));
+      assert.equal(final.state, "failed");
+      assert.equal(open().reconcile(report), false);
+    }
+  }
+});
+
+test("DF-057 retries lost delivery and reconciles a lost acknowledgement without a second diagnosis", async t => {
+  const { observeQualification } = await import("../scripts/windows-qualification-runner.mjs");
+  const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = await mkdtemp(join(tmpdir(), "captain-missed-diagnosis-"));
+  t.after(() => rm(directory, {recursive:true, force:true}));
+  const attempt = "3bd9564f-f5fa-4ce3-8435-7f92668a40ea";
+  const binding = { attempt, producer:attempt, candidate:"e".repeat(40), owner:"intent-" + attempt };
+  const failed = {file:"tests/first.test.ts", passed:false, observedAt:100};
+  const progress = { ...binding, snapshotAt:120, completed:[failed], counts:{failed:1} };
+  let deliveries = 0, receipts = 0;
+  const open = () => observeQualification(directory, binding, (_notice: unknown, receive: () => boolean) => {
+    if (++deliveries === 1) throw Error("before delivery");
+    if (receive()) receipts++;
+    assert.equal(receive(), false);
+    throw Error("after delivery");
+  });
+  assert.throws(() => open().observe(progress), /before delivery/);
+  await assert.rejects(readFile(join(directory, "diagnosis.json")), {code:"ENOENT"});
+  assert.throws(() => open().observe(progress), /after delivery/);
+  assert.equal(open().observe(progress), false);
+  assert.equal(deliveries, 2);
+  assert.equal(receipts, 1);
+  const report = performanceFailure(attempt, binding.candidate, progress);
+  assert.equal(open().reconcile({...report, stages:{}}), false);
+  assert.equal(open().reconcile({...report, progress:{...progress, completed:[]}}), false);
+  assert.equal(open().reconcile({...report, progress:{...progress, completed:[{ ...failed, file:"tests/different.test.ts" }]}}), false);
+  assert.equal(open().reconcile(report), true);
+  const settlement = JSON.parse(await readFile(join(directory, "diagnosis-result.json"), "utf8"));
+  assert.equal(settlement.authority, "performance-report-only");
+  assert.equal(settlement.file, failed.file);
+});

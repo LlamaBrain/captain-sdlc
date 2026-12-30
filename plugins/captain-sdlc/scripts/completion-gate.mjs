@@ -2,7 +2,7 @@
 import { nextInstruction } from "../dist/instruction-queue.js";
 import { readAuthorized } from "../dist/authority.js";
 import { latestRun, validPermit, permitDiagnostic } from "./authoritative-state.mjs";
-import { authorityRoot, hooksEnabled } from "./hook-control.mjs";
+import { authorityRoot, hooksEnabled, recordCompletion } from "./hook-control.mjs";
 import { repositoryUsesLowStrictness, verifyLowStrictCompletion } from "./governed-repository.mjs";
 let raw = ""; for await (const chunk of process.stdin) raw += chunk;
 const input = JSON.parse(raw || "{}");
@@ -10,6 +10,14 @@ let data;
 try { data = authorityRoot(); }
 catch (error) { blocked(error.message); process.exit(0); }
 if (!await hooksEnabled(data, "Stop")) process.exit(0);
+if (input.hook_event_name === "Stop" || input.hook_event_name === "SubagentStop") {
+  // Re-deliveries must still recheck the parent gate against current state.
+  // Child notifications carry the parent's selectors, not permission to
+  // consume a queued parent instruction or decide the parent's next step.
+  try { await recordCompletion(data, input); }
+  catch { console.error("Captain completion observation unavailable. Reconcile from host events."); }
+  if (input.hook_event_name === "SubagentStop") process.exit(0);
+}
 if (await repositoryUsesLowStrictness(input.cwd || process.cwd())) {
   let turn; try { turn = await readAuthorized(data, "turns", `${input.session_id}-${input.turn_id}`); } catch { process.exit(0); }
   if (!turn?.implementationRequired) process.exit(0);

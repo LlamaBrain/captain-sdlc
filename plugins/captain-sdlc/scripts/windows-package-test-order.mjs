@@ -247,13 +247,13 @@ function publishSnapshot(staged, progress) {
 // TAP and per-file summaries are emitted in presentation order, potentially
 // minutes after a worker exits. The outer file dequeue and complete events
 // reflect the actual worker lifecycle even when another file is still running.
-function packageProgress(files, workers, progress) {
+function packageProgress(files, workers, progress, binding) {
   const pending = new Set(files), active = new Map(), completed = [];
   const counts = { total: 0, passed: 0, failed: 0, skipped: 0, cancelled: 0, todo: 0 };
   let initial = true;
   function publish() {
     const now = Date.now();
-    const state = { workers, totalFiles: files.length, snapshotAt: now,
+    const state = { ...binding, workers, totalFiles: files.length, snapshotAt: now,
       active: Array.from(active, ([file, startedAt]) => ({ file, startedAt, expectedMs: weight(file) })),
       pending: [...pending], pendingWeights: Object.fromEntries(Array.from(pending, file => [file, weight(file)])),
       completed, counts };
@@ -285,7 +285,10 @@ function packageProgress(files, workers, progress) {
       events.on("test:complete", ({ file, name, nesting, details }) => {
         if (nesting === 0 && active.has(name) && file === path.resolve(name)) {
           active.delete(name);
-          completed.push({ file: name, durationMs: details.duration_ms });
+          const cancelled = existsSync(progress + ".cancel") ||
+            ["cancelledByParent", "testAborted", "testTimeoutFailure"].includes(details.error?.failureType);
+          completed.push({ file: name, durationMs: details.duration_ms, passed: details.passed,
+            observedAt: Date.now(), ...(cancelled ? { cancelled: true } : {}) });
           update();
         }
       });
@@ -305,7 +308,18 @@ export async function runWindowsPackageTests(concurrency, progress) {
   const files = orderFiles(globSync(pattern), concurrency);
   if (!files.length) throw new Error(`No tests matched ${pattern}.`);
   if (progress && !path.isAbsolute(progress)) throw new Error("CAPTAIN_TEST_PROGRESS must be absolute");
-  const monitor = progress && packageProgress(files, concurrency, progress);
+  const raw = process.env.CAPTAIN_QUALIFICATION_OBSERVATION;
+  delete process.env.CAPTAIN_QUALIFICATION_OBSERVATION;
+  let binding;
+  if (raw) {
+    try {
+      const { attempt, producer, candidate, owner } = JSON.parse(raw);
+      if (attempt === producer && producer === process.env.CAPTAIN_QUALIFICATION_PRODUCER &&
+          /^[0-9a-f-]{36}$/.test(producer) && /^[0-9a-f]{40}$/.test(candidate) && /^intent-[0-9a-f-]{36}$/.test(owner))
+        binding = { attempt, producer, candidate, owner };
+    } catch { /* Malformed telemetry cannot change the worker result. */ }
+  }
+  const monitor = progress && packageProgress(files, concurrency, progress, binding);
   const cancelled = () => progress && existsSync(progress + ".cancel");
   if (cancelled()) throw new Error("Package qualification cancelled before launch");
   const destination = await open(reportPath, "w");

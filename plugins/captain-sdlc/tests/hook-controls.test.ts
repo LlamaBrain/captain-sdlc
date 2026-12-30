@@ -130,3 +130,86 @@ test("contradictory records cannot suppress enforcement or count as verified con
     assert.equal(denied.hookSpecificOutput.permissionDecision, "deny");
   }
 });
+
+test("DF-057 registers child completion independently and keeps parent enforcement on replay", async t => {
+  const { data, hook } = await fixture(t);
+  const { hooks } = JSON.parse(await readFile(path.join(root, "hooks/hooks.json"), "utf8"));
+  assert.equal(hooks.Stop.length, 1);
+  assert.equal(hooks.SubagentStop?.length, 1, "the installed manifest must register child completion");
+  for (const event of ["Stop", "SubagentStop"]) {
+    const [entry] = hooks[event][0].hooks;
+    assert.match(entry.command, /completion-gate\.mjs/);
+    assert.match(entry.commandWindows, /completion-gate\.mjs/);
+  }
+  await writeAuthorized(data, "turns", "fresh-pending", { implementationRequired: true });
+  const parent = { turn_id: "pending", hook_event_name: "Stop", last_assistant_message: "private result" };
+  const child = { ...parent, hook_event_name: "SubagentStop", agent_id: "child", agent_type: "worker" };
+  for (let replay = 0; replay < 2; replay++) {
+    assert.equal(hook("completion-gate.mjs", child), "", "a child event must never block for the parent");
+    assert.equal(JSON.parse(hook("completion-gate.mjs", parent)).decision, "block");
+  }
+  assert.equal((await readAuthorized<any>(data, "turns", "fresh-pending")).implementationRequired, true);
+});
+
+test("DF-057 replays missed host completion without conflating agents or granting authority", async t => {
+  const { data } = await fixture(t);
+  const { recordCompletion } = await import("../scripts/hook-control.mjs");
+  assert.equal(typeof recordCompletion, "function", "missing deduplicated completion observation");
+  const parent = { hook_event_name:"Stop", session_id:"s", turn_id:"t", last_assistant_message:"private" };
+  const child = { ...parent, hook_event_name:"SubagentStop", agent_id:"worker", agent_type:"default" };
+  assert.equal(await recordCompletion(data, {...parent, hook_event_name:"SessionEnd"}), false);
+  assert.equal(await recordCompletion(data, {...child, agent_id:""}), false);
+  assert.equal(await recordCompletion(data, child), true);
+  assert.equal(await recordCompletion(data, {...child, last_assistant_message:"changed"}), false);
+  assert.equal(await recordCompletion(data, {...child, agent_id:"other"}), true);
+  assert.equal(await recordCompletion(data, parent), true);
+  assert.equal(await recordCompletion(data, parent), false);
+  assert.equal(await recordCompletion(data, {...parent, turn_id:"next"}), true);
+  for (const bucket of ["turns","permits"]) {
+    await assert.rejects(readAuthorized(data, bucket, "s-t"), {code:"ENOENT"});
+  }
+});
+
+test("DF-057 recovers a missed completion only for the matching host thread and turn", async t => {
+  const { data, control, hook } = await fixture(t);
+  const { reconcileCompletion } = await import("../scripts/hook-control.mjs");
+  const event = { method:"turn/completed", params:{ threadId:"worker",
+    turn:{ id:"child-turn", status:"completed" } } };
+  const child = { hook_event_name:"SubagentStop", session_id:"parent", turn_id:"child-turn", agent_id:"worker" };
+  assert.equal(await reconcileCompletion(data, child, { ...event, method:"turn/started" }), false);
+  assert.equal(await reconcileCompletion(data, { ...child, agent_id:"other" }, event), false);
+  assert.equal(await reconcileCompletion(data, { ...child, turn_id:"old" }, event), false);
+  assert.equal(await reconcileCompletion(data, child, { ...event, params:{ ...event.params,
+    turn:{ ...event.params.turn, status:"interrupted" } } }), false);
+  control("off", "Stop");
+  assert.equal(await reconcileCompletion(data, child, event), false);
+  control("on", "Stop");
+  const outcomes = await Promise.all([reconcileCompletion(data, child, event), reconcileCompletion(data, child, event)]);
+  assert.equal(outcomes.filter(Boolean).length, 1);
+  assert.equal(hook("completion-gate.mjs", child), "");
+  const parent = { hook_event_name:"Stop", session_id:"parent", turn_id:"parent-turn" };
+  assert.equal(hook("completion-gate.mjs", parent), "");
+  assert.equal(await reconcileCompletion(data, parent, { method:event.method, params:{
+    threadId:"parent", turn:{ id:"parent-turn", status:"completed" } } }), false);
+  const { readdir } = await import("node:fs/promises");
+  const markers = await readdir(path.join(data, "completion-observations"));
+  assert.equal(markers.length, 2);
+  assert.ok(markers.every(name => /^(?:Stop|SubagentStop)-[0-9a-f]{64}\.seen$/.test(name)));
+});
+
+test("DF-057 accepts a missed turn on the public hook CLI and deduplicates a later child notification", async t => {
+  const { data, hook, env } = await fixture(t);
+  const expected = {hook_event_name:"SubagentStop", session_id:"supervisor", turn_id:"worker-turn", agent_id:"worker"};
+  const replay = (threadId:string) => JSON.parse(execFileSync(process.execPath,
+    [path.join(root, "scripts/hook-control.mjs"), "reconcile"], {
+      cwd:root, env, windowsHide:true, encoding:"utf8",
+      input:JSON.stringify({expected, notification:{method:"turn/completed", params:{
+        threadId, turn:{id:expected.turn_id, status:"completed"} } }}),
+    }));
+  assert.deepEqual(replay("another"), {recorded:false});
+  assert.deepEqual(replay("worker"), {recorded:true});
+  assert.deepEqual(replay("worker"), {recorded:false});
+  assert.equal(hook("completion-gate.mjs", expected), "");
+  const { readdir } = await import("node:fs/promises");
+  assert.equal((await readdir(path.join(data, "completion-observations"))).length, 1);
+});

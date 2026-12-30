@@ -1,7 +1,7 @@
 import { spawn, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { linkSync, statSync, unlinkSync, closeSync, existsSync, globSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { watch, linkSync, statSync, unlinkSync, closeSync, existsSync, globSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
@@ -116,6 +116,105 @@ export function publishReceipt(destination, receipt, withinBudget) {
   }
 }
 
+// Telemetry stays outside the proof path. Only the owner of this exact
+// qualification may receive a notice; a snapshot cannot nominate a recipient.
+export function observeQualification(directory, { attempt, producer, candidate, owner }, notify) {
+  const binding = { attempt, producer, candidate, owner };
+  const matches = source => source && Object.keys(binding).every(key => source[key] === binding[key]);
+  const progressFile = path.join(directory, "progress.json");
+  const reportFile = path.join(directory, "report.json");
+  const diagnosis = path.join(directory, "diagnosis.json");
+  const settlement = path.join(directory, "diagnosis-result.json");
+  const once = (file, record) => {
+    try { return publishReceipt(file, record, () => true); }
+    catch (error) { if (error.code === "EEXIST") return false; throw error; }
+  };
+
+  const pending = path.join(directory, "provisional.json");
+  function firstFailure(progress) {
+    if (!matches(progress) || !Array.isArray(progress.completed) || !Number.isSafeInteger(progress.snapshotAt)) return;
+    const index = progress.completed.findIndex(entry => entry?.passed === false && !entry.cancelled &&
+      Number.isSafeInteger(entry.observedAt) && entry.observedAt > 0 && entry.observedAt <= progress.snapshotAt &&
+      typeof entry.file === "string" && /^tests[\\/][a-z0-9_-]+\.test\.ts$/i.test(entry.file));
+    if (index < 0) return;
+    const { file, observedAt } = progress.completed[index];
+    return { ...binding, kind:"provisional", action:"diagnose-read-only",
+      evidence:"progress.json#/completed/" + index, file:file.replaceAll("\\", "/"), observedAt };
+  }
+
+  const stopped = () => existsSync(progressFile + ".cancel") || existsSync(reportFile) || existsSync(diagnosis);
+  function observe(progress, current = () => progress) {
+    if (stopped()) return false;
+    const notice = firstFailure(progress);
+    if (!notice) return false;
+    if (!once(pending, notice) && !isDeepStrictEqual(readProgress(pending), notice)) return false;
+
+    // Recovery may redeliver a pending notice. The existing parent reads the
+    // current progress, never test output or a path supplied by the worker.
+    // A lost acknowledgement after the atomic receipt cannot repeat the effect.
+    const receive = () => {
+      if (stopped()) return false;
+      const startedAt = Date.now();
+      const live = current();
+      if (!isDeepStrictEqual(firstFailure(live), notice)) return false;
+      const draining = Array.isArray(live.active) && live.active.length > 0;
+      const orderedFailureVisible = live.counts?.failed > 0;
+      if (stopped()) return false;
+      return once(diagnosis, { ...notice, startedAt, draining, orderedFailureVisible });
+    };
+    notify(notice, receive);
+    return existsSync(diagnosis);
+  }
+
+  function reconcile(report) {
+    const notice = firstFailure(report?.progress);
+    const receipt = readProgress(diagnosis);
+    const stage = report?.stages?.["signed-proof"];
+    if (!notice || report.kind !== "captain-windows-performance" || report.schemaVersion !== 1 ||
+        report.id !== attempt || report.identity?.sourceHead !== candidate ||
+        !Number.isSafeInteger(stage?.status) || stage.status === 0 ||
+        !["failed", "invalidated", "interrupted", "performance-failure"].includes(report.state) ||
+        !isDeepStrictEqual(readProgress(pending), notice) || !Number.isSafeInteger(receipt?.startedAt) ||
+        !Object.keys(notice).every(key => receipt[key] === notice[key])) return false;
+    // Failure reports settle this observation only. They are never signed
+    // qualification receipts, release decisions or permission to start a retry.
+    return once(settlement, { ...binding, file:notice.file, state:report.state,
+      authority:"performance-report-only", reconciledAt:Date.now(), evidence:"report.json" });
+  }
+
+  // Re-read durable state on attach and after missed or coalesced notifications.
+  // Diagnostic I/O errors have no authority to abort a worker or grant proof.
+  function follow() {
+    let warned = false, closed = false;
+    function refresh() {
+      if (closed) return;
+      try {
+        if (existsSync(reportFile)) reconcile(readProgress(reportFile));
+        else if (!stopped()) observe(readProgress(progressFile), () => readProgress(progressFile));
+      } catch {
+        if (!warned) console.error("Qualification diagnosis unavailable. Inspect the retained progress.");
+        warned = true;
+      }
+    }
+    let watcher;
+    try {
+      watcher = watch(directory, { persistent:false }, (_, file) => {
+        if (!file || file === "progress.json" || file === "report.json") refresh();
+      });
+      watcher.on("error", () => watcher.close());
+    } catch { /* Bounded reconciliation below still observes the same files. */ }
+    const recovery = setInterval(refresh, 1000).unref();
+    refresh();
+    return () => {
+      watcher?.close();
+      clearInterval(recovery);
+      refresh();
+      closed = true;
+    };
+  }
+  return { observe, reconcile, follow };
+}
+
 export async function runWindowsQualification(args = process.argv.slice(2)) {
   const began = performance.now();
   const setupMs = elapsedBeforeLaunch(process.env.CAPTAIN_QUALIFICATION_STARTED_MS);
@@ -149,7 +248,7 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
     const files = globSync("tests/*.test.ts");
     const controller = new AbortController();
     const { signal } = controller;
-    let head, tree, identity, previous;
+    let head, tree, identity, previous, closeObserver, observation;
     const identityOf = async () => ({
       ...await packageIdentity(process.cwd(), true, signal),
       sourceHead: head, node: process.version, npm: sha256(await readFile(npm, { signal })),
@@ -217,7 +316,9 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
         const args = joined ? [path.join(import.meta.dirname, "signed-windows-proof.mjs"),signed,head,tree] : [npm,"run",scope];
         if (!mayWork()) return 1;
         const child = spawn(process.execPath, args, {
-          env: joined ? {...env, CAPTAIN_SIGNED_WINDOWS_PROGRESS:progressFile} : scope === packageGate ? { ...env, CAPTAIN_TEST_PROGRESS: progressFile } : env,
+          env: joined ? { ...env, CAPTAIN_SIGNED_WINDOWS_PROGRESS:progressFile,
+            CAPTAIN_QUALIFICATION_OBSERVATION:observation } :
+            scope === packageGate ? { ...env, CAPTAIN_TEST_PROGRESS:progressFile } : env,
           windowsHide: true, detached: process.platform !== "win32",
           stdio: ["ignore", descriptor, descriptor],
         });
@@ -271,6 +372,13 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
       } catch (error) {
         if (!halted) throw error;
       }
+      if (signed && head && !halted) {
+        const binding = { attempt:id, producer:id, candidate:head, owner:signed };
+        observation = JSON.stringify(binding);
+        closeObserver = observeQualification(directory, binding, (notice, receive) => {
+          if (receive()) console.log(JSON.stringify(notice));
+        }).follow();
+      }
       const result = !mayWork() ? 1 : signed ? await qualifySigned(run, () => existsSync(progressFile)) : await qualifyWindows(run, previous, scope => {
         stages[scope] = { ...previous.stages[scope], retainedFrom: previous.id };
         checks[scope] = 0;
@@ -294,6 +402,8 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
         state: halted ?? (result ? "failed" : "passed"), previousReport: retry, progress: progress(), ...timing(),
       };
       save(reportFile, report);
+      closeObserver?.();
+      closeObserver = undefined;
       if (report.state === "failed" && identity && checks.build === 0 && await retainFailure(report)) {
         console.log("Retry failed gates only with npm run qualify:windows -- --retry", reportFile);
       }
@@ -312,6 +422,7 @@ export async function runWindowsQualification(args = process.argv.slice(2)) {
       }
       return halted ? 1 : 0;
     } finally {
+      closeObserver?.();
       budget.close();
       process.off("SIGINT", interrupt);
       process.off("SIGTERM", interrupt);

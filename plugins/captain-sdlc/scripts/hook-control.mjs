@@ -1,10 +1,45 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const hookNames = Object.freeze(["UserPromptSubmit", "PreToolUse", "Stop"]);
+
+// Stop and SubagentStop share the existing Stop maintenance switch. These
+// markers are observations only. Neither a turn stop nor a replay closes a
+// session, grants a permit, or records successful task completion.
+export async function recordCompletion(data, input) {
+  const { hook_event_name: event, session_id: session, turn_id: turn, agent_id: agent } = input;
+  if (event !== "Stop" && event !== "SubagentStop") return false;
+  const keys = event === "Stop" ? [session, turn] : [session, turn, agent];
+  if (!keys.every(key => typeof key === "string" && /^[a-z0-9_-]{1,256}$/i.test(key))) return false;
+  const id = createHash("sha256").update(JSON.stringify(keys)).digest("hex");
+  const directory = path.join(data, "completion-observations");
+  await mkdir(directory, { recursive: true });
+  // An empty exclusive marker is complete at creation even on a concurrent
+  // replay or abrupt shutdown. Never persist transcripts or assistant text.
+  try {
+    const marker = await open(path.join(directory, event + "-" + id + ".seen"), "wx", 0o600);
+    await marker.close();
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+// A previously bound hook identity is required. A host completion is only
+// evidence that this exact turn finished, never a request to run the gate.
+export async function reconcileCompletion(data, expected, notification) {
+  const { hook_event_name: event, session_id: parent, turn_id: turn, agent_id: agent } = expected;
+  const params = notification?.params;
+  if (notification?.method !== "turn/completed" || params?.turn?.status !== "completed" ||
+      params.turn.id !== turn || params.threadId !== (event === "SubagentStop" ? agent : parent) ||
+      !await hooksEnabled(data, "Stop")) return false;
+  return recordCompletion(data, expected);
+}
 
 export function authorityRoot(env = process.env) {
   const roots = [env.CAPTAIN_PLUGIN_DATA, env.CODEX_PLUGIN_DATA, env.PLUGIN_DATA].filter(Boolean).map(value => path.resolve(value));
@@ -74,15 +109,28 @@ async function change(data, event, enabled) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [action, event, ...rest] = process.argv.slice(2);
-  if (!["on", "off", "status"].includes(action) || rest.length || (event !== undefined && !hookNames.includes(event))) {
-    throw new Error("usage: hook-control.mjs <on|off|status> [UserPromptSubmit|PreToolUse|Stop]");
-  }
   const cache = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins/cache/personal/captain-sdlc");
   const installed = path.dirname(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")) === cache;
   const dataRoot = authorityRoot();
   if (action !== "status" && !installed && !(process.env.PLUGIN_DATA || process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA)) throw new Error("Select the authorized PLUGIN_DATA directory before changing hook state");
-  if (action !== "status") await change(dataRoot, event, action === "on");
-  const state = await readHookControl(dataRoot);
-  if (event) state.selected = { event, enabled: state.hooks[event] };
-  process.stdout.write(JSON.stringify(state) + "\n");
+  if (action === "reconcile" && event === undefined) {
+    // Consume only the selected turn/completed event. No transcript reads,
+    // hook settings changes, permit issuance or completion-gate side effects.
+    let raw = "";
+    for await (const chunk of process.stdin) {
+      raw += chunk;
+      if (raw.length > 65536) throw new Error("Provide only the selected completion event");
+    }
+    const { expected, notification } = JSON.parse(raw);
+    const recorded = await reconcileCompletion(dataRoot, expected, notification);
+    process.stdout.write(JSON.stringify({ recorded }) + "\n");
+  } else {
+    if (!["on", "off", "status"].includes(action) || rest.length || (event !== undefined && !hookNames.includes(event))) {
+      throw new Error("usage: hook-control.mjs <on|off|status> [UserPromptSubmit|PreToolUse|Stop] or reconcile with { expected, notification } on stdin");
+    }
+    if (action !== "status") await change(dataRoot, event, action === "on");
+    const state = await readHookControl(dataRoot);
+    if (event) state.selected = { event, enabled: state.hooks[event] };
+    process.stdout.write(JSON.stringify(state) + "\n");
+  }
 }

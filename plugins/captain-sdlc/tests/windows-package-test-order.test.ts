@@ -265,3 +265,85 @@ test("Windows timing evidence covers every current package test", async () => {
   assert.equal(schedule.weight("instruction-veto.test.ts"), 11808);
   assert.equal(schedule.weight("signed-windows-proof.test.ts"), 749);
 });
+
+test("DF-057 publishes the fast file verdict before ordered TAP and preserves the final result", twoWorkers, async t => {
+  const { directory, put } = await fixture(t);
+  await put("tests/a-slow.test.ts", `import test from "node:test";
+    import { readFile, writeFile } from "node:fs/promises";
+    import { setTimeout } from "node:timers/promises";
+    test("slow passing file", { timeout: 10000 }, async t => {
+      while (!t.signal.aborted) {
+        const state = JSON.parse(await readFile("Temp/automation-scratch/progress.json", "utf8"));
+        if (state.completed.some(item => item.file.endsWith("b-fast.test.ts"))) {
+          await writeFile("early.json", JSON.stringify(state));
+          return;
+        }
+        await setTimeout(20, undefined, { signal: t.signal });
+      }
+    });`);
+  await put("tests/b-fast.test.ts", sample("fast failure", "throw Error('sensitive fixture text')"));
+  const result = invoke(directory, "duration", "2");
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  const early = JSON.parse(await readFile(path.join(directory, "early.json"), "utf8"));
+  const final = await packageProgress(directory);
+  assert.equal(early.active.length, 1);
+  assert.equal(path.basename(early.active[0].file), "a-slow.test.ts");
+  assert.equal(early.counts.failed, 0, "the ordered summary is still pending");
+  assert.equal(final.counts.failed, 1);
+  assert.equal(final.counts.passed, 1);
+  assert.equal(result.stdout, await readFile(path.join(directory, evidence), "utf8"));
+  assert.equal(early.completed[0].passed, false, "missing fast file failure during drain");
+  assert.ok(Number.isSafeInteger(early.completed[0].observedAt));
+  assert.ok(early.completed[0].observedAt <= early.snapshotAt);
+  assert.deepEqual(final.completed[0], early.completed[0]);
+  assert.equal(final.completed[1].passed, true);
+  assert.doesNotMatch(JSON.stringify(early), /sensitive fixture text/);
+});
+
+test("DF-057 wakes the existing observer once before the slow file releases, then reconciles", twoWorkers, async t => {
+  const { observeQualification } = await import("../scripts/windows-qualification-runner.mjs");
+  const { directory, put } = await fixture(t);
+  const current = path.join(directory, "Temp/automation-scratch");
+  const attempt = "00000001-0002-0003-0004-000000000005";
+  const binding = { attempt, producer:attempt, candidate:"f".repeat(40), owner:"intent-" + attempt };
+  const messages: any[] = [];
+  const observer = observeQualification(current, binding, (notice: unknown, receive: () => boolean) => { if (receive()) messages.push(notice); });
+  await put("tests/a.test.ts", `import test from "node:test";
+    import { existsSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    test("drain", {timeout:10000}, async t => {
+      if (process.env.CAPTAIN_QUALIFICATION_OBSERVATION) throw Error("inherited observation binding");
+      while (!existsSync("Temp/automation-scratch/diagnosis.json"))
+        await setTimeout(20, undefined, {signal:t.signal});
+    });`);
+  await put("tests/b.test.ts", sample("early", "throw Error('private test name')"));
+  const env = { ...process.env, CAPTAIN_QUALIFICATION_OBSERVATION:JSON.stringify(binding),
+    CAPTAIN_TEST_WORKERS:"2", CAPTAIN_TEST_ORDER:"duration", CAPTAIN_QUALIFICATION_PRODUCER:attempt,
+    CAPTAIN_TEST_PROGRESS:path.join(current, "progress.json") };
+  delete env.NODE_TEST_CONTEXT;
+  const close = observer.follow();
+  try {
+    const { spawn } = await import("node:child_process");
+    const { once } = await import("node:events");
+    const child = spawn(process.execPath, [runner], {cwd:directory, env, windowsHide:true,
+      timeout:20000, stdio:"ignore"});
+    assert.equal((await once(child, "close"))[0], 1);
+  } finally { close(); }
+  const releasedAt = Date.now();
+  const progress = await packageProgress(directory);
+  assert.equal(progress.counts.failed, 1);
+  assert.equal(progress.counts.passed, 1);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].file, "tests/b.test.ts");
+  const diagnostic = JSON.parse(await readFile(path.join(current, "diagnosis.json"), "utf8"));
+  assert.equal(diagnostic.draining, true);
+  assert.equal(diagnostic.orderedFailureVisible, false);
+  assert.ok(diagnostic.startedAt >= messages[0].observedAt);
+  assert.ok(diagnostic.startedAt <= progress.completed[1].observedAt);
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private test name/);
+  const report = { schemaVersion:1, kind:"captain-windows-performance", id:attempt, state:"failed",
+    identity:{sourceHead:binding.candidate}, stages:{"signed-proof":{status:1}}, progress };
+  assert.equal(observer.reconcile(report), true);
+  assert.equal(observer.reconcile(report), false);
+  t.diagnostic(JSON.stringify({ observedAt:messages[0].observedAt, diagnosisStarted:diagnostic.startedAt, releasedAt }));
+});
