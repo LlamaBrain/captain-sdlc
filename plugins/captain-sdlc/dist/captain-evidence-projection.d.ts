@@ -33,6 +33,7 @@ export declare function projectCaptainEvidenceAttempt(run: Run, receiptIndex: nu
     qa: {
         acceptedCheckIds: string[];
         needsChangesCheckIds: string[];
+        unableToTestCheckIds: string[];
         unreviewedCheckIds: string[];
     };
     origin: {

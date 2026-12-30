@@ -521,6 +521,11 @@ export class MergeWorkflowStore {
       let record = await this.read(args.merge_id); this.match(record, args);
       if (record.state === "superseded") throw new Error("Superseded Merge Prep cannot be delivered by Merge Back.");
       if (!["ready", "integrating", "merged"].includes(record.state) || !record.ready_inputs) throw new Error("Merge Back requires a successful current ready Merge Prep");
+      if (!recoveryOnly && record.state !== "merged" && (args.finalization || record.finalization_requests)) {
+        // A selected target record can change Git before the integration leases are acquired.
+        const lifecycle = new LifecycleStore(this.dataRoot, this.runner);
+        await lifecycle.mergeOwners(record.source_binding.commonGitDir, this.reviewSource(record));
+      }
       if (args.hosted || record.retirement_authorization?.hosted) {
         return this.hostedBack(record, args, activity, assertOperation, invocationWorktree, recoveryOnly);
       }
@@ -1833,6 +1838,14 @@ export class MergeWorkflowStore {
     if (closedGenerationState(generation, lease) === "held")
       await releaseAuthorizedLeaseAtGeneration(this.dataRoot, generation.leaseId, owner, token, generation.revision, generation.generation);
   }
+  private reviewSource(record: MergeRecord) {
+    // Any record-only extension is checked separately against this tested source.
+    const source = record.ready_inputs?.source;
+    if (!source) throw new Error("Missing delivery inputs for human review");
+    return { branch: record.source_binding.branch, worktree: record.source_worktree,
+      gitDir: record.source_binding.gitDir, head: source.head, tree: source.tree };
+  }
+
   private async resources<T>(record: MergeRecord, activity: MergeActivity, action: (assert: () => Promise<void>, sourceHasUnfinishedRun: boolean) => Promise<T>, retainTargetThroughCleanup = false): Promise<T> {
     const held: Array<{ id: string; payload: Record<string, unknown> & { intentId: string; leaseToken: string }; borrowed: boolean; generation?: MergeLeaseGeneration }> = [];
     const acquire = async (id: string, payload: (typeof held)[number]["payload"]) => {
@@ -1843,11 +1856,15 @@ export class MergeWorkflowStore {
       activity.resources.push(claim.generation);
     };
     try {
-      const lifecycle = new LifecycleStore(this.dataRoot, this.runner), active = (await lifecycle.doctor(record.source_binding.commonGitDir)).activeRuns;
+      const lifecycle = new LifecycleStore(this.dataRoot, this.runner);
+      const active = await lifecycle.mergeOwners(record.source_binding.commonGitDir,
+        retainTargetThroughCleanup ? this.reviewSource(record) : undefined);
       if (active.some(owner => samePath(owner.worktreePath, record.target_worktree))) throw new Error("target worktree has an unfinished Captain owner; preserve that task before integrating");
       const sourceOwners = active.filter(owner => samePath(owner.worktreePath, record.source_worktree));
       if (sourceOwners.length > 1 || sourceOwners.some(owner => owner.sessionId !== record.session_id)) throw new Error("source worktree belongs to another active Captain session owner");
       const reserveFence = async (owner: Run) => {
+        if (retainTargetThroughCleanup && owner.policy.hitlChecks?.length)
+          throw new Error("Merge Back cannot borrow a human review owner's worktree");
         if (owner.sessionId !== record.session_id) throw new Error("source Captain session ownership changed before its mutation fence");
         if (owner.branch !== record.source_binding.branch || !samePath(owner.commonGitDir, record.source_binding.commonGitDir) || !samePath(owner.gitDir, record.source_binding.gitDir)) throw new Error("source Captain owner Git binding diverged");
         const fenceId = hash(`worktree-mutation\0${owner.runId}`); if (held.some(lease => lease.id === fenceId)) return;

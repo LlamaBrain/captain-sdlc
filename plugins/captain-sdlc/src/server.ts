@@ -18,7 +18,7 @@ import { MergeWorkflowError, MergeWorkflowStore, type MergeStatus } from "./merg
 import { z } from "zod";
 import { captureClientSessionOwner, probeSessionOwner } from "./session-interruption.js";
 import { LifecycleStore, checkpointScopes, checkpointStatus, commitRequestSha256, effectiveGateDisclosure, executionHead, isPendingPlanReview, preparedRequest, scopedTaskIntentId,
-  type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
+  FailedProofError, humanReviewDecisions, type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
 import { extractAuthorizedTargetBranch, extractCaptainResumeIntent } from "./intent.js";
 import { git } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, gateRunner, hasPendingCommitChanges, loadPolicy, prepareMerge, PreparedCommitCleanError, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState } from "./workspace.js";
@@ -29,8 +29,8 @@ import { lookupRepositoryIntent } from "./intent-lookup.js";
 import { createRetainedLifecycleStorage } from "./worktree-compaction-driver.js";
 import { invalidateRepositoryContinuity } from "./continuity-summary.js";
 import { observeStartupContinuity, reconcileRepository } from "./reconcile-repository.js";
-import { previewDraftPublication, publishTaskDraft, refreshTaskDraft } from "./draft-publication-binding.js";
-import { readRepositoryDraftPublications } from "./draft-publication.js";
+import { previewDraftPublication, refreshProofDraft, publishTaskDraft, refreshTaskDraft } from "./draft-publication-binding.js";
+import { draftProgress, readRepositoryDraftPublications } from "./draft-publication.js";
 import { createGitHubHostTransport } from "./github-host-transport.js";
 import { createIssuePublicationBindings, reconcilePublishedTaskIssue } from "./issue-publication-binding.js";
 import { lookupPublishedIssueTask, readPublishedTaskIssue } from "./issue-publication.js";
@@ -530,6 +530,28 @@ export async function captainAbortMerge(store: LifecycleStore, { intent_id }: { 
   await dependencies.abortMerge(run.worktreePath, prepared, value => store.assertPreparedMergeAuthority(intent_id, value, mutation, "abort"));
   const discarded = await store.discardPreparedMerge(intent_id, prepared); await store.releaseWorktreeMutation(intent_id, mutation); return discarded;
 }
+export async function captainProve(root: string, lifecycle: LifecycleStore, intentId: string, refresh = refreshTaskDraft) {
+  let run: Run;
+  try {
+    run = await lifecycle.prove(intentId);
+  } catch (error) {
+    if (error instanceof FailedProofError) {
+      // Only report the persisted failure that caused this exception. Publication is secondary.
+      try {
+        const failed = await lifecycle.status(intentId);
+        if (failed.runId === error.runId && failed.revision === error.revision && failed.status === "red") {
+          invalidateRepositoryContinuity(root, failed.commonGitDir);
+          await refreshProofDraft(root, lifecycle, failed, refresh);
+        }
+      } catch { /* Preserve the original proof error even if the watched draft is unavailable. */ }
+    }
+    throw error;
+  }
+  invalidateRepositoryContinuity(root, run.commonGitDir);
+  const draft = await refreshProofDraft(root, lifecycle, run, refresh);
+  return { ...run, ...(draft ? { draft_publication: draft } : {}) };
+}
+
 export async function startCaptainMcp() {
 const loadedAt = new Date().toISOString();
 const entrySha256 = "sha256:" + createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
@@ -543,7 +565,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.25.5" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -609,7 +631,7 @@ const guardedMerge = <T>(operation: () => Promise<T>, args: { merge_id?: string;
     structuredContent: { error: error.message, ...(merge_id ? { merge_id } : {}), ...(next_step ? { next_step } : {}),
       ...(target_diagnostic ? { target_diagnostic } : {}) } };
 });
-server.registerTool("captain_begin_implementation", { description: "Mandatory first action for implementation requests. Consumes the hook-issued intent and creates or adopts its signed canonical target worktree.", inputSchema: { intent_id: z.string(), objective: z.string(), project_root: z.string(), client_pid: z.number().int().positive().optional(), close_token_hash: z.string().regex(/^[0-9a-f]{64}$/i).optional(), task_id: taskIdSchema.optional(), plan_paths: z.array(z.string().min(1)).optional(), hitl_checks: z.array(z.object({ id: z.string().trim().min(1), criterionId: z.string().trim().min(1), setup: z.string().trim().min(1), action: z.string().trim().min(1), expected: z.string().trim().min(1), evidence: z.string().trim().min(1) })).optional() } }, async args => guarded(async () => {
+server.registerTool("captain_begin_implementation", { description: "Mandatory first action for implementation requests. Consumes the hook-issued intent and creates or adopts its signed canonical target worktree.", inputSchema: { intent_id: z.string(), objective: z.string(), project_root: z.string(), client_pid: z.number().int().positive().optional(), close_token_hash: z.string().regex(/^[0-9a-f]{64}$/i).optional(), task_id: taskIdSchema.optional(), plan_paths: z.array(z.string().min(1)).optional(), hitl_checks: z.array(z.object({ id: z.string().trim().min(1), criterionId: z.string().trim().min(1), setup: z.string().trim().min(1), action: z.string().trim().min(1), expected: z.string().trim().min(1), evidence: z.string().trim().min(1), standaloneTextPath: z.string().min(1).optional() })).optional() } }, async args => guarded(async () => {
   const run = await captainBegin(store, args, { ...beginDependencies, storageDataRoot: dataRoot });
   return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run),
     local_checkpoint: run.checkpoint ?? checkpointStatus(run) };
@@ -925,7 +947,7 @@ server.registerTool("captain_publish_draft", {
     public_text: z.object({ title: z.string().min(1).max(120), scope: z.string().min(1).max(512),
       acceptance: z.array(z.string().min(1).max(240)).min(1).max(12), next_action: z.string().min(1).max(240) }),
     existing_pull_number: z.number().int().positive().optional(),
-    checkpoint: z.object({ progress: z.enum(["implementing", "verification-failed", "paused", "resumed", "verified", "handoff"]),
+    checkpoint: z.object({ progress: z.enum(draftProgress),
       verified_head: draftOid.nullable(), blocker: z.string().min(1).max(240).optional() }).optional(),
   },
 }, async args => guarded(async () => {
@@ -1077,14 +1099,21 @@ server.registerTool("captain_adjudicate_compatibility", {
   return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run) };
 }));
 server.registerTool("captain_prove", { description: "Run captured proof on the exact signed candidate. After a failed proof gate, recover the unchanged candidate using applicable signed receipts and run outstanding checks.", inputSchema: { intent_id: z.string() } }, async (args) => guarded(async () => {
-  const run = await store.prove(args.intent_id);
-  invalidateRepositoryContinuity(dataRoot, run.commonGitDir);
-  const draft = await refreshTaskDraft(dataRoot, store, run, { progress: run.status === "green" ? "verified" : "verification-failed",
-    verifiedHead: run.status === "green" ? run.committedState?.head ?? null : null });
-  return { ...run, ...(draft ? { draft_publication: draft } : {}) };
+  return captainProve(dataRoot, store, args.intent_id);
 }));
-server.registerTool("captain_record_hitl_feedback", { description: "Retain actual human feedback for declared HITL checks independently of automated proof. Does not complete the run or waive failed gates; recorded_source is receipt-time provenance, not a claim about the earlier reviewed state.", inputSchema: { intent_id: z.string(), decision: z.enum(["accept", "needs_changes"]), human_feedback: z.string().min(1).max(12000), check_ids: z.array(z.string()).min(1).max(50), evidence_references: z.array(z.string().min(1).max(2000)).max(50), reviewed_revision: z.string().regex(/^[0-9a-f]{40,64}$/i).optional() } }, async ({ intent_id, decision, human_feedback, check_ids, evidence_references, reviewed_revision }) => guarded(async () => { const run = await store.recordHitlFeedback(intent_id, { decision, humanFeedback: human_feedback, checkIds: check_ids, evidenceReferences: evidence_references, ...(reviewed_revision ? { reviewedRevision: reviewed_revision } : {}) }); return { ...run, effective_gates: effectiveGateDisclosure(run) }; }));
-server.registerTool("captain_record_plan_review", { description: "Record actual human feedback after signed proof is green. Copy the human feedback faithfully; never infer acceptance from agent tests or demonstrations. needs_changes retains HITL and records a bounded repair handoff.", inputSchema: { intent_id: z.string(), decision: z.enum(["accept", "needs_changes"]), human_feedback: z.string().trim().min(1) } }, async ({ intent_id, decision, human_feedback }) => guarded(async () => { const run = await store.recordPlanReview(intent_id, { decision, humanFeedback: human_feedback }); return { ...run, effective_gates: effectiveGateDisclosure(run) }; }));
+server.registerTool("captain_record_hitl_feedback", { description: "Retain actual human feedback for declared HITL checks independently of automated proof. Does not complete the run or waive failed gates; recorded_source is receipt-time provenance, not a claim about the earlier reviewed state.", inputSchema: { intent_id: z.string(), decision: z.enum(humanReviewDecisions), human_feedback: z.string().min(1).max(12000), check_ids: z.array(z.string()).min(1).max(50), evidence_references: z.array(z.string().min(1).max(2000)).max(50), reviewed_revision: z.string().regex(/^[0-9a-f]{40,64}$/i).optional() } }, async ({ intent_id, decision, human_feedback, check_ids, evidence_references, reviewed_revision }) => guarded(async () => { const run = await store.recordHitlFeedback(intent_id, { decision, humanFeedback: human_feedback, checkIds: check_ids, evidenceReferences: evidence_references, ...(reviewed_revision ? { reviewedRevision: reviewed_revision } : {}) }); return { ...run, effective_gates: effectiveGateDisclosure(run) }; }));
+server.registerTool("captain_record_plan_review", {
+  description: "Record actual human feedback after automated proof. Supply the reviewed head after a repair. Never infer acceptance. Use check_ids for partial review. Supply standalone_text only when the human accepts the exact literal contents of the declared text build as the entire criterion. An unable_to_test decision leaves review pending.",
+  inputSchema: { intent_id: z.string(), decision: z.enum(humanReviewDecisions),
+    check_ids: z.array(z.string().min(1)).min(1).max(50).optional(),
+    standalone_text: z.object({ checkId: z.string().min(1), path: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(),
+    human_feedback: z.string().trim().min(1).max(12000), reviewed_head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).optional() },
+}, async ({ intent_id, decision, human_feedback, reviewed_head, check_ids, standalone_text }) => guarded(async () => {
+  const run = await store.recordPlanReview(intent_id, { decision, humanFeedback: human_feedback, reviewedHead: reviewed_head, checkIds: check_ids, standaloneText: standalone_text });
+  invalidateRepositoryContinuity(dataRoot, run.commonGitDir);
+  const draft = await refreshProofDraft(dataRoot, store, run);
+  return { ...run, effective_gates: effectiveGateDisclosure(run), ...(draft ? { draft_publication: draft } : {}) };
+}));
 server.registerTool("captain_status", { description: "Return the task display name, authoritative lifecycle phase, evidence ledger, and any prepared commit recovery action or unresolved clean gate.", inputSchema: { intent_id: z.string() } }, async ({ intent_id }) => guarded(async () => {
   const run = await store.status(intent_id);
   const recovery = await pendingCommitReply(run) ?? dirtyCommitReply(run);

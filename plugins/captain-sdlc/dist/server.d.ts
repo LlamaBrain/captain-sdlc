@@ -632,4 +632,55 @@ export declare function captainPrepareMerge(store: LifecycleStore, { intent_id, 
 export declare function captainAbortMerge(store: LifecycleStore, { intent_id }: {
     intent_id: string;
 }, dependencies?: CaptainMergeDependencies): Promise<Run>;
+export declare function captainProve(root: string, lifecycle: LifecycleStore, intentId: string, refresh?: (dataRoot: string, store: LifecycleStore, run: Run, checkpoint?: import("./draft-publication.js").DraftCheckpoint) => Promise<import("./draft-publication.js").DraftPublicationResult | {
+    state: string;
+    reason: string;
+} | undefined>): Promise<{
+    draft_publication?: import("./draft-publication.js").DraftPublicationResult | {
+        state: string;
+        reason: string;
+    } | undefined;
+    storage_compaction?: import("./lifecycle-storage.js").RetainedStorageReport;
+    user_request?: import("./user-request.js").UserRequestStatus;
+    checkpoint?: import("./lifecycle.js").CheckpointStatus;
+    schemaVersion: 1 | 2;
+    revision: number;
+    previousRevisionSha256?: string;
+    runId: string;
+    operationToken: string;
+    intentId: string;
+    sessionId: string;
+    turnId: string;
+    activationToken?: string;
+    taskId?: string;
+    objective: string;
+    projectRoot: string;
+    worktreePath: string;
+    baseHead: string;
+    branch: string;
+    targetBranch?: string;
+    commonGitDir: string;
+    gitDir: string;
+    leaseId?: string;
+    leaseToken?: string;
+    sessionLeaseId?: string;
+    sessionLeaseToken?: string;
+    profile: import("./lifecycle.js").Profile;
+    visualRequired: boolean;
+    startedAt: string;
+    phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+    status: "running" | "paused" | "green" | "red";
+    policy: import("./lifecycle.js").ProjectPolicy;
+    documentationScope?: import("./documentation-scope.js").DocumentationScope;
+    taskTicket?: import("./lifecycle.js").TaskTicket;
+    preparedMerges?: import("./workspace.js").PreparedMerge[];
+    mutationOperation?: import("./lifecycle.js").WorktreeMutationOperation;
+    commitOperation?: import("./lifecycle.js").CommitOperation;
+    preparedCommit?: import("./lifecycle.js").PreparedCommit;
+    terminalCommit?: import("./lifecycle.js").TerminalCommit;
+    committedState?: import("./lifecycle.js").SourceState;
+    accountedCommit?: import("./lifecycle.js").AccountedCommit;
+    continuityState?: import("./lifecycle.js").SourceState;
+    evidence: Array<Record<string, unknown>>;
+}>;
 export declare function startCaptainMcp(): Promise<void>;

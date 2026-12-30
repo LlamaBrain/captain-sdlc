@@ -65,6 +65,7 @@ export type CompatibilityFeedbackInput = {
     compatibilityBase: string;
 };
 export type HitlCheck = {
+    standaloneTextPath?: string;
     id: string;
     criterionId: string;
     setup: string;
@@ -72,8 +73,9 @@ export type HitlCheck = {
     expected: string;
     evidence: string;
 };
+export declare const humanReviewDecisions: readonly ["accept", "needs_changes", "unable_to_test"];
 export type HitlFeedbackInput = {
-    decision: "accept" | "needs_changes";
+    decision: typeof humanReviewDecisions[number];
     humanFeedback: string;
     checkIds: string[];
     evidenceReferences: string[];
@@ -405,6 +407,22 @@ export declare function proofScopes(run: Pick<Run, "profile" | "visualRequired">
     policy?: ProjectPolicy;
 }): string[];
 export { executionHead, isPendingPlanReview } from "./run-validation.js";
+type StandaloneText = {
+    checkId: string;
+    path: string;
+    sha256: string;
+};
+export declare class FailedProofError extends Error {
+    readonly runId: string;
+    readonly revision: number;
+    constructor(scope: string, runId: string, revision: number);
+}
+export declare function hasUntestableReview(run: Run): boolean;
+type PlanReviewInput = Pick<HitlFeedbackInput, "decision" | "humanFeedback"> & {
+    reviewedHead?: string;
+    checkIds?: string[];
+    standaloneText?: StandaloneText;
+};
 export declare function effectiveGateDisclosure(run: Run): {
     taskTicket: TaskTicket | null;
     ticketCommand: string;
@@ -421,6 +439,7 @@ export declare function effectiveGateDisclosure(run: Run): {
     humanReviewStatus: {
         acceptedCheckIds: string[];
         needsChangesCheckIds: string[];
+        unableToTestCheckIds: string[];
         unreviewedCheckIds: string[];
     };
     planState: string;
@@ -438,6 +457,8 @@ export declare function effectiveGateDisclosure(run: Run): {
         status: string;
     };
     phaseAcceptance: string;
+    remainingReviewCheckIds: string[];
+    retainedReviewCheckIds: string[];
 };
 export declare const checkpointScopes: readonly ["ticket", "feature-smoke", "affected-regression"];
 type CheckpointScope = typeof checkpointScopes[number];
@@ -742,6 +763,14 @@ export declare class LifecycleStore {
     linkBlocker(blockedIntentId: string, blockerIntentId: string, sessionId?: string): Promise<BlockerLink>;
     ownershipHeads(): Promise<Map<string, number | null>>;
     readOwnershipRun(intentId: string, legacy: boolean): Promise<Run>;
+    private ownershipInventory;
+    mergeOwners(commonGitDir: string, delivery?: {
+        branch: string;
+        worktree: string;
+        gitDir: string;
+        head: string;
+        tree: string;
+    }): Promise<Run[]>;
     doctor(commonGitDir?: string, mode?: "strict" | "diagnostic"): Promise<{
         pausedHandoffs: PauseHandoff[];
         activeRuns: {
@@ -810,10 +839,7 @@ export declare class LifecycleStore {
     adjudicateCompatibility(intentId: string, input: CompatibilityFeedbackInput): Promise<Run>;
     private isFrozenPlan;
     assertFrozenScope(intentId: string): Promise<void>;
-    recordPlanReview(intentId: string, input: {
-        decision: "accept" | "needs_changes";
-        humanFeedback: string;
-    }): Promise<Run>;
+    recordPlanReview(intentId: string, input: PlanReviewInput): Promise<Run>;
     recordHitlFeedback(intentId: string, input: HitlFeedbackInput): Promise<Run>;
     checkpointProjection(run: Run): Promise<CheckpointStatus>;
     status(intentId: string): Promise<Run>;

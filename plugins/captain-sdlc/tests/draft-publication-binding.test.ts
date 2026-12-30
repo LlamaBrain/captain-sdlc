@@ -7,15 +7,16 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import * as draftBinding from "../src/draft-publication-binding.js";
 import type { DraftPublicationComment, DraftPublicationPull } from "../src/draft-publication.js";
-import type { LifecycleStore, Run } from "../src/lifecycle.js";
+import { effectiveGateDisclosure, LifecycleStore, type Run } from "../src/lifecycle.js";
 import { sourceState } from "../src/workspace.js";
+import * as adapter from "../src/server.js";
 
 const repository = { fullName: "Fixture/captain", id: 719 };
 const targetRef = "refs/heads/dev";
 const publicText = { title: "Resume verified development work", scope: "Keep one draft for this work.",
   acceptance: ["Resume the exact verified checkout."], nextAction: "Review the qualified source." };
 
-async function bindingFixture(t: TestContext) {
+async function bindingFixture(t: TestContext, registered = false) {
   assert.equal(typeof draftBinding.createDraftPublicationBindings, "function", "Expected injectable draft transport");
   const tmp = await realpath(os.tmpdir());
   const root = await mkdtemp(path.join(tmp, "cap-draft-binding-"));
@@ -52,6 +53,12 @@ async function bindingFixture(t: TestContext) {
     projectRoot: project, worktreePath: project, gitDir: common, commonGitDir: common, baseHead: base,
     branch: "captain/task", committedState: { head, tree, status: "" }, phase: "implement", status: "running",
     evidence: [{ kind: "phase_commit", head, tree }], policy: { commands: { "feature-smoke": command } } } as Run;
+  if (registered) {
+    git("switch", "dev");
+    run.worktreePath = path.join(project, ".captain-sdlc", "worktrees", "review");
+    git("worktree", "add", run.worktreePath, run.branch);
+    run.gitDir = git("-C", run.worktreePath, "rev-parse", "--absolute-git-dir");
+  }
   let approvedDigest: string | undefined;
   const store = {
     async draftPublicationRun(intent: string, session: string) {
@@ -109,7 +116,7 @@ async function bindingFixture(t: TestContext) {
     run.evidence.push({ kind: "phase_commit", head, tree });
     return { ...verifiedCheckpoint, head, tree };
   }
-  return { binding, authority, selection, store, run, verifiedCheckpoint, product, qualified, polls, writes, commitAnotherCheckpoint };
+  return { binding, authority, selection, store, run, verifiedCheckpoint, product, qualified, polls, writes, comments, pulls, commitAnotherCheckpoint };
 }
 
 test("the owned draft waits for exact signed clean checkpoint verification", async t => {
@@ -172,4 +179,106 @@ test("a scoped checkpoint whose original commit was dirty can publish after exac
   run.evidence.push({ ...verifiedCheckpoint, sourceManifest: clean.manifest });
   assert.equal((await binding.refreshTaskDraft(authority, store, run))?.state, "draft");
   assert.deepEqual(writes, ["push", "create"]);
+});
+
+test("DF-065 one watched draft retains the automated head across review, repair and replay", async t => {
+  const f = await bindingFixture(t);
+  const { binding, authority, store, run, selection, verifiedCheckpoint, writes, comments, pulls } = f;
+  run.evidence.push(verifiedCheckpoint);
+  assert.equal((await binding.publishTaskDraft(authority, store, selection)).state, "draft");
+  run.policy.hitlChecks = [{ id: "view", criterionId: "AC1", setup: "Open view",
+    action: "Read label", expected: "Readable label", evidence: "Review" },
+    { id: "caption", criterionId: "AC2", setup: "Open caption.txt", action: "Read literal text", expected: "Caption",
+      evidence: "Exact text", standaloneTextPath: "caption.txt" }];
+  const text = { path: "caption.txt", sha256: createHash("sha256").update("Caption").digest("hex") };
+  run.policy.artifactPaths = { build: text.path };
+  function prove() {
+    const { head, tree } = run.committedState!;
+    run.phase = "hitl";
+    run.status = "running";
+    run.evidence.push({ kind: "commit", head, tree },
+      { kind: "artifacts", artifacts: { build: { ...text, producedBy: "build" } } }, { kind: "proof_passed", head, tree });
+  }
+  async function report(progress: string) {
+    const head = run.committedState!.head;
+    const event = draftBinding.proofProgress(run);
+    assert.deepEqual(event, { progress, verifiedHead: head });
+    for (let retry = 0; retry < 2; retry++) {
+      const result = await binding.refreshTaskDraft(authority, store, run, event);
+      assert.equal(result?.state, "draft", JSON.stringify(result));
+    }
+    const latest = comments.at(-1)!.body;
+    assert.ok(latest.includes(progress) && latest.includes(head));
+    assert.doesNotMatch(latest, /Awaiting verification|verification-failed|Private note/);
+  }
+  prove();
+  await report("pending-review");
+  const proofHead = run.committedState!.head;
+  const accepted = { kind: "plan_review", decision: "accept", proofHead, checkIds: ["caption"],
+    standaloneText: { checkId: "caption", ...text }, humanFeedback: "Private note" };
+  run.evidence.push(accepted);
+  await report("pending-review");
+  run.evidence.push({ kind: "plan_review", decision: "unable_to_test", proofHead, checkIds: ["view"], humanFeedback: "Private note" });
+  await report("unable-to-test");
+  run.phase = "implement";
+  run.status = "red";
+  run.evidence.push({ kind: "plan_review", decision: "needs_changes", proofHead, checkIds: ["view"], humanFeedback: "Private note" });
+  await report("changes-requested");
+  await assert.rejects(draftBinding.previewDraftPublication(store, { ...selection,
+    checkpoint: { progress: "verified", verifiedHead: proofHead } }), /verified|proof/);
+  await f.commitAnotherCheckpoint();
+  prove();
+  assert.deepEqual(effectiveGateDisclosure(run).remainingReviewCheckIds, ["view"]);
+  assert.deepEqual(effectiveGateDisclosure(run).retainedReviewCheckIds, ["caption"]);
+  assert.equal(run.evidence.find(item => item.kind === "plan_review"), accepted);
+  await report("pending-review");
+  run.phase = "complete";
+  run.status = "green";
+  run.evidence.push({ kind: "plan_review", decision: "accept", checkIds: ["view"], proofHead: run.committedState!.head });
+  await report("verified");
+  assert.equal(comments.length, 5);
+  assert.equal(writes.filter(effect => effect === "push").length, 2);
+  assert.equal(writes.filter(effect => effect === "create").length, 1);
+  assert.equal(pulls.length, 1);
+  assert.ok(pulls[0].draft);
+});
+
+test("DF-065 legacy settled proof without an ordinary checkpoint returns without draft effects", async () => {
+  const run = { phase: "complete", status: "green", policy: {}, evidence: [] } as unknown as Run;
+  assert.equal(draftBinding.proofProgress(run), undefined);
+  assert.equal(await draftBinding.refreshProofDraft("unused", {} as LifecycleStore, run,
+    async () => { throw new Error("unexpected publication"); }), undefined);
+});
+
+test("DF-065 failed proof reports once on the watched draft and preserves the original error", async t => {
+  const f = await bindingFixture(t, true);
+  const { run, authority, binding, selection, verifiedCheckpoint, writes, pulls, comments } = f;
+  run.evidence.push(verifiedCheckpoint);
+  assert.equal((await binding.publishTaskDraft(authority, f.store, selection)).state, "draft");
+  const { intentId, sessionId, projectRoot, worktreePath, branch, commonGitDir, gitDir } = run;
+  const baseHead = verifiedCheckpoint.head;
+  const store = new LifecycleStore(authority, async command =>
+    ({ exitCode: 1, stdout: command === "ticket" ? "missing feature" : "build failed", stderr: "" }), sourceState);
+  store.userAuthorizations = f.store.userAuthorizations;
+  await store.markIntent({ intentId, sessionId, turnId: "start", projectRoot, prompt: "Review fixture" });
+  await store.begin({ intentId, objective: "review fixture", projectRoot, worktreePath, baseHead, branch, commonGitDir, gitDir,
+    policy: { profile: "low", visualRequired: false, commands: { ticket: "ticket", build: "build" },
+      redGate: { expectedExitCodes: [1], outputPattern: "missing feature" }, artifactPaths: { build: "build.txt" } } });
+  await store.recordRed(intentId);
+  await writeFile(path.join(worktreePath, "tracked.txt"), "candidate with failing proof\n");
+  execFileSync("git", ["commit", "-am", "fix: update the candidate"], { cwd: worktreePath, windowsHide: true });
+  const source = await sourceState(worktreePath);
+  await store.recordCommit(intentId, { head: source.head, tree: source.tree, commitCount: 1, clean: true,
+    subject: "fix: view (v1.0.1)", versionChanged: true, changelogChanged: true, preparedMergesValid: true, phaseCommitsValid: true });
+  await assert.rejects(() => adapter.captainProve(authority, store, intentId, binding.refreshTaskDraft), /build proof failed/);
+  const failed = await store.status(intentId);
+  assert.equal(failed.status, "red");
+  assert.equal(comments.length, 1, "the failing adapter itself must refresh the watched draft");
+  await draftBinding.refreshProofDraft(authority, store, failed, binding.refreshTaskDraft);
+  assert.equal(comments.length, 1);
+  assert.match(comments[0].body, /verification-failed/);
+  assert.ok(comments[0].body.includes(verifiedCheckpoint.head));
+  assert.ok(comments[0].body.includes(source.head));
+  assert.equal(pulls.length, 1);
+  assert.deepEqual(writes, ["push", "create", "comment"]);
 });

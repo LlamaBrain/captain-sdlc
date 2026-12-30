@@ -23,8 +23,10 @@ export type DraftPublicationRequest = {
   existingPullNumber?: number;
 };
 export type DraftPublicationEffect = "push" | "create" | "comment" | "bind";
+export const draftProgress = ["implementing", "verification-failed", "paused", "resumed", "verified", "handoff",
+  "pending-review", "unable-to-test", "changes-requested"] as const;
 export type DraftCheckpoint = {
-  progress: "implementing" | "verification-failed" | "paused" | "resumed" | "verified" | "handoff";
+  progress: typeof draftProgress[number];
   verifiedHead: string | null;
   blocker?: string;
 };
@@ -511,7 +513,7 @@ export class DraftPublicationService {
       await this.local(request, false);
       const progress = checkpoint.progress;
       const verifiedHead = checkpoint.verifiedHead;
-      requireMatch(["implementing", "verification-failed", "paused", "resumed", "verified", "handoff"].includes(progress) &&
+      requireMatch(draftProgress.includes(progress) &&
         (verifiedHead === null || oid.test(verifiedHead)), "Invalid checkpoint progress or verified revision.");
       const blocker = checkpoint.blocker === undefined ? undefined : publicLine(checkpoint.blocker, 256);
       const event = { progress, verifiedHead, ...(blocker ? { blocker } : {}) };
@@ -535,6 +537,7 @@ export class DraftPublicationService {
       const content = ["## Captain checkpoint", "", publicText.scope, "", "**Acceptance**",
         ...publicText.acceptance.map(item => `- [ ] ${item}`), "", `**Progress** · ${progress}`,
         `**Published revision** · ${publishedHead}`, `**Last verified revision** · ${verifiedHead ?? "Awaiting verification"}`,
+        ...(progress === "verification-failed" && sourceHead !== publishedHead ? [`**Failed revision** · ${sourceHead}`] : []),
         ...(blocker ? [`**Blocker** · ${blocker}`] : []), `**Next action** · ${publicText.nextAction}`].join("\n");
       const before = await listComments();
       if (!attempt) {

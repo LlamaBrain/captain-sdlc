@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
+export const draftProgress = ["implementing", "verification-failed", "paused", "resumed", "verified", "handoff",
+    "pending-review", "unable-to-test", "changes-requested"];
 const oid = /^(?!0{40}$)[a-f0-9]{40}$/;
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const topic = /^refs\/heads\/[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
@@ -435,7 +437,7 @@ export class DraftPublicationService {
             await this.local(request, false);
             const progress = checkpoint.progress;
             const verifiedHead = checkpoint.verifiedHead;
-            requireMatch(["implementing", "verification-failed", "paused", "resumed", "verified", "handoff"].includes(progress) &&
+            requireMatch(draftProgress.includes(progress) &&
                 (verifiedHead === null || oid.test(verifiedHead)), "Invalid checkpoint progress or verified revision.");
             const blocker = checkpoint.blocker === undefined ? undefined : publicLine(checkpoint.blocker, 256);
             const event = { progress, verifiedHead, ...(blocker ? { blocker } : {}) };
@@ -460,6 +462,7 @@ export class DraftPublicationService {
             const content = ["## Captain checkpoint", "", publicText.scope, "", "**Acceptance**",
                 ...publicText.acceptance.map(item => `- [ ] ${item}`), "", `**Progress** · ${progress}`,
                 `**Published revision** · ${publishedHead}`, `**Last verified revision** · ${verifiedHead ?? "Awaiting verification"}`,
+                ...(progress === "verification-failed" && sourceHead !== publishedHead ? [`**Failed revision** · ${sourceHead}`] : []),
                 ...(blocker ? [`**Blocker** · ${blocker}`] : []), `**Next action** · ${publicText.nextAction}`].join("\n");
             const before = await listComments();
             if (!attempt) {

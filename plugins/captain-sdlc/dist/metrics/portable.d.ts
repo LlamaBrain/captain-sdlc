@@ -181,10 +181,10 @@ declare const manifestSchema: z.ZodObject<{
             receiptSha256: string;
         } | undefined;
         sourceSha256?: string | undefined;
+        checkId?: string | undefined;
         baseSha?: string | undefined;
         testedSha?: string | undefined;
         integratedSha?: string | undefined;
-        checkId?: string | undefined;
         sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
     }, {
         repository: string;
@@ -215,10 +215,10 @@ declare const manifestSchema: z.ZodObject<{
             receiptSha256: string;
         } | undefined;
         sourceSha256?: string | undefined;
+        checkId?: string | undefined;
         baseSha?: string | undefined;
         testedSha?: string | undefined;
         integratedSha?: string | undefined;
-        checkId?: string | undefined;
         sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
     }>, "many">;
     captainProjection: z.ZodOptional<z.ZodObject<{
@@ -262,10 +262,10 @@ declare const manifestSchema: z.ZodObject<{
             receiptSha256: string;
         } | undefined;
         sourceSha256?: string | undefined;
+        checkId?: string | undefined;
         baseSha?: string | undefined;
         testedSha?: string | undefined;
         integratedSha?: string | undefined;
-        checkId?: string | undefined;
         sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
     }[];
     format: "captain-metrics-portable";
@@ -309,10 +309,10 @@ declare const manifestSchema: z.ZodObject<{
             receiptSha256: string;
         } | undefined;
         sourceSha256?: string | undefined;
+        checkId?: string | undefined;
         baseSha?: string | undefined;
         testedSha?: string | undefined;
         integratedSha?: string | undefined;
-        checkId?: string | undefined;
         sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
     }[];
     format: "captain-metrics-portable";
@@ -1267,10 +1267,10 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 receiptSha256: string;
             } | undefined;
             sourceSha256?: string | undefined;
+            checkId?: string | undefined;
             baseSha?: string | undefined;
             testedSha?: string | undefined;
             integratedSha?: string | undefined;
-            checkId?: string | undefined;
             sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
         }[];
         format: "captain-metrics-portable";
@@ -2110,10 +2110,10 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 receiptSha256: string;
             } | undefined;
             sourceSha256?: string | undefined;
+            checkId?: string | undefined;
             baseSha?: string | undefined;
             testedSha?: string | undefined;
             integratedSha?: string | undefined;
-            checkId?: string | undefined;
             sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
         }[];
         format: "captain-metrics-portable";
@@ -2953,10 +2953,10 @@ export declare function replayPortableMetrics(options: PortableMetricsReplayOpti
                 receiptSha256: string;
             } | undefined;
             sourceSha256?: string | undefined;
+            checkId?: string | undefined;
             baseSha?: string | undefined;
             testedSha?: string | undefined;
             integratedSha?: string | undefined;
-            checkId?: string | undefined;
             sourceRevisionRole?: "tested" | "base" | "artifact" | undefined;
         }[];
         format: "captain-metrics-portable";

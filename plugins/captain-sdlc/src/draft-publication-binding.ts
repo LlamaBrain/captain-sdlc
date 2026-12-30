@@ -6,7 +6,7 @@ import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
 import { DraftPublicationService, type DraftCheckpoint, type DraftPublicationEffect, type DraftPublicationHost,
   type DraftPublicationRequest, type DraftPublicationText } from "./draft-publication.js";
 import { createGitHubHostTransport } from "./github-host-transport.js";
-import { checkpointStatus, type LifecycleStore, type Run } from "./lifecycle.js";
+import { checkpointStatus, hasUntestableReview, isPendingPlanReview, type LifecycleStore, type Run } from "./lifecycle.js";
 import { assertSafeGitAttributesAtCommit, assertWorktreeBinding, git, gitForGitHub, sourceState } from "./workspace.js";
 
 type Repository = DraftPublicationRequest["scope"]["repository"];
@@ -55,13 +55,34 @@ async function readPublicationPolicy(run: Run, repository: Repository, targetRef
   return { mode: "solo", authority: `policy:${objectAtBase[1]}` };
 }
 
+export function proofProgress(run: Run): DraftCheckpoint | undefined {
+  const local = checkpointStatus(run);
+  const head = run.committedState?.head;
+  const review = run.evidence.filter(entry => entry.kind === "plan_review").at(-1);
+  if (head && local.full_proof && local.head === head && local.tree === run.committedState?.tree) {
+    if (isPendingPlanReview(run)) {
+      const unable = hasUntestableReview(run);
+      return { progress: unable ? "unable-to-test" : "pending-review", verifiedHead: head };
+    }
+    if (run.phase === "implement" && review?.proofHead === head && review.decision === "needs_changes")
+      return { progress: "changes-requested", verifiedHead: head };
+    if (run.phase === "complete" && run.status === "green") return { progress: "verified", verifiedHead: head };
+  }
+  if (run.status === "red") return { progress: "verification-failed", verifiedHead: null };
+  return undefined;
+}
+
 function verifyCheckpoint(run: Run, checkpoint: DraftCheckpoint | undefined) {
   if (!checkpoint) return;
+  if (["pending-review", "unable-to-test", "changes-requested", "verified", "verification-failed"].includes(checkpoint.progress)) {
+    const expected = proofProgress(run);
+    require(expected?.progress === checkpoint.progress && expected.verifiedHead === checkpoint.verifiedHead,
+      "Checkpoint progress and verified head must match the signed proof and review");
+    return;
+  }
   const lastProven = run.status === "green" ? run.committedState?.head : undefined;
   require(checkpoint.verifiedHead === null || checkpoint.verifiedHead === lastProven, "The checkpoint's verified head does not match signed proof");
   require(checkpoint.progress !== "paused" || run.status === "paused", "Pause the original run before reporting its paused checkpoint");
-  require(checkpoint.progress !== "verified" || Boolean(lastProven), "A verified checkpoint requires the signed proof result");
-  require(checkpoint.progress !== "verification-failed" || run.status === "red", "A failed checkpoint requires a signed failed verification");
 }
 
 async function prepare(store: LifecycleStore, selection: DraftSelection) {
@@ -232,9 +253,15 @@ async function refreshBoundDraft(transport: DraftTransport, dataRoot: string, st
     if (!checkpoint) return await service.publish(request);
     const recovered = await service.reconcile(request);
     if (recovered && (recovered.state === "offline" || recovered.state === "uncertain" || recovered.state === "blocked")) return recovered;
-    const publishedHead = recovered?.pullNumber ? recovered.publishedHead : known?.publishedHead;
+    let publishedHead = recovered?.pullNumber ? recovered.publishedHead : known?.publishedHead;
+    const canAdvance = checkpoint.progress === "verified" || checkpoint.progress === "pending-review";
+    if (canAdvance && checkpoint.verifiedHead === current.head && publishedHead !== current.head) {
+      const advanced = await service.publish(request);
+      if (!advanced.pullNumber || advanced.publishedHead !== current.head ||
+          (advanced.state !== "draft" && advanced.state !== "ready")) return advanced;
+      publishedHead = advanced.publishedHead;
+    }
     if (!publishedHead) {
-      if (checkpoint.progress === "verified" && checkpoint.verifiedHead === current.head) return await service.publish(request);
       return recovered ?? { state: "unpushed", reason: "The task has no signed hosted draft binding yet." };
     }
     const event = await prepareTaskPublication(transport, dataRoot, store, { ...selection,
@@ -260,3 +287,8 @@ export function createDraftPublicationBindings(transport: DraftTransport) {
 export const { publishTaskDraft, refreshTaskDraft } = createDraftPublicationBindings({
   host: createGitHubHostTransport().draft, publishRef: publishExactRef,
 });
+
+export async function refreshProofDraft(dataRoot: string, store: LifecycleStore, run: Run, refresh = refreshTaskDraft) {
+  const progress = proofProgress(run);
+  if (progress) return refresh(dataRoot, store, run, progress);
+}

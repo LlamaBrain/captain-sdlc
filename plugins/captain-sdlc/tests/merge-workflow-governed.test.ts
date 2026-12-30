@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import { acquireAuthorizedLease, putAuthorizedOnceExact, readAuthorizedLease, releaseAuthorizedLease } from "../src/authority.js";
@@ -176,4 +176,98 @@ test("started pre-journal finalization cannot be retired or replaced on a clean 
   assert.deepEqual((await store.status(args)).finalization_requests!.source, pending);
   await assert.rejects(() => store.back({ ...args, finalization: { source: { ...pending.selection, disposition: "stash" } } }), /same signed selection/);
   assert.deepEqual((await store.status(args)).finalization_requests!.source, pending);
+});
+
+for (const changed of [false, true]) test(`DF-065 same-session Merge Back requires accepted source after ready Prep (changed=${changed})`, async () => {
+  const f = await bookkeepingFixture();
+  const binding = await assertWorktreeBinding(f.source), policy = await loadPolicy(f.source, binding.head);
+  policy.redGate = { expectedExitCodes: [1], outputPattern: "AssertionError" };
+  policy.artifactPaths = { build: "Temp/build.txt" };
+  policy.hitlChecks = [{ id: "view", criterionId: "AC1", setup: "Open view",
+    action: "Read label", expected: "Readable label", evidence: "Review" }];
+  const lifecycle = new LifecycleStore(f.data, async command => {
+    if (command === policy.commands.ticket) return { exitCode: 1, stdout: "AssertionError", stderr: "" };
+    await mkdir(path.join(f.source, "Temp"), { recursive: true });
+    await writeFile(path.join(f.source, "Temp/build.txt"), "disposable build");
+    return ok;
+  }, sourceState);
+  const intentId = "human-review", sessionId = f.args.session_id;
+  await lifecycle.markIntent({ intentId, sessionId, turnId: "start", projectRoot: f.target, prompt: "review" });
+  await lifecycle.begin({ intentId, objective: "check AC1", projectRoot: f.target, worktreePath: f.source,
+    baseHead: binding.head, branch: binding.branch, commonGitDir: binding.commonGitDir, gitDir: binding.gitDir, policy });
+  await lifecycle.recordRed(intentId);
+  await writeFile(path.join(f.source, "VERSION"), "1.0.1\n");
+  await writeFile(path.join(f.source, "CHANGELOG.md"), "task\n");
+  await git(f.source, "add", "VERSION", "CHANGELOG.md");
+  await commit(f.source, "view.txt", "view\n");
+  await lifecycle.recordCommit(intentId, await commitEvidence(f.source, binding.head, policy));
+  assert.equal((await lifecycle.prove(intentId)).phase, "hitl");
+  const merge = new MergeWorkflowStore(f.data, async () => ok);
+  const ready = await merge.prep(f.args);
+  assert.equal(ready.state, "ready");
+  const selection = { merge_id: ready.merge_id, session_id: sessionId };
+  if (changed) {
+    const accepted = ready.ready_inputs!.source.head;
+    await lifecycle.recordPlanReview(intentId, { decision: "accept", reviewedHead: accepted, humanFeedback: "Original view passes." });
+    await commit(f.source, "view.txt", "different behavior\n");
+    const newer = await merge.prep({ ...f.args, merge_id: ready.merge_id });
+    assert.equal(newer.state, "ready");
+    assert.notEqual(newer.ready_inputs!.source.head, accepted);
+    await assert.rejects(merge.back(selection), /human review|HITL/i);
+    assert.equal(await git(f.target, "rev-parse", "HEAD"), binding.head);
+    // A genuinely new, fully reviewed task on the same source can satisfy the obligation.
+    const next = "second-review", nextBase = newer.ready_inputs!.source.head;
+    await lifecycle.markIntent({ intentId: next, sessionId, turnId: "next", projectRoot: f.target, prompt: "Second review fixture" });
+    await lifecycle.begin({ intentId: next, objective: "check changed AC1", projectRoot: f.target, worktreePath: f.source,
+      baseHead: nextBase, branch: binding.branch, commonGitDir: binding.commonGitDir, gitDir: binding.gitDir, policy });
+    await lifecycle.recordRed(next);
+    await writeFile(path.join(f.source, "VERSION"), "1.0.2\n");
+    await writeFile(path.join(f.source, "CHANGELOG.md"), "task\nsecond review\n");
+    await git(f.source, "add", "VERSION", "CHANGELOG.md");
+    await commit(f.source, "view.txt", "second task view\n");
+    await lifecycle.recordCommit(next, await commitEvidence(f.source, nextBase, policy));
+    const qualified = await lifecycle.prove(next);
+    const reviewedHead = qualified.committedState!.head;
+    await lifecycle.recordPlanReview(next, { decision: "accept", reviewedHead, humanFeedback: "Second view passes." });
+    assert.equal((await merge.prep({ ...f.args, merge_id: ready.merge_id })).state, "ready");
+    assert.equal((await merge.back(selection)).state, "merged");
+    assert.equal(await git(f.target, "rev-parse", "HEAD"), reviewedHead);
+    return;
+  }
+  await assert.rejects(merge.back({ ...selection, session_id: "other" }), /session|owner/);
+  const notes = ".captain-sdlc/notebook/notes.json";
+  const original = await readFile(path.join(f.target, notes));
+  await writeFile(path.join(f.target, notes), "pending human notes\n");
+  await assert.rejects(merge.back({ ...selection, finalization: { target: { paths: [notes], subject: "docs(captain): park target records",
+    task_id: "merge-records", disposition: "stash" } } }), /human review|HITL/i);
+  assert.equal(await readFile(path.join(f.target, notes), "utf8"), "pending human notes\n");
+  assert.equal(await git(f.target, "stash", "list"), "");
+  await writeFile(path.join(f.target, notes), original);
+  const blocked = async () => {
+    const reopened = new MergeWorkflowStore(f.data, async () => ok);
+    await assert.rejects(reopened.back(selection), /human review|HITL/i);
+    assert.equal(await git(f.target, "rev-parse", "HEAD"), binding.head);
+  };
+  await blocked();
+  await lifecycle.recordPlanReview(intentId, { decision: "unable_to_test", humanFeedback: "Device unavailable" });
+  await blocked();
+  const failedReview = await lifecycle.recordPlanReview(intentId, { decision: "needs_changes", humanFeedback: "Label unreadable" });
+  await blocked();
+  const previous = failedReview.committedState!.head;
+  await writeFile(path.join(f.source, "VERSION"), "1.0.2\n");
+  await writeFile(path.join(f.source, "CHANGELOG.md"), "task\nrepair\n");
+  await git(f.source, "add", "VERSION", "CHANGELOG.md");
+  await commit(f.source, "view.txt", "repaired view\n");
+  await lifecycle.recordCommit(intentId, await commitEvidence(f.source, binding.head, policy, undefined, [], previous));
+  const repaired = await lifecycle.prove(intentId);
+  assert.equal(repaired.phase, "hitl");
+  const refreshed = await merge.prep({ ...f.args, merge_id: ready.merge_id });
+  assert.equal(refreshed.state, "ready");
+  const reviewedHead = repaired.committedState!.head;
+  assert.equal(refreshed.ready_inputs!.source.head, reviewedHead);
+  await blocked();
+  await lifecycle.recordPlanReview(intentId, { decision: "accept", reviewedHead, humanFeedback: "Repaired label readable" });
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), binding.head);
+  assert.equal((await merge.back(selection)).state, "merged");
+  assert.equal(await git(f.target, "rev-parse", "HEAD"), reviewedHead);
 });

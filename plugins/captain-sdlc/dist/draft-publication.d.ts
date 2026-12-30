@@ -22,8 +22,9 @@ export type DraftPublicationRequest = {
     existingPullNumber?: number;
 };
 export type DraftPublicationEffect = "push" | "create" | "comment" | "bind";
+export declare const draftProgress: readonly ["implementing", "verification-failed", "paused", "resumed", "verified", "handoff", "pending-review", "unable-to-test", "changes-requested"];
 export type DraftCheckpoint = {
-    progress: "implementing" | "verification-failed" | "paused" | "resumed" | "verified" | "handoff";
+    progress: typeof draftProgress[number];
     verifiedHead: string | null;
     blocker?: string;
 };

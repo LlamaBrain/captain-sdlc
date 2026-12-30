@@ -322,6 +322,7 @@ export declare class MergeWorkflowStore {
     private assertRecordContinuity;
     private lock;
     private releaseOwnGeneration;
+    private reviewSource;
     private resources;
     private initial;
     private update;

@@ -35,32 +35,85 @@ class ProofSourceDivergenceError extends Error {
         this.fence = fence;
     }
 }
+export const humanReviewDecisions = ["accept", "needs_changes", "unable_to_test"];
 export function approvedPlanDigest(content) { return digest(content.replaceAll("\r\n", "\n")); }
 export function proofScopes(run) { return [...(run.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...(run.profile === "pre-release" ? ["super-smoke"] : [])]), ...(run.visualRequired ? ["visual"] : []), ...(run.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : [])]; }
 export { executionHead, isPendingPlanReview } from "./run-validation.js";
+export class FailedProofError extends Error {
+    runId;
+    revision;
+    constructor(scope, runId, revision) {
+        super(scope + " proof failed; run returned to implement for repair");
+        this.runId = runId;
+        this.revision = revision;
+    }
+}
+export function hasUntestableReview(run) {
+    return run.policy.hitlChecks?.some(check => {
+        const latest = run.evidence.filter(item => item.kind === "plan_review" &&
+            item.proofHead === run.committedState?.head && Array.isArray(item.checkIds) && item.checkIds.includes(check.id)).at(-1);
+        return latest?.decision === "unable_to_test";
+    }) ?? false;
+}
+// Only a criterion explicitly limited to the literal contents of the signed text build
+// can retain acceptance. Gameplay, screenshots and smoke reports always need fresh review.
+function matchesTextBuild(run, text) {
+    const proof = run.evidence.lastIndexOf(run.evidence.filter(item => item.kind === "proof_passed").at(-1));
+    const outputs = run.evidence[proof - 1];
+    const build = outputs?.artifacts?.build;
+    return Boolean(run.policy.hitlChecks?.some(check => check.id === text.checkId && check.standaloneTextPath === text.path) &&
+        proof > 0 && run.evidence[proof].head === run.committedState?.head &&
+        run.evidence[proof].tree === run.committedState?.tree && outputs?.kind === "artifacts" &&
+        build?.producedBy === "build" && build.path === run.policy.artifactPaths?.build &&
+        build.path === text.path && /\.txt$/i.test(text.path) && build.sha256 === text.sha256);
+}
+function reviewCoverage(run) {
+    const remainingReviewCheckIds = [], retainedReviewCheckIds = [];
+    for (const check of run.policy.hitlChecks ?? []) {
+        const latest = run.evidence.filter(item => item.kind === "plan_review" && Array.isArray(item.checkIds) &&
+            item.checkIds.includes(check.id)).at(-1);
+        if (latest?.decision === "accept") {
+            if (latest.proofHead === run.committedState?.head)
+                continue;
+            const text = latest.standaloneText;
+            if (text?.checkId === check.id && matchesTextBuild(run, text)) {
+                retainedReviewCheckIds.push(check.id);
+                continue;
+            }
+        }
+        remainingReviewCheckIds.push(check.id);
+    }
+    return { remainingReviewCheckIds, retainedReviewCheckIds };
+}
 export function effectiveGateDisclosure(run) {
     const bindings = { build: "build", "feature-smoke": "smoke", visual: "visual" };
     const planReview = run.evidence.filter(item => item.kind === "plan_review").at(-1);
     const pendingReview = isPendingPlanReview(run);
     const humanReview = run.evidence.filter(item => item.kind === "hitl_feedback").at(-1);
+    const coverage = reviewCoverage(run);
     const reviewDecisions = new Map();
     for (const item of run.evidence) {
-        if (!["hitl_feedback", "plan_review"].includes(String(item.kind)) || !["accept", "needs_changes"].includes(String(item.decision)) || !Array.isArray(item.checkIds))
+        if (!["hitl_feedback", "plan_review"].includes(String(item.kind)) || !humanReviewDecisions.some(value => value === item.decision) || !Array.isArray(item.checkIds))
             continue;
         for (const id of item.checkIds)
-            if (typeof id === "string")
-                reviewDecisions.set(id, String(item.decision));
+            if (typeof id === "string") {
+                if (item.kind === "plan_review" && item.proofHead !== run.committedState?.head &&
+                    !coverage.retainedReviewCheckIds.includes(id))
+                    reviewDecisions.delete(id);
+                else
+                    reviewDecisions.set(id, String(item.decision));
+            }
     }
     const declaredIds = (run.policy.hitlChecks ?? []).map(check => check.id);
-    const humanReviewStatus = { acceptedCheckIds: declaredIds.filter(id => reviewDecisions.get(id) === "accept"), needsChangesCheckIds: declaredIds.filter(id => reviewDecisions.get(id) === "needs_changes"), unreviewedCheckIds: declaredIds.filter(id => !reviewDecisions.has(id)) };
+    const humanReviewStatus = { acceptedCheckIds: declaredIds.filter(id => reviewDecisions.get(id) === "accept"), needsChangesCheckIds: declaredIds.filter(id => reviewDecisions.get(id) === "needs_changes"), unableToTestCheckIds: declaredIds.filter(id => reviewDecisions.get(id) === "unable_to_test"), unreviewedCheckIds: declaredIds.filter(id => !reviewDecisions.has(id)) };
     return {
-        hitlChecks: run.policy.hitlChecks ?? [], planReview: planReview ?? null, humanReview: humanReview ?? null, humanReviewStatus,
+        ...coverage, hitlChecks: run.policy.hitlChecks ?? [], planReview: planReview ?? null, humanReview: humanReview ?? null, humanReviewStatus,
         planState: !run.policy.approvedPlans?.length ? "unbound" : pendingReview ? "hitl" : run.phase === "complete" && run.status === "green" ? "completed" : "working",
         approvalAccepted: Boolean(run.policy.approvedPlans?.length), scopeBinding: run.policy.approvedPlans?.length ? "frozen" : "unbound",
         approvedPlans: run.policy.approvedPlans ?? [], baseHead: run.baseHead, policySource: ".captain-sdlc/codex-policy.json",
         progressLocation: "signed run evidence and pause handoffs; approved plans are immutable",
-        proofStatus: pendingReview ? { phase: "complete", status: "green" } : { phase: run.phase, status: run.status },
-        phaseAcceptance: humanReviewStatus.needsChangesCheckIds.length ? `human requested changes for ${humanReviewStatus.needsChangesCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : humanReviewStatus.acceptedCheckIds.length ? `human accepted ${humanReviewStatus.acceptedCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : pendingReview ? "awaiting declared human review" : "not inferred from proof status",
+        proofStatus: pendingReview || checkpointStatus(run).full_proof ? { phase: "complete", status: "green" } : { phase: run.phase, status: run.status },
+        phaseAcceptance: humanReviewStatus.unableToTestCheckIds.length ? `human unable to test ${humanReviewStatus.unableToTestCheckIds.length}/${declaredIds.length} declared checks` : humanReviewStatus.needsChangesCheckIds.length ? `human requested changes for ${humanReviewStatus.needsChangesCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : humanReviewStatus.acceptedCheckIds.length ? `human accepted ${humanReviewStatus.acceptedCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : pendingReview ? "awaiting declared human review" : "not inferred from proof status",
         ...(run.documentationScope ? { workKind: "documentation", documentationScope: run.documentationScope } : {}),
         taskTicket: run.taskTicket ?? null,
         ticketCommand: run.taskTicket?.command ?? run.policy.commands.ticket ?? null,
@@ -143,8 +196,13 @@ export function checkpointStatus(run, source) {
     const entry = checkpoint && run.evidence.filter(item => item.kind === "checkpoint_verification" && item.checkpointKind === checkpoint.kind &&
         item.head === checkpoint.head && item.tree === checkpoint.tree).at(-1);
     const receipt = entry && trustedCheckpointReceipt(run, entry) ? entry : undefined;
-    const fullProof = Boolean(checkpoint && (run.phase === "hitl" || run.phase === "complete") &&
-        run.evidence.some(item => item.kind === "proof_passed" && item.head === checkpoint.head && item.tree === checkpoint.tree));
+    const review = run.evidence.filter(item => item.kind === "plan_review").at(-1);
+    const rejected = run.phase === "implement" && review?.decision === "needs_changes" &&
+        review.proofHead === checkpoint?.head && run.committedState?.head === checkpoint?.head &&
+        run.committedState?.tree === checkpoint?.tree;
+    const proof = run.evidence.filter(item => item.kind === "proof_passed" || item.kind === "proof_failed").at(-1);
+    const fullProof = Boolean(checkpoint && (run.phase === "hitl" || run.phase === "complete" || rejected) &&
+        proof?.kind === "proof_passed" && proof.head === checkpoint.head && proof.tree === checkpoint.tree);
     const worktree = !source ? "unobserved" : source.status ? "dirty" : checkpoint &&
         (source.head !== checkpoint.head || source.tree !== checkpoint.tree) ? "different" : "clean";
     const operationPending = Boolean(run.preparedCommit || run.commitOperation || run.terminalCommit || run.mutationOperation);
@@ -159,6 +217,10 @@ export function checkpointStatus(run, source) {
         nextAction = "Reconcile the observed source and the signed checkpoint before verification or publication.";
     else if (!checkpoint)
         nextAction = "Create a substantive signed local checkpoint before prolonged verification or handoff.";
+    else if (rejected && fullProof)
+        nextAction = "Repair the rejected criteria in this worktree, then repeat proof and human review.";
+    else if (fullProof && run.phase === "hitl" && hasUntestableReview(run))
+        nextAction = "Restore the conditions for human review of this checkpoint. Automated proof passed.";
     else if (fullProof)
         nextAction = "Continue the required review or release workflow using the full proof for this exact checkpoint.";
     else if (!receipt)
@@ -169,7 +231,7 @@ export function checkpointStatus(run, source) {
         nextAction = "Run captain_prove on this exact candidate and follow the applicable publication policy.";
     else
         nextAction = "Publish this exact verified checkpoint under existing authority or continue the task locally.";
-    return { ...(checkpoint ?? { kind: "none" }), verification: !receipt ? "unverified" : receipt.exitCode === 0 ? "passed" : "failed",
+    return { ...(checkpoint ?? { kind: "none" }), verification: !receipt ? fullProof ? "passed" : "unverified" : receipt.exitCode === 0 ? "passed" : "failed",
         full_proof: fullProof, worktree, ...(source ? { observed_head: source.head, observed_tree: source.tree } : {}),
         operation_pending: operationPending, ...(receipt ? { verification_receipt: receipt } : {}), next_action: nextAction };
 }
@@ -1291,9 +1353,8 @@ export class LifecycleStore {
     async readOwnershipRun(intentId, legacy) {
         return this.interruptionRunReadOnly(intentId, legacy, "ownership");
     }
-    async doctor(commonGitDir, mode = "strict") {
+    async ownershipInventory(commonGitDir, mode = "strict") {
         const gaps = [];
-        const handoffs = await this.handoffs();
         const heads = await this.ownershipHeads();
         const runs = (await Promise.all([...heads].map(async ([id, revision]) => {
             try {
@@ -1315,6 +1376,30 @@ export class LifecycleStore {
                     next_action: "Check captain_runtime_task_compatibility with the original authority before resuming this task." });
             }
         }))).filter((run) => Boolean(run));
+        return { runs, gaps };
+    }
+    async mergeOwners(commonGitDir, delivery) {
+        await this.handoffs();
+        const { runs } = await this.ownershipInventory(commonGitDir);
+        if (delivery) {
+            // Completed reviews disappear from activeRuns. Keep the accepted source pinned across new Preps.
+            const reviews = runs.filter(run => run.policy?.hitlChecks?.length && run.branch === delivery.branch);
+            const open = reviews.some(run => run.phase !== "complete" || run.status !== "green" || isPendingPlanReview(run));
+            const accepted = reviews.some(run => {
+                const review = run.evidence.filter(item => item.kind === "plan_review").at(-1);
+                return review?.decision === "accept" && review.proofHead === delivery.head &&
+                    run.committedState?.head === delivery.head && run.committedState.tree === delivery.tree &&
+                    samePath(run.gitDir, delivery.gitDir) && samePath(run.worktreePath, delivery.worktree) &&
+                    checkpointStatus(run).full_proof;
+            });
+            if (open || (reviews.length && !accepted))
+                throw new Error("Merge Back requires completed human review of the exact source revision");
+        }
+        return runs.filter(run => run.status !== "green" || isPendingPlanReview(run));
+    }
+    async doctor(commonGitDir, mode = "strict") {
+        const handoffs = await this.handoffs();
+        const { runs, gaps } = await this.ownershipInventory(commonGitDir, mode);
         const scoped = new Set(runs.map(run => run.intentId));
         return {
             ...(gaps.length ? { coverage_gaps: gaps.sort((a, b) => a.intent_id.localeCompare(b.intent_id)) } : {}),
@@ -2140,7 +2225,7 @@ export class LifecycleStore {
             if (result.reuse)
                 reused.push(result.reuse);
             if (run.phase === "implement" && run.status === "red")
-                throw new Error(scope + " proof failed; run returned to implement for repair");
+                throw new FailedProofError(scope, run.runId, run.revision);
         }
         const current = run;
         const awaitingReview = Boolean(current.policy.hitlChecks?.length);
@@ -2438,11 +2523,34 @@ export class LifecycleStore {
         const run = await this.run(intentId);
         if (!run.policy.hitlChecks?.length)
             throw new Error("plan review requires declared HITL checks frozen at begin");
-        if (!["accept", "needs_changes"].includes(input.decision) || typeof input.humanFeedback !== "string" || !input.humanFeedback.trim() || input.humanFeedback.length > 12000)
+        if (!humanReviewDecisions.includes(input.decision) || typeof input.humanFeedback !== "string" || !input.humanFeedback.trim() || input.humanFeedback.length > 12000)
             throw new Error("plan review requires a valid decision and actual human feedback");
-        const lastReview = run.evidence.filter(item => item.kind === "plan_review").at(-1);
-        if (run.phase === "complete" && run.status === "green" && lastReview?.decision === "accept" && input.decision === "accept" && lastReview.humanFeedback === input.humanFeedback.trim())
-            return this.finalizeCompletion(intentId);
+        const declared = run.policy.hitlChecks.map(check => check.id);
+        const pending = reviewCoverage(run).remainingReviewCheckIds;
+        const checkIds = input.checkIds ?? (pending.length ? pending : declared);
+        if (!Array.isArray(checkIds) || !checkIds.length || new Set(checkIds).size !== checkIds.length ||
+            checkIds.some(id => !declared.includes(id)))
+            throw new Error("Select only the declared HITL checks");
+        const text = input.standaloneText;
+        if (text && (input.decision !== "accept" || !input.reviewedHead || checkIds.length !== 1 ||
+            checkIds[0] !== text.checkId || !matchesTextBuild(run, text)))
+            throw new Error("Standalone text acceptance requires the exact checked build artifact");
+        if (!input.reviewedHead && run.evidence.some(item => item.kind === "plan_review" && item.proofHead !== run.committedState?.head))
+            throw new Error("Supply the reviewed head after a repair to avoid applying an earlier decision");
+        if (input.reviewedHead !== undefined && input.reviewedHead !== run.committedState?.head)
+            throw new Error("The reviewed head differs from the current proof");
+        const replay = run.evidence.some(item => item.kind === "plan_review" && item.decision === input.decision &&
+            item.humanFeedback === input.humanFeedback.trim() && item.proofHead === run.committedState?.head &&
+            ((!input.checkIds && item.grouped === true) || JSON.stringify(item.checkIds) === JSON.stringify(checkIds)) &&
+            JSON.stringify(item.standaloneText) === JSON.stringify(text));
+        if (replay) {
+            if (run.phase === "complete" && run.status === "green")
+                return this.finalizeCompletion(intentId);
+            if (run.status !== "paused") {
+                await this.assertSessionLease(run);
+                return run;
+            }
+        }
         if (run.phase !== "hitl")
             throw new Error("plan review requires green proof and the active HITL phase; resume legacy pending review first");
         await this.assertSessionLease(run);
@@ -2455,7 +2563,24 @@ export class LifecycleStore {
             await this.assertCommitted(run);
         else
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
-        const review = { kind: "plan_review", decision: input.decision, humanFeedback: input.humanFeedback.trim(), recordedAt: new Date().toISOString(), proofHead: run.committedState.head, checkIds: run.policy.hitlChecks.map(check => check.id) };
+        if (input.decision === "accept") {
+            for (const id of declared) {
+                const prior = run.evidence.filter(item => item.kind === "plan_review" &&
+                    Array.isArray(item.checkIds) && item.checkIds.includes(id)).at(-1);
+                const binding = checkIds.includes(id) ? text : prior?.standaloneText;
+                if (!binding || (!checkIds.includes(id) && pending.includes(id)))
+                    continue;
+                const file = await safeArtifact(run.worktreePath, binding.path);
+                if (!(await lstat(file)).isFile() || await hashPath(file) !== binding.sha256)
+                    throw new Error("The reviewed text artifact changed after proof");
+            }
+        }
+        const review = { kind: "plan_review", decision: input.decision, humanFeedback: input.humanFeedback.trim(),
+            recordedAt: new Date().toISOString(), proofHead: run.committedState.head, checkIds, ...(!input.checkIds ? { grouped: true } : {}), ...(text ? { standaloneText: text } : {}) };
+        if (input.decision === "accept" && reviewCoverage(run).remainingReviewCheckIds.some(id => !checkIds.includes(id)))
+            return this.update({ ...run, evidence: [...run.evidence, review] });
+        if (input.decision === "unable_to_test")
+            return this.update({ ...run, evidence: [...run.evidence, review] });
         if (input.decision === "needs_changes")
             return this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, { ...review, nextAction: "Repair the unmet original criteria in this same run and worktree, then repeat their proof and declared HITL. New requirements remain separate human followups." }] });
         const completed = await this.update({ ...run, phase: "complete", status: "green", evidence: [...run.evidence, review] });
@@ -2470,7 +2595,7 @@ export class LifecycleStore {
         await this.assertFrozenScope(intentId);
         if (!run.policy.hitlChecks?.length || !Array.isArray(input.checkIds) || !input.checkIds.length || new Set(input.checkIds).size !== input.checkIds.length || input.checkIds.some(id => !run.policy.hitlChecks.some(check => check.id === id)))
             throw new Error("feedback must reference declared HITL checks frozen at begin");
-        if (!["accept", "needs_changes"].includes(input.decision) || typeof input.humanFeedback !== "string" || !input.humanFeedback.trim() || input.humanFeedback.length > 12000 || !Array.isArray(input.evidenceReferences) || input.evidenceReferences.length > 50 || input.evidenceReferences.some(value => typeof value !== "string" || !value.trim() || value.length > 2000) || (input.reviewedRevision !== undefined && !/^[0-9a-f]{40,64}$/i.test(input.reviewedRevision)))
+        if (!humanReviewDecisions.includes(input.decision) || typeof input.humanFeedback !== "string" || !input.humanFeedback.trim() || input.humanFeedback.length > 12000 || !Array.isArray(input.evidenceReferences) || input.evidenceReferences.length > 50 || input.evidenceReferences.some(value => typeof value !== "string" || !value.trim() || value.length > 2000) || (input.reviewedRevision !== undefined && !/^[0-9a-f]{40,64}$/i.test(input.reviewedRevision)))
             throw new Error("HITL feedback requires actual human feedback and valid evidence references");
         if (!this.probe)
             throw new Error("HITL feedback requires a source-state probe");

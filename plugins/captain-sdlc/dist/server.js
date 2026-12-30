@@ -2819,19 +2819,52 @@ function approvedPlanDigest(content) {
 function proofScopes(run) {
   return [...run.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...run.profile === "pre-release" ? ["super-smoke"] : []], ...run.visualRequired ? ["visual"] : [], ...run.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : []];
 }
+function hasUntestableReview(run) {
+  return run.policy.hitlChecks?.some((check2) => {
+    const latest = run.evidence.filter((item) => item.kind === "plan_review" && item.proofHead === run.committedState?.head && Array.isArray(item.checkIds) && item.checkIds.includes(check2.id)).at(-1);
+    return latest?.decision === "unable_to_test";
+  }) ?? false;
+}
+function matchesTextBuild(run, text3) {
+  const proof = run.evidence.lastIndexOf(run.evidence.filter((item) => item.kind === "proof_passed").at(-1));
+  const outputs = run.evidence[proof - 1];
+  const build = outputs?.artifacts?.build;
+  return Boolean(run.policy.hitlChecks?.some((check2) => check2.id === text3.checkId && check2.standaloneTextPath === text3.path) && proof > 0 && run.evidence[proof].head === run.committedState?.head && run.evidence[proof].tree === run.committedState?.tree && outputs?.kind === "artifacts" && build?.producedBy === "build" && build.path === run.policy.artifactPaths?.build && build.path === text3.path && /\.txt$/i.test(text3.path) && build.sha256 === text3.sha256);
+}
+function reviewCoverage(run) {
+  const remainingReviewCheckIds = [], retainedReviewCheckIds = [];
+  for (const check2 of run.policy.hitlChecks ?? []) {
+    const latest = run.evidence.filter((item) => item.kind === "plan_review" && Array.isArray(item.checkIds) && item.checkIds.includes(check2.id)).at(-1);
+    if (latest?.decision === "accept") {
+      if (latest.proofHead === run.committedState?.head) continue;
+      const text3 = latest.standaloneText;
+      if (text3?.checkId === check2.id && matchesTextBuild(run, text3)) {
+        retainedReviewCheckIds.push(check2.id);
+        continue;
+      }
+    }
+    remainingReviewCheckIds.push(check2.id);
+  }
+  return { remainingReviewCheckIds, retainedReviewCheckIds };
+}
 function effectiveGateDisclosure(run) {
   const bindings = { build: "build", "feature-smoke": "smoke", visual: "visual" };
   const planReview = run.evidence.filter((item) => item.kind === "plan_review").at(-1);
   const pendingReview = isPendingPlanReview(run);
   const humanReview = run.evidence.filter((item) => item.kind === "hitl_feedback").at(-1);
+  const coverage = reviewCoverage(run);
   const reviewDecisions = /* @__PURE__ */ new Map();
   for (const item of run.evidence) {
-    if (!["hitl_feedback", "plan_review"].includes(String(item.kind)) || !["accept", "needs_changes"].includes(String(item.decision)) || !Array.isArray(item.checkIds)) continue;
-    for (const id6 of item.checkIds) if (typeof id6 === "string") reviewDecisions.set(id6, String(item.decision));
+    if (!["hitl_feedback", "plan_review"].includes(String(item.kind)) || !humanReviewDecisions.some((value) => value === item.decision) || !Array.isArray(item.checkIds)) continue;
+    for (const id6 of item.checkIds) if (typeof id6 === "string") {
+      if (item.kind === "plan_review" && item.proofHead !== run.committedState?.head && !coverage.retainedReviewCheckIds.includes(id6)) reviewDecisions.delete(id6);
+      else reviewDecisions.set(id6, String(item.decision));
+    }
   }
   const declaredIds = (run.policy.hitlChecks ?? []).map((check2) => check2.id);
-  const humanReviewStatus = { acceptedCheckIds: declaredIds.filter((id6) => reviewDecisions.get(id6) === "accept"), needsChangesCheckIds: declaredIds.filter((id6) => reviewDecisions.get(id6) === "needs_changes"), unreviewedCheckIds: declaredIds.filter((id6) => !reviewDecisions.has(id6)) };
+  const humanReviewStatus = { acceptedCheckIds: declaredIds.filter((id6) => reviewDecisions.get(id6) === "accept"), needsChangesCheckIds: declaredIds.filter((id6) => reviewDecisions.get(id6) === "needs_changes"), unableToTestCheckIds: declaredIds.filter((id6) => reviewDecisions.get(id6) === "unable_to_test"), unreviewedCheckIds: declaredIds.filter((id6) => !reviewDecisions.has(id6)) };
   return {
+    ...coverage,
     hitlChecks: run.policy.hitlChecks ?? [],
     planReview: planReview ?? null,
     humanReview: humanReview ?? null,
@@ -2843,8 +2876,8 @@ function effectiveGateDisclosure(run) {
     baseHead: run.baseHead,
     policySource: ".captain-sdlc/codex-policy.json",
     progressLocation: "signed run evidence and pause handoffs; approved plans are immutable",
-    proofStatus: pendingReview ? { phase: "complete", status: "green" } : { phase: run.phase, status: run.status },
-    phaseAcceptance: humanReviewStatus.needsChangesCheckIds.length ? `human requested changes for ${humanReviewStatus.needsChangesCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : humanReviewStatus.acceptedCheckIds.length ? `human accepted ${humanReviewStatus.acceptedCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : pendingReview ? "awaiting declared human review" : "not inferred from proof status",
+    proofStatus: pendingReview || checkpointStatus(run).full_proof ? { phase: "complete", status: "green" } : { phase: run.phase, status: run.status },
+    phaseAcceptance: humanReviewStatus.unableToTestCheckIds.length ? `human unable to test ${humanReviewStatus.unableToTestCheckIds.length}/${declaredIds.length} declared checks` : humanReviewStatus.needsChangesCheckIds.length ? `human requested changes for ${humanReviewStatus.needsChangesCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : humanReviewStatus.acceptedCheckIds.length ? `human accepted ${humanReviewStatus.acceptedCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : pendingReview ? "awaiting declared human review" : "not inferred from proof status",
     ...run.documentationScope ? { workKind: "documentation", documentationScope: run.documentationScope } : {},
     taskTicket: run.taskTicket ?? null,
     ticketCommand: run.taskTicket?.command ?? run.policy.commands.ticket ?? null,
@@ -2907,7 +2940,10 @@ function checkpointStatus(run, source) {
   const checkpoint = checkpointCommit(run);
   const entry2 = checkpoint && run.evidence.filter((item) => item.kind === "checkpoint_verification" && item.checkpointKind === checkpoint.kind && item.head === checkpoint.head && item.tree === checkpoint.tree).at(-1);
   const receipt = entry2 && trustedCheckpointReceipt(run, entry2) ? entry2 : void 0;
-  const fullProof = Boolean(checkpoint && (run.phase === "hitl" || run.phase === "complete") && run.evidence.some((item) => item.kind === "proof_passed" && item.head === checkpoint.head && item.tree === checkpoint.tree));
+  const review2 = run.evidence.filter((item) => item.kind === "plan_review").at(-1);
+  const rejected = run.phase === "implement" && review2?.decision === "needs_changes" && review2.proofHead === checkpoint?.head && run.committedState?.head === checkpoint?.head && run.committedState?.tree === checkpoint?.tree;
+  const proof = run.evidence.filter((item) => item.kind === "proof_passed" || item.kind === "proof_failed").at(-1);
+  const fullProof = Boolean(checkpoint && (run.phase === "hitl" || run.phase === "complete" || rejected) && proof?.kind === "proof_passed" && proof.head === checkpoint.head && proof.tree === checkpoint.tree);
   const worktree = !source ? "unobserved" : source.status ? "dirty" : checkpoint && (source.head !== checkpoint.head || source.tree !== checkpoint.tree) ? "different" : "clean";
   const operationPending = Boolean(run.preparedCommit || run.commitOperation || run.terminalCommit || run.mutationOperation);
   let nextAction;
@@ -2916,6 +2952,9 @@ function checkpointStatus(run, source) {
   else if (worktree === "dirty") nextAction = "Preserve the authored changes and continue the original task before verifying a clean signed checkpoint.";
   else if (worktree === "different") nextAction = "Reconcile the observed source and the signed checkpoint before verification or publication.";
   else if (!checkpoint) nextAction = "Create a substantive signed local checkpoint before prolonged verification or handoff.";
+  else if (rejected && fullProof) nextAction = "Repair the rejected criteria in this worktree, then repeat proof and human review.";
+  else if (fullProof && run.phase === "hitl" && hasUntestableReview(run))
+    nextAction = "Restore the conditions for human review of this checkpoint. Automated proof passed.";
   else if (fullProof) nextAction = "Continue the required review or release workflow using the full proof for this exact checkpoint.";
   else if (!receipt) nextAction = "Run a trusted focused local check at this exact signed checkpoint.";
   else if (receipt.exitCode !== 0) nextAction = "Investigate the failed local check and verify the exact source before publication.";
@@ -2923,7 +2962,7 @@ function checkpointStatus(run, source) {
   else nextAction = "Publish this exact verified checkpoint under existing authority or continue the task locally.";
   return {
     ...checkpoint ?? { kind: "none" },
-    verification: !receipt ? "unverified" : receipt.exitCode === 0 ? "passed" : "failed",
+    verification: !receipt ? fullProof ? "passed" : "unverified" : receipt.exitCode === 0 ? "passed" : "failed",
     full_proof: fullProof,
     worktree,
     ...source ? { observed_head: source.head, observed_tree: source.tree } : {},
@@ -2988,7 +3027,7 @@ async function assertImage(target) {
   }
   if (!valid) throw new Error("visual artifact is not a structurally valid nonempty PNG or JPEG image");
 }
-var proofArtifactRoles, proofArtifactRole, ProofSourceDivergenceError, checkpointScopes, beginAttemptQueues, LifecycleStore, safeId2, samePath5, digest6, commitRequestSha256;
+var proofArtifactRoles, proofArtifactRole, ProofSourceDivergenceError, humanReviewDecisions, FailedProofError, checkpointScopes, beginAttemptQueues, LifecycleStore, safeId2, samePath5, digest6, commitRequestSha256;
 var init_lifecycle = __esm({
   "src/lifecycle.ts"() {
     "use strict";
@@ -3015,6 +3054,14 @@ var init_lifecycle = __esm({
       constructor(fence) {
         super("proof source state diverged from the clean committed tree or ignored-input manifest");
         this.fence = fence;
+      }
+    };
+    humanReviewDecisions = ["accept", "needs_changes", "unable_to_test"];
+    FailedProofError = class extends Error {
+      constructor(scope, runId, revision2) {
+        super(scope + " proof failed; run returned to implement for repair");
+        this.runId = runId;
+        this.revision = revision2;
       }
     };
     checkpointScopes = ["ticket", "feature-smoke", "affected-regression"];
@@ -4033,9 +4080,8 @@ var init_lifecycle = __esm({
       async readOwnershipRun(intentId, legacy) {
         return this.interruptionRunReadOnly(intentId, legacy, "ownership");
       }
-      async doctor(commonGitDir, mode = "strict") {
+      async ownershipInventory(commonGitDir, mode = "strict") {
         const gaps = [];
-        const handoffs = await this.handoffs();
         const heads = await this.ownershipHeads();
         const runs = (await Promise.all([...heads].map(async ([id6, revision2]) => {
           try {
@@ -4059,6 +4105,26 @@ var init_lifecycle = __esm({
             });
           }
         }))).filter((run) => Boolean(run));
+        return { runs, gaps };
+      }
+      async mergeOwners(commonGitDir, delivery) {
+        await this.handoffs();
+        const { runs } = await this.ownershipInventory(commonGitDir);
+        if (delivery) {
+          const reviews = runs.filter((run) => run.policy?.hitlChecks?.length && run.branch === delivery.branch);
+          const open12 = reviews.some((run) => run.phase !== "complete" || run.status !== "green" || isPendingPlanReview(run));
+          const accepted = reviews.some((run) => {
+            const review2 = run.evidence.filter((item) => item.kind === "plan_review").at(-1);
+            return review2?.decision === "accept" && review2.proofHead === delivery.head && run.committedState?.head === delivery.head && run.committedState.tree === delivery.tree && samePath5(run.gitDir, delivery.gitDir) && samePath5(run.worktreePath, delivery.worktree) && checkpointStatus(run).full_proof;
+          });
+          if (open12 || reviews.length && !accepted)
+            throw new Error("Merge Back requires completed human review of the exact source revision");
+        }
+        return runs.filter((run) => run.status !== "green" || isPendingPlanReview(run));
+      }
+      async doctor(commonGitDir, mode = "strict") {
+        const handoffs = await this.handoffs();
+        const { runs, gaps } = await this.ownershipInventory(commonGitDir, mode);
         const scoped = new Set(runs.map((run) => run.intentId));
         return {
           ...gaps.length ? { coverage_gaps: gaps.sort((a, b) => a.intent_id.localeCompare(b.intent_id)) } : {},
@@ -4845,7 +4911,7 @@ ${result.stderr}`;
           const role = proofArtifactRole(scope);
           if (role && result.artifact) artifacts[role] = result.artifact;
           if (result.reuse) reused.push(result.reuse);
-          if (run.phase === "implement" && run.status === "red") throw new Error(scope + " proof failed; run returned to implement for repair");
+          if (run.phase === "implement" && run.status === "red") throw new FailedProofError(scope, run.runId, run.revision);
         }
         const current = run;
         const awaitingReview = Boolean(current.policy.hitlChecks?.length);
@@ -5154,9 +5220,26 @@ ${result.stderr}`;
       async recordPlanReview(intentId, input) {
         const run = await this.run(intentId);
         if (!run.policy.hitlChecks?.length) throw new Error("plan review requires declared HITL checks frozen at begin");
-        if (!["accept", "needs_changes"].includes(input.decision) || typeof input.humanFeedback !== "string" || !input.humanFeedback.trim() || input.humanFeedback.length > 12e3) throw new Error("plan review requires a valid decision and actual human feedback");
-        const lastReview = run.evidence.filter((item) => item.kind === "plan_review").at(-1);
-        if (run.phase === "complete" && run.status === "green" && lastReview?.decision === "accept" && input.decision === "accept" && lastReview.humanFeedback === input.humanFeedback.trim()) return this.finalizeCompletion(intentId);
+        if (!humanReviewDecisions.includes(input.decision) || typeof input.humanFeedback !== "string" || !input.humanFeedback.trim() || input.humanFeedback.length > 12e3) throw new Error("plan review requires a valid decision and actual human feedback");
+        const declared = run.policy.hitlChecks.map((check2) => check2.id);
+        const pending = reviewCoverage(run).remainingReviewCheckIds;
+        const checkIds = input.checkIds ?? (pending.length ? pending : declared);
+        if (!Array.isArray(checkIds) || !checkIds.length || new Set(checkIds).size !== checkIds.length || checkIds.some((id6) => !declared.includes(id6))) throw new Error("Select only the declared HITL checks");
+        const text3 = input.standaloneText;
+        if (text3 && (input.decision !== "accept" || !input.reviewedHead || checkIds.length !== 1 || checkIds[0] !== text3.checkId || !matchesTextBuild(run, text3)))
+          throw new Error("Standalone text acceptance requires the exact checked build artifact");
+        if (!input.reviewedHead && run.evidence.some((item) => item.kind === "plan_review" && item.proofHead !== run.committedState?.head))
+          throw new Error("Supply the reviewed head after a repair to avoid applying an earlier decision");
+        if (input.reviewedHead !== void 0 && input.reviewedHead !== run.committedState?.head)
+          throw new Error("The reviewed head differs from the current proof");
+        const replay2 = run.evidence.some((item) => item.kind === "plan_review" && item.decision === input.decision && item.humanFeedback === input.humanFeedback.trim() && item.proofHead === run.committedState?.head && (!input.checkIds && item.grouped === true || JSON.stringify(item.checkIds) === JSON.stringify(checkIds)) && JSON.stringify(item.standaloneText) === JSON.stringify(text3));
+        if (replay2) {
+          if (run.phase === "complete" && run.status === "green") return this.finalizeCompletion(intentId);
+          if (run.status !== "paused") {
+            await this.assertSessionLease(run);
+            return run;
+          }
+        }
         if (run.phase !== "hitl") throw new Error("plan review requires green proof and the active HITL phase; resume legacy pending review first");
         await this.assertSessionLease(run);
         if (run.status === "paused") throw new Error("resume the paused HITL before recording its decision");
@@ -5164,7 +5247,29 @@ ${result.stderr}`;
         if (!this.probe || !run.committedState) throw new Error("HITL requires recorded source proof");
         if (input.decision === "accept") await this.assertCommitted(run);
         else this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
-        const review2 = { kind: "plan_review", decision: input.decision, humanFeedback: input.humanFeedback.trim(), recordedAt: (/* @__PURE__ */ new Date()).toISOString(), proofHead: run.committedState.head, checkIds: run.policy.hitlChecks.map((check2) => check2.id) };
+        if (input.decision === "accept") {
+          for (const id6 of declared) {
+            const prior = run.evidence.filter((item) => item.kind === "plan_review" && Array.isArray(item.checkIds) && item.checkIds.includes(id6)).at(-1);
+            const binding3 = checkIds.includes(id6) ? text3 : prior?.standaloneText;
+            if (!binding3 || !checkIds.includes(id6) && pending.includes(id6)) continue;
+            const file = await safeArtifact(run.worktreePath, binding3.path);
+            if (!(await lstat7(file)).isFile() || await hashPath(file) !== binding3.sha256)
+              throw new Error("The reviewed text artifact changed after proof");
+          }
+        }
+        const review2 = {
+          kind: "plan_review",
+          decision: input.decision,
+          humanFeedback: input.humanFeedback.trim(),
+          recordedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          proofHead: run.committedState.head,
+          checkIds,
+          ...!input.checkIds ? { grouped: true } : {},
+          ...text3 ? { standaloneText: text3 } : {}
+        };
+        if (input.decision === "accept" && reviewCoverage(run).remainingReviewCheckIds.some((id6) => !checkIds.includes(id6)))
+          return this.update({ ...run, evidence: [...run.evidence, review2] });
+        if (input.decision === "unable_to_test") return this.update({ ...run, evidence: [...run.evidence, review2] });
         if (input.decision === "needs_changes") return this.update({ ...run, phase: "implement", status: "red", evidence: [...run.evidence, { ...review2, nextAction: "Repair the unmet original criteria in this same run and worktree, then repeat their proof and declared HITL. New requirements remain separate human followups." }] });
         const completed = await this.update({ ...run, phase: "complete", status: "green", evidence: [...run.evidence, review2] });
         await this.hooks?.afterRunCompleted?.(completed);
@@ -5176,7 +5281,7 @@ ${result.stderr}`;
         await this.assertSessionLease(run);
         await this.assertFrozenScope(intentId);
         if (!run.policy.hitlChecks?.length || !Array.isArray(input.checkIds) || !input.checkIds.length || new Set(input.checkIds).size !== input.checkIds.length || input.checkIds.some((id6) => !run.policy.hitlChecks.some((check2) => check2.id === id6))) throw new Error("feedback must reference declared HITL checks frozen at begin");
-        if (!["accept", "needs_changes"].includes(input.decision) || typeof input.humanFeedback !== "string" || !input.humanFeedback.trim() || input.humanFeedback.length > 12e3 || !Array.isArray(input.evidenceReferences) || input.evidenceReferences.length > 50 || input.evidenceReferences.some((value) => typeof value !== "string" || !value.trim() || value.length > 2e3) || input.reviewedRevision !== void 0 && !/^[0-9a-f]{40,64}$/i.test(input.reviewedRevision)) throw new Error("HITL feedback requires actual human feedback and valid evidence references");
+        if (!humanReviewDecisions.includes(input.decision) || typeof input.humanFeedback !== "string" || !input.humanFeedback.trim() || input.humanFeedback.length > 12e3 || !Array.isArray(input.evidenceReferences) || input.evidenceReferences.length > 50 || input.evidenceReferences.some((value) => typeof value !== "string" || !value.trim() || value.length > 2e3) || input.reviewedRevision !== void 0 && !/^[0-9a-f]{40,64}$/i.test(input.reviewedRevision)) throw new Error("HITL feedback requires actual human feedback and valid evidence references");
         if (!this.probe) throw new Error("HITL feedback requires a source-state probe");
         const recordedSource = await this.probe(run.worktreePath, run.policy);
         this.assertWorktreeBinding(run, recordedSource, this.expectedHead(run));
@@ -7916,6 +8021,11 @@ async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
         const fields4 = ["id", "criterionId", "setup", "action", "expected", "evidence"];
         if (!check2 || fields4.some((field) => typeof check2[field] !== "string" || !check2[field].trim())) throw new Error("HITL checks require id, criterionId, setup, action, expected and evidence goals");
         const normalized3 = Object.fromEntries(fields4.map((field) => [field, check2[field]]));
+        if (check2.standaloneTextPath !== void 0) {
+          if (typeof check2.standaloneTextPath !== "string" || !/\.txt$/i.test(check2.standaloneTextPath))
+            throw new Error("HITL standalone text requires the exact trusted text build path");
+          normalized3.standaloneTextPath = check2.standaloneTextPath;
+        }
         if (checks.has(normalized3.id) && JSON.stringify(checks.get(normalized3.id)) !== JSON.stringify(normalized3)) throw new Error(`conflicting frozen HITL check: ${normalized3.id}`);
         checks.set(normalized3.id, normalized3);
       }
@@ -7943,6 +8053,8 @@ async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
     parsed.profiles = [...new Set(raw.profiles)];
   }
   if (raw.artifactPaths !== void 0) parsed.artifactPaths = stringRecord(raw.artifactPaths, "trusted artifact paths");
+  if (parsed.hitlChecks?.some((check2) => check2.standaloneTextPath && check2.standaloneTextPath !== parsed.artifactPaths?.build))
+    throw new Error("HITL standalone text must reference the trusted build artifact");
   if (raw.redGate !== void 0) {
     const red = objectValue(raw.redGate, "trusted red gate");
     if (!Array.isArray(red.expectedExitCodes) || red.expectedExitCodes.length === 0 || red.expectedExitCodes.some((value) => !Number.isInteger(value))) throw new Error("trusted red gate exit codes are invalid");
@@ -34613,6 +34725,17 @@ init_authority();
 import { createHash as createHash36, randomBytes as randomBytes2 } from "node:crypto";
 import { lstat as lstat20, readdir as readdir17 } from "node:fs/promises";
 import path35 from "node:path";
+var draftProgress = [
+  "implementing",
+  "verification-failed",
+  "paused",
+  "resumed",
+  "verified",
+  "handoff",
+  "pending-review",
+  "unable-to-test",
+  "changes-requested"
+];
 var oid3 = /^(?!0{40}$)[a-f0-9]{40}$/;
 var digest18 = (value) => createHash36("sha256").update(JSON.stringify(value)).digest("hex");
 var topic = /^refs\/heads\/[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
@@ -35108,7 +35231,7 @@ var DraftPublicationService = class {
       await this.local(request2, false);
       const progress = checkpoint.progress;
       const verifiedHead = checkpoint.verifiedHead;
-      requireMatch(["implementing", "verification-failed", "paused", "resumed", "verified", "handoff"].includes(progress) && (verifiedHead === null || oid3.test(verifiedHead)), "Invalid checkpoint progress or verified revision.");
+      requireMatch(draftProgress.includes(progress) && (verifiedHead === null || oid3.test(verifiedHead)), "Invalid checkpoint progress or verified revision.");
       const blocker = checkpoint.blocker === void 0 ? void 0 : publicLine(checkpoint.blocker, 256);
       const event = { progress, verifiedHead, ...blocker ? { blocker } : {} };
       const { scope, sourceHead, targetHead, expectedRemoteHead, publicText } = request2;
@@ -35138,6 +35261,7 @@ var DraftPublicationService = class {
         `**Progress** \xB7 ${progress}`,
         `**Published revision** \xB7 ${publishedHead}`,
         `**Last verified revision** \xB7 ${verifiedHead ?? "Awaiting verification"}`,
+        ...progress === "verification-failed" && sourceHead !== publishedHead ? [`**Failed revision** \xB7 ${sourceHead}`] : [],
         ...blocker ? [`**Blocker** \xB7 ${blocker}`] : [],
         `**Next action** \xB7 ${publicText.nextAction}`
       ].join("\n");
@@ -37538,6 +37662,10 @@ var MergeWorkflowStore = class {
       this.match(record6, args);
       if (record6.state === "superseded") throw new Error("Superseded Merge Prep cannot be delivered by Merge Back.");
       if (!["ready", "integrating", "merged"].includes(record6.state) || !record6.ready_inputs) throw new Error("Merge Back requires a successful current ready Merge Prep");
+      if (!recoveryOnly && record6.state !== "merged" && (args.finalization || record6.finalization_requests)) {
+        const lifecycle = new LifecycleStore(this.dataRoot, this.runner);
+        await lifecycle.mergeOwners(record6.source_binding.commonGitDir, this.reviewSource(record6));
+      }
       if (args.hosted || record6.retirement_authorization?.hosted) {
         return this.hostedBack(record6, args, activity, assertOperation, invocationWorktree, recoveryOnly);
       }
@@ -39037,6 +39165,17 @@ Captain-Retirement: ${nonce}`.trimStart();
     if (closedGenerationState(generation4, lease) === "held")
       await releaseAuthorizedLeaseAtGeneration(this.dataRoot, generation4.leaseId, owner, token, generation4.revision, generation4.generation);
   }
+  reviewSource(record6) {
+    const source = record6.ready_inputs?.source;
+    if (!source) throw new Error("Missing delivery inputs for human review");
+    return {
+      branch: record6.source_binding.branch,
+      worktree: record6.source_worktree,
+      gitDir: record6.source_binding.gitDir,
+      head: source.head,
+      tree: source.tree
+    };
+  }
   async resources(record6, activity, action3, retainTargetThroughCleanup = false) {
     const held = [];
     const acquire = async (id6, payload) => {
@@ -39047,11 +39186,17 @@ Captain-Retirement: ${nonce}`.trimStart();
       activity.resources.push(claim.generation);
     };
     try {
-      const lifecycle = new LifecycleStore(this.dataRoot, this.runner), active2 = (await lifecycle.doctor(record6.source_binding.commonGitDir)).activeRuns;
+      const lifecycle = new LifecycleStore(this.dataRoot, this.runner);
+      const active2 = await lifecycle.mergeOwners(
+        record6.source_binding.commonGitDir,
+        retainTargetThroughCleanup ? this.reviewSource(record6) : void 0
+      );
       if (active2.some((owner) => samePath14(owner.worktreePath, record6.target_worktree))) throw new Error("target worktree has an unfinished Captain owner; preserve that task before integrating");
       const sourceOwners = active2.filter((owner) => samePath14(owner.worktreePath, record6.source_worktree));
       if (sourceOwners.length > 1 || sourceOwners.some((owner) => owner.sessionId !== record6.session_id)) throw new Error("source worktree belongs to another active Captain session owner");
       const reserveFence = async (owner) => {
+        if (retainTargetThroughCleanup && owner.policy.hitlChecks?.length)
+          throw new Error("Merge Back cannot borrow a human review owner's worktree");
         if (owner.sessionId !== record6.session_id) throw new Error("source Captain session ownership changed before its mutation fence");
         if (owner.branch !== record6.source_binding.branch || !samePath14(owner.commonGitDir, record6.source_binding.commonGitDir) || !samePath14(owner.gitDir, record6.source_binding.gitDir)) throw new Error("source Captain owner Git binding diverged");
         const fenceId = hash8(`worktree-mutation\0${owner.runId}`);
@@ -43016,13 +43161,35 @@ async function readPublicationPolicy(run, repository, targetRef4) {
   require2(pathAtBase === current, "The live local target no longer carries the captured draft policy");
   return { mode: "solo", authority: `policy:${objectAtBase[1]}` };
 }
+function proofProgress(run) {
+  const local = checkpointStatus(run);
+  const head = run.committedState?.head;
+  const review2 = run.evidence.filter((entry2) => entry2.kind === "plan_review").at(-1);
+  if (head && local.full_proof && local.head === head && local.tree === run.committedState?.tree) {
+    if (isPendingPlanReview(run)) {
+      const unable = hasUntestableReview(run);
+      return { progress: unable ? "unable-to-test" : "pending-review", verifiedHead: head };
+    }
+    if (run.phase === "implement" && review2?.proofHead === head && review2.decision === "needs_changes")
+      return { progress: "changes-requested", verifiedHead: head };
+    if (run.phase === "complete" && run.status === "green") return { progress: "verified", verifiedHead: head };
+  }
+  if (run.status === "red") return { progress: "verification-failed", verifiedHead: null };
+  return void 0;
+}
 function verifyCheckpoint(run, checkpoint) {
   if (!checkpoint) return;
+  if (["pending-review", "unable-to-test", "changes-requested", "verified", "verification-failed"].includes(checkpoint.progress)) {
+    const expected = proofProgress(run);
+    require2(
+      expected?.progress === checkpoint.progress && expected.verifiedHead === checkpoint.verifiedHead,
+      "Checkpoint progress and verified head must match the signed proof and review"
+    );
+    return;
+  }
   const lastProven = run.status === "green" ? run.committedState?.head : void 0;
   require2(checkpoint.verifiedHead === null || checkpoint.verifiedHead === lastProven, "The checkpoint's verified head does not match signed proof");
   require2(checkpoint.progress !== "paused" || run.status === "paused", "Pause the original run before reporting its paused checkpoint");
-  require2(checkpoint.progress !== "verified" || Boolean(lastProven), "A verified checkpoint requires the signed proof result");
-  require2(checkpoint.progress !== "verification-failed" || run.status === "red", "A failed checkpoint requires a signed failed verification");
 }
 async function prepare(store, selection) {
   const run = await store.draftPublicationRun(selection.intentId, selection.sessionId);
@@ -43239,9 +43406,14 @@ async function refreshBoundDraft(transport2, dataRoot, store, run, checkpoint) {
     if (!checkpoint) return await service.publish(request2);
     const recovered = await service.reconcile(request2);
     if (recovered && (recovered.state === "offline" || recovered.state === "uncertain" || recovered.state === "blocked")) return recovered;
-    const publishedHead = recovered?.pullNumber ? recovered.publishedHead : known?.publishedHead;
+    let publishedHead = recovered?.pullNumber ? recovered.publishedHead : known?.publishedHead;
+    const canAdvance = checkpoint.progress === "verified" || checkpoint.progress === "pending-review";
+    if (canAdvance && checkpoint.verifiedHead === current.head && publishedHead !== current.head) {
+      const advanced = await service.publish(request2);
+      if (!advanced.pullNumber || advanced.publishedHead !== current.head || advanced.state !== "draft" && advanced.state !== "ready") return advanced;
+      publishedHead = advanced.publishedHead;
+    }
     if (!publishedHead) {
-      if (checkpoint.progress === "verified" && checkpoint.verifiedHead === current.head) return await service.publish(request2);
       return recovered ?? { state: "unpushed", reason: "The task has no signed hosted draft binding yet." };
     }
     const event = await prepareTaskPublication(transport2, dataRoot, store, {
@@ -43269,6 +43441,10 @@ var { publishTaskDraft, refreshTaskDraft } = createDraftPublicationBindings({
   host: createGitHubHostTransport().draft,
   publishRef: publishExactRef
 });
+async function refreshProofDraft(dataRoot, store, run, refresh = refreshTaskDraft) {
+  const progress = proofProgress(run);
+  if (progress) return refresh(dataRoot, store, run, progress);
+}
 
 // src/issue-publication-binding.ts
 init_authority();
@@ -47003,6 +47179,27 @@ async function captainAbortMerge(store, { intent_id }, dependencies = mergeDepen
   await store.releaseWorktreeMutation(intent_id, mutation);
   return discarded;
 }
+async function captainProve(root, lifecycle, intentId, refresh = refreshTaskDraft) {
+  let run;
+  try {
+    run = await lifecycle.prove(intentId);
+  } catch (error2) {
+    if (error2 instanceof FailedProofError) {
+      try {
+        const failed = await lifecycle.status(intentId);
+        if (failed.runId === error2.runId && failed.revision === error2.revision && failed.status === "red") {
+          invalidateRepositoryContinuity(root, failed.commonGitDir);
+          await refreshProofDraft(root, lifecycle, failed, refresh);
+        }
+      } catch {
+      }
+    }
+    throw error2;
+  }
+  invalidateRepositoryContinuity(root, run.commonGitDir);
+  const draft = await refreshProofDraft(root, lifecycle, run, refresh);
+  return { ...run, ...draft ? { draft_publication: draft } : {} };
+}
 async function startCaptainMcp() {
   const loadedAt = (/* @__PURE__ */ new Date()).toISOString();
   const entrySha256 = "sha256:" + createHash62("sha256").update(readFileSync(fileURLToPath3(import.meta.url))).digest("hex");
@@ -47017,7 +47214,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.25.5" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -47117,7 +47314,7 @@ async function startCaptainMcp() {
       }
     };
   });
-  server.registerTool("captain_begin_implementation", { description: "Mandatory first action for implementation requests. Consumes the hook-issued intent and creates or adopts its signed canonical target worktree.", inputSchema: { intent_id: external_exports.string(), objective: external_exports.string(), project_root: external_exports.string(), client_pid: external_exports.number().int().positive().optional(), close_token_hash: external_exports.string().regex(/^[0-9a-f]{64}$/i).optional(), task_id: taskIdSchema.optional(), plan_paths: external_exports.array(external_exports.string().min(1)).optional(), hitl_checks: external_exports.array(external_exports.object({ id: external_exports.string().trim().min(1), criterionId: external_exports.string().trim().min(1), setup: external_exports.string().trim().min(1), action: external_exports.string().trim().min(1), expected: external_exports.string().trim().min(1), evidence: external_exports.string().trim().min(1) })).optional() } }, async (args) => guarded(async () => {
+  server.registerTool("captain_begin_implementation", { description: "Mandatory first action for implementation requests. Consumes the hook-issued intent and creates or adopts its signed canonical target worktree.", inputSchema: { intent_id: external_exports.string(), objective: external_exports.string(), project_root: external_exports.string(), client_pid: external_exports.number().int().positive().optional(), close_token_hash: external_exports.string().regex(/^[0-9a-f]{64}$/i).optional(), task_id: taskIdSchema.optional(), plan_paths: external_exports.array(external_exports.string().min(1)).optional(), hitl_checks: external_exports.array(external_exports.object({ id: external_exports.string().trim().min(1), criterionId: external_exports.string().trim().min(1), setup: external_exports.string().trim().min(1), action: external_exports.string().trim().min(1), expected: external_exports.string().trim().min(1), evidence: external_exports.string().trim().min(1), standaloneTextPath: external_exports.string().min(1).optional() })).optional() } }, async (args) => guarded(async () => {
     const run = await captainBegin(store, args, { ...beginDependencies, storageDataRoot: dataRoot });
     return {
       ...run,
@@ -47539,7 +47736,7 @@ async function startCaptainMcp() {
       }),
       existing_pull_number: external_exports.number().int().positive().optional(),
       checkpoint: external_exports.object({
-        progress: external_exports.enum(["implementing", "verification-failed", "paused", "resumed", "verified", "handoff"]),
+        progress: external_exports.enum(draftProgress),
         verified_head: draftOid.nullable(),
         blocker: external_exports.string().min(1).max(240).optional()
       }).optional()
@@ -47777,21 +47974,27 @@ async function startCaptainMcp() {
     return { ...run, intent: await runDisplay(run), effective_gates: effectiveGateDisclosure(run) };
   }));
   server.registerTool("captain_prove", { description: "Run captured proof on the exact signed candidate. After a failed proof gate, recover the unchanged candidate using applicable signed receipts and run outstanding checks.", inputSchema: { intent_id: external_exports.string() } }, async (args) => guarded(async () => {
-    const run = await store.prove(args.intent_id);
-    invalidateRepositoryContinuity(dataRoot, run.commonGitDir);
-    const draft = await refreshTaskDraft(dataRoot, store, run, {
-      progress: run.status === "green" ? "verified" : "verification-failed",
-      verifiedHead: run.status === "green" ? run.committedState?.head ?? null : null
-    });
-    return { ...run, ...draft ? { draft_publication: draft } : {} };
+    return captainProve(dataRoot, store, args.intent_id);
   }));
-  server.registerTool("captain_record_hitl_feedback", { description: "Retain actual human feedback for declared HITL checks independently of automated proof. Does not complete the run or waive failed gates; recorded_source is receipt-time provenance, not a claim about the earlier reviewed state.", inputSchema: { intent_id: external_exports.string(), decision: external_exports.enum(["accept", "needs_changes"]), human_feedback: external_exports.string().min(1).max(12e3), check_ids: external_exports.array(external_exports.string()).min(1).max(50), evidence_references: external_exports.array(external_exports.string().min(1).max(2e3)).max(50), reviewed_revision: external_exports.string().regex(/^[0-9a-f]{40,64}$/i).optional() } }, async ({ intent_id, decision, human_feedback, check_ids, evidence_references, reviewed_revision }) => guarded(async () => {
+  server.registerTool("captain_record_hitl_feedback", { description: "Retain actual human feedback for declared HITL checks independently of automated proof. Does not complete the run or waive failed gates; recorded_source is receipt-time provenance, not a claim about the earlier reviewed state.", inputSchema: { intent_id: external_exports.string(), decision: external_exports.enum(humanReviewDecisions), human_feedback: external_exports.string().min(1).max(12e3), check_ids: external_exports.array(external_exports.string()).min(1).max(50), evidence_references: external_exports.array(external_exports.string().min(1).max(2e3)).max(50), reviewed_revision: external_exports.string().regex(/^[0-9a-f]{40,64}$/i).optional() } }, async ({ intent_id, decision, human_feedback, check_ids, evidence_references, reviewed_revision }) => guarded(async () => {
     const run = await store.recordHitlFeedback(intent_id, { decision, humanFeedback: human_feedback, checkIds: check_ids, evidenceReferences: evidence_references, ...reviewed_revision ? { reviewedRevision: reviewed_revision } : {} });
     return { ...run, effective_gates: effectiveGateDisclosure(run) };
   }));
-  server.registerTool("captain_record_plan_review", { description: "Record actual human feedback after signed proof is green. Copy the human feedback faithfully; never infer acceptance from agent tests or demonstrations. needs_changes retains HITL and records a bounded repair handoff.", inputSchema: { intent_id: external_exports.string(), decision: external_exports.enum(["accept", "needs_changes"]), human_feedback: external_exports.string().trim().min(1) } }, async ({ intent_id, decision, human_feedback }) => guarded(async () => {
-    const run = await store.recordPlanReview(intent_id, { decision, humanFeedback: human_feedback });
-    return { ...run, effective_gates: effectiveGateDisclosure(run) };
+  server.registerTool("captain_record_plan_review", {
+    description: "Record actual human feedback after automated proof. Supply the reviewed head after a repair. Never infer acceptance. Use check_ids for partial review. Supply standalone_text only when the human accepts the exact literal contents of the declared text build as the entire criterion. An unable_to_test decision leaves review pending.",
+    inputSchema: {
+      intent_id: external_exports.string(),
+      decision: external_exports.enum(humanReviewDecisions),
+      check_ids: external_exports.array(external_exports.string().min(1)).min(1).max(50).optional(),
+      standalone_text: external_exports.object({ checkId: external_exports.string().min(1), path: external_exports.string().min(1), sha256: external_exports.string().regex(/^[a-f0-9]{64}$/) }).strict().optional(),
+      human_feedback: external_exports.string().trim().min(1).max(12e3),
+      reviewed_head: external_exports.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).optional()
+    }
+  }, async ({ intent_id, decision, human_feedback, reviewed_head, check_ids, standalone_text }) => guarded(async () => {
+    const run = await store.recordPlanReview(intent_id, { decision, humanFeedback: human_feedback, reviewedHead: reviewed_head, checkIds: check_ids, standaloneText: standalone_text });
+    invalidateRepositoryContinuity(dataRoot, run.commonGitDir);
+    const draft = await refreshProofDraft(dataRoot, store, run);
+    return { ...run, effective_gates: effectiveGateDisclosure(run), ...draft ? { draft_publication: draft } : {} };
   }));
   server.registerTool("captain_status", { description: "Return the task display name, authoritative lifecycle phase, evidence ledger, and any prepared commit recovery action or unresolved clean gate.", inputSchema: { intent_id: external_exports.string() } }, async ({ intent_id }) => guarded(async () => {
     const run = await store.status(intent_id);
@@ -47816,6 +48019,7 @@ export {
   captainIssueIntent,
   captainPrepareDependencies,
   captainPrepareMerge,
+  captainProve,
   captainReconcileAuthorizedCommit,
   captainResume,
   startCaptainMcp,

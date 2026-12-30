@@ -93,6 +93,7 @@ test("explicitly selected plans bind trusted base without a policy edit and unio
   const reviewHead = git("rev-parse", "HEAD"); const frozen = await loadPolicy(root, reviewHead, ["Plan.md"], checks); assert.deepEqual(frozen.hitlChecks, checks);
   await assert.rejects(loadPolicy(root, reviewHead, ["Plan.md"], [{ ...checks[0], expected: "added requirement" }]), /conflicting frozen HITL/);
   await assert.rejects(loadPolicy(root, reviewHead, ["Plan.md"], [{ ...checks[0], evidence: "" }]), /evidence goals/);
+  await assert.rejects(loadPolicy(root, reviewHead, ["Plan.md"], [{ ...checks[0], id: "text", standaloneTextPath: "smoke.json" }]), /standalone text/);
 });
 
 const reviewChecks = [{ id: "visual-1", criterionId: "AC1", setup: "Open the approved scene", action: "Place one room", expected: "Room is visible", evidence: "screenshot path" }];

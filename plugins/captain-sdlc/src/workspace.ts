@@ -237,6 +237,11 @@ export async function loadPolicy(projectRoot: string, baseHead: string, planPath
         const fields = ["id", "criterionId", "setup", "action", "expected", "evidence"] as const;
         if (!check || fields.some(field => typeof check[field] !== "string" || !check[field].trim())) throw new Error("HITL checks require id, criterionId, setup, action, expected and evidence goals");
         const normalized = Object.fromEntries(fields.map(field => [field, check[field]])) as HitlCheck;
+        if (check.standaloneTextPath !== undefined) {
+          if (typeof check.standaloneTextPath !== "string" || !/\.txt$/i.test(check.standaloneTextPath))
+            throw new Error("HITL standalone text requires the exact trusted text build path");
+          normalized.standaloneTextPath = check.standaloneTextPath;
+        }
         if (checks.has(normalized.id) && JSON.stringify(checks.get(normalized.id)) !== JSON.stringify(normalized)) throw new Error(`conflicting frozen HITL check: ${normalized.id}`);
         checks.set(normalized.id, normalized);
       }
@@ -261,6 +266,8 @@ export async function loadPolicy(projectRoot: string, baseHead: string, planPath
   }
   if (raw.profiles !== undefined) { if (!Array.isArray(raw.profiles) || raw.profiles.some((value: unknown) => value !== "low" && value !== "feature" && value !== "pre-release")) throw new Error("trusted policy profiles are invalid"); parsed.profiles = [...new Set(raw.profiles as Array<"low" | "feature" | "pre-release">)]; }
   if (raw.artifactPaths !== undefined) parsed.artifactPaths = stringRecord(raw.artifactPaths, "trusted artifact paths");
+  if (parsed.hitlChecks?.some(check => check.standaloneTextPath && check.standaloneTextPath !== parsed.artifactPaths?.build))
+    throw new Error("HITL standalone text must reference the trusted build artifact");
   if (raw.redGate !== undefined) { const red = objectValue(raw.redGate, "trusted red gate"); if (!Array.isArray(red.expectedExitCodes) || red.expectedExitCodes.length === 0 || red.expectedExitCodes.some((value: unknown) => !Number.isInteger(value))) throw new Error("trusted red gate exit codes are invalid"); if (typeof red.outputPattern !== "string") throw new Error("trusted red gate output pattern is invalid"); compileSafeRegex(red.outputPattern, "i", "trusted red gate pattern"); parsed.redGate = { expectedExitCodes: red.expectedExitCodes as number[], outputPattern: red.outputPattern }; }
   if (raw.dependencyPreparation !== undefined) {
     const preparation = objectValue(raw.dependencyPreparation, "trusted dependency preparation policy");
