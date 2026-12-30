@@ -31,6 +31,18 @@ test("task activity links the last observed operation and ages only the current 
   assert.deepEqual(run, before);
 });
 
+test("unchanged paused reads stay identical and only measured waits carry an observation time", () => {
+  const paused = { ...run, status: "paused" } as Run;
+  const first = lifecycle.taskActivity(paused, now);
+  assert.deepEqual(lifecycle.taskActivity(paused, now + 5000), first);
+  assert.equal(first.observed_at, null);
+  assert.equal(lifecycle.taskActivity({ ...run, evidence: [] }, now).observed_at, null);
+  const zero = lifecycle.taskActivity(run, now);
+  assert.equal(zero.observed_at, at);
+  assert.equal(zero.runnable_wait.ms, 0);
+  assert.equal(lifecycle.taskActivity(run, now + 3200).observed_at, new Date(now + 3200).toISOString());
+});
+
 test("missing or invalid boundaries never inherit run age, a stale interval or zero", () => {
   for (const recordedAt of [undefined, "2026-02-31T00:00:00.000Z", "invalid", "2026-12-31T15:00:00.000Z"]) {
     const status = lifecycle.taskActivity({ ...run, evidence: [...run.evidence, { kind: "tdd_red", recordedAt }] }, now);

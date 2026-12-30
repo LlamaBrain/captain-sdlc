@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Keep repeated status reads stable when runnable wait time is unknown or does not apply (v0.26.2).
 - Preserve the existing checkpoint receipt format outside repository-native workflows and report unknown wait time for untimed receipts (v0.26.1).
 - Bind native smoke feedback to a signed review turn and check refusal and replay (v0.25.4).
 - Integrate DF-016 historical discovery and proof recovery with scoped supervisor coordination (v0.25.2).

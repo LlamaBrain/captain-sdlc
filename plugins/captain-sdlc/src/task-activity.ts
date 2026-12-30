@@ -91,7 +91,7 @@ export function taskActivity(run: Run, now = Date.now(), resource?: TaskResource
       ? { state: "known", ms: now - time, reason: null, evidence: evidence + "/recordedAt" }
       : { state: "unknown", ms: null, reason: "No verified start for the current runnable interval.",
         evidence: interrupted ? "#/user_request/receipts" : current ? evidence : "#/task_activity/resource" };
-  return { observed_at: new Date(now).toISOString(), resource: resource ?? null,
+  return { observed_at: wait.state === "known" ? new Date(now).toISOString() : null, resource: resource ?? null,
     last_operation: { kind, scope: typeof last?.scope === "string" ? last.scope : null,
       exit_code: typeof last?.exitCode === "number" ? last.exitCode : null, recorded_at: recorded ? stamp : null, evidence },
     next, runnable_wait: wait };

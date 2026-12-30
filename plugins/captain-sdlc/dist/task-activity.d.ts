@@ -17,7 +17,7 @@ type Next = {
     evidence: string;
 };
 export declare function taskActivity(run: Run, now?: number, resource?: TaskResource): {
-    observed_at: string;
+    observed_at: string | null;
     resource: TaskResource | null;
     last_operation: {
         kind: string;

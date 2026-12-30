@@ -821,7 +821,7 @@ export declare class LifecycleStore {
     /** Inspect only existing signed state. In particular do not reconcile permits, leases or watermarks. */
     taskStatus(intentId: string): Promise<{
         task_activity: {
-            observed_at: string;
+            observed_at: string | null;
             resource: TaskResource | null;
             last_operation: {
                 kind: string;
