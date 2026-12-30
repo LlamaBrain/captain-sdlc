@@ -1,3 +1,5 @@
+import { connectDispatchReceiver, type ReceiverConnection } from "./dispatch-receiver.js";
+export { connectDispatchReceiver };
 import { type HostedBase } from "./workspace.js";
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
 import { z } from "zod";
@@ -633,4 +635,4 @@ export declare function captainPrepareMerge(store: LifecycleStore, { intent_id, 
 export declare function captainAbortMerge(store: LifecycleStore, { intent_id }: {
     intent_id: string;
 }, dependencies?: CaptainMergeDependencies): Promise<Run>;
-export declare function startCaptainMcp(dispatchHost?: DispatchHost): Promise<void>;
+export declare function startCaptainMcp(dispatchHost?: DispatchHost | ReceiverConnection): Promise<void>;

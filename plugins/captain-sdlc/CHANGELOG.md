@@ -4,6 +4,8 @@
 
 ### Added
 
+- Inspect signed dispatch status with `captain_dispatch_status`. Connected, preauthorized test recipients now distinguish offers, acceptance and verified ticket results across restarts (v0.27.0).
+
 - Queue signed requests made during active work and let a connected supervisor admit authorized, non-overlapping assignments (v0.26.0).
 
 - Coordinate manually launched workers using scoped Captain observations, operator decisions and delivery receipts (v0.25.0).

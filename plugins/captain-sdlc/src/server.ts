@@ -1,3 +1,5 @@
+import { connectDispatchReceiver, dispatchStatus, type ReceiverConnection } from "./dispatch-receiver.js";
+export { connectDispatchReceiver };
 import { verifiedHostedBase, type HostedBase } from "./workspace.js";
 import { readUserRequestSource } from "./user-request-source.js";
 import { createCheckpointObserver } from "./metrics/checkpoint-runtime.js";
@@ -532,7 +534,7 @@ export async function captainAbortMerge(store: LifecycleStore, { intent_id }: { 
   const discarded = await store.discardPreparedMerge(intent_id, prepared); await store.releaseWorktreeMutation(intent_id, mutation); return discarded;
 }
 
-export async function startCaptainMcp(dispatchHost?: DispatchHost) {
+export async function startCaptainMcp(dispatchHost?: DispatchHost | ReceiverConnection) {
 const loadedAt = new Date().toISOString();
 const entrySha256 = "sha256:" + createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
 const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
@@ -545,7 +547,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.26.0" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.27.0" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -1094,7 +1096,13 @@ server.registerTool("captain_status", { description: "Return the task display na
     effective_gates: effectiveGateDisclosure(run), local_checkpoint: await store.checkpointProjection(run),
     ...(recovery ? { commit_recovery: recovery } : {}) };
 }));
-const admissions = dispatchHost && await observeDispatchRequests(dataRoot, dispatchHost);
+const receiver = dispatchHost && "grant" in dispatchHost ? await connectDispatchReceiver(dataRoot, store, dispatchHost) : undefined;
+server.registerTool("captain_dispatch_status", {
+  description: "Inspect a single signed dispatch request for its originating repository and session. No grant, claim or action is created.",
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: { project_root: z.string().min(1), session_id: z.string().min(1), request_id: z.string().regex(/^[a-f0-9]{64}$/) },
+}, async query => guarded(() => receiver ? receiver.status(query) : dispatchStatus(dataRoot, store, query)));
+const admissions = receiver ?? (dispatchHost && "resolve" in dispatchHost ? await observeDispatchRequests(dataRoot, dispatchHost) : undefined);
 if (admissions) server.server.onclose = () => { void admissions.close(); };
 await server.connect(new StdioServerTransport());
 }
