@@ -20,7 +20,7 @@ import { captureClientSessionOwner, probeSessionOwner } from "./session-interrup
 import { LifecycleStore, checkpointScopes, checkpointStatus, commitRequestSha256, effectiveGateDisclosure, executionHead, isPendingPlanReview, preparedRequest, scopedTaskIntentId,
   type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
 import { extractAuthorizedTargetBranch, extractCaptainResumeIntent } from "./intent.js";
-import { git } from "./workspace.js";
+import { git, withReadOnlyGit } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, gateRunner, hasPendingCommitChanges, loadPolicy, prepareMerge, PreparedCommitCleanError, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity, sourceState } from "./workspace.js";
 import { BranchLeaseRecoveryStore } from "./branch-lease-recovery.js";
 import { diagnoseMergeTarget } from "./target-diagnostics.js";
@@ -543,7 +543,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.26.0" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -1085,13 +1085,17 @@ server.registerTool("captain_prove", { description: "Run captured proof on the e
 }));
 server.registerTool("captain_record_hitl_feedback", { description: "Retain actual human feedback for declared HITL checks independently of automated proof. Does not complete the run or waive failed gates; recorded_source is receipt-time provenance, not a claim about the earlier reviewed state.", inputSchema: { intent_id: z.string(), decision: z.enum(["accept", "needs_changes"]), human_feedback: z.string().min(1).max(12000), check_ids: z.array(z.string()).min(1).max(50), evidence_references: z.array(z.string().min(1).max(2000)).max(50), reviewed_revision: z.string().regex(/^[0-9a-f]{40,64}$/i).optional() } }, async ({ intent_id, decision, human_feedback, check_ids, evidence_references, reviewed_revision }) => guarded(async () => { const run = await store.recordHitlFeedback(intent_id, { decision, humanFeedback: human_feedback, checkIds: check_ids, evidenceReferences: evidence_references, ...(reviewed_revision ? { reviewedRevision: reviewed_revision } : {}) }); return { ...run, effective_gates: effectiveGateDisclosure(run) }; }));
 server.registerTool("captain_record_plan_review", { description: "Record actual human feedback after signed proof is green. Copy the human feedback faithfully; never infer acceptance from agent tests or demonstrations. needs_changes retains HITL and records a bounded repair handoff.", inputSchema: { intent_id: z.string(), decision: z.enum(["accept", "needs_changes"]), human_feedback: z.string().trim().min(1) } }, async ({ intent_id, decision, human_feedback }) => guarded(async () => { const run = await store.recordPlanReview(intent_id, { decision, humanFeedback: human_feedback }); return { ...run, effective_gates: effectiveGateDisclosure(run) }; }));
-server.registerTool("captain_status", { description: "Return the task display name, authoritative lifecycle phase, evidence ledger, and any prepared commit recovery action or unresolved clean gate.", inputSchema: { intent_id: z.string() } }, async ({ intent_id }) => guarded(async () => {
-  const run = await store.status(intent_id);
+server.registerTool("captain_status", {
+  description: "Read signed task evidence, last operation, next owner and action or wait reason, runnable wait in milliseconds, and any commit recovery. Evidence links are JSON pointers into this response.",
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  inputSchema: { intent_id: z.string() },
+}, async ({ intent_id }) => guarded(() => withReadOnlyGit(async () => {
+  const run = await store.taskStatus(intent_id);
   const recovery = await pendingCommitReply(run) ?? dirtyCommitReply(run);
   return { ...run, intent: await runDisplay(run),
     effective_gates: effectiveGateDisclosure(run), local_checkpoint: await store.checkpointProjection(run),
     ...(recovery ? { commit_recovery: recovery } : {}) };
-}));
+})));
 await server.connect(new StdioServerTransport());
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await startCaptainMcp();

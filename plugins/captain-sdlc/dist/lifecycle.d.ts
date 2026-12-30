@@ -12,6 +12,8 @@ import { type RetainedLifecycleStorage, type RetainedStoragePolicy, type Retaine
 import { type DocumentationScope } from "./documentation-scope.js";
 import type { RepositoryNativePolicy } from "./repository-native-policy.js";
 import { type DependencyPreparationPolicy, type DependencyReceipt } from "./dependency-preparation.js";
+import { taskActivity, type TaskResource } from "./task-activity.js";
+export { taskActivity };
 export type Profile = "low" | "feature" | "pre-release";
 export declare function scopedTaskIntentId(commonGitDir: string, taskId: string, targetBranch?: string): string;
 export type GateResult = {
@@ -816,7 +818,82 @@ export declare class LifecycleStore {
     }): Promise<Run>;
     recordHitlFeedback(intentId: string, input: HitlFeedbackInput): Promise<Run>;
     checkpointProjection(run: Run): Promise<CheckpointStatus>;
+    /** Inspect only existing signed state. In particular do not reconcile permits, leases or watermarks. */
+    taskStatus(intentId: string): Promise<{
+        task_activity: {
+            observed_at: string;
+            resource: TaskResource | null;
+            last_operation: {
+                kind: string;
+                scope: string | null;
+                exit_code: number | null;
+                recorded_at: string | null;
+                evidence: string | null;
+            };
+            next: {
+                state: "ready" | "stopped" | "paused" | "resource_wait" | "human_decision" | "complete" | "unknown";
+                owner: string | null;
+                action: string | null;
+                reason: string;
+                evidence: string;
+            };
+            runnable_wait: {
+                state: string;
+                ms: number;
+                reason: null;
+                evidence: string;
+            } | {
+                state: string;
+                ms: null;
+                reason: string;
+                evidence: string | null;
+            };
+        };
+        storage_compaction?: RetainedStorageReport;
+        user_request?: UserRequestStatus;
+        checkpoint?: CheckpointStatus;
+        schemaVersion: 1 | 2;
+        revision: number;
+        previousRevisionSha256?: string;
+        runId: string;
+        operationToken: string;
+        intentId: string;
+        sessionId: string;
+        turnId: string;
+        activationToken?: string;
+        taskId?: string;
+        objective: string;
+        projectRoot: string;
+        worktreePath: string;
+        baseHead: string;
+        branch: string;
+        targetBranch?: string;
+        commonGitDir: string;
+        gitDir: string;
+        leaseId?: string;
+        leaseToken?: string;
+        sessionLeaseId?: string;
+        sessionLeaseToken?: string;
+        profile: Profile;
+        visualRequired: boolean;
+        startedAt: string;
+        phase: "tdd_red" | "implement" | "prove" | "hitl" | "complete";
+        status: "running" | "paused" | "green" | "red";
+        policy: ProjectPolicy;
+        documentationScope?: DocumentationScope;
+        taskTicket?: TaskTicket;
+        preparedMerges?: PreparedMerge[];
+        mutationOperation?: WorktreeMutationOperation;
+        commitOperation?: CommitOperation;
+        preparedCommit?: PreparedCommit;
+        terminalCommit?: TerminalCommit;
+        committedState?: SourceState;
+        accountedCommit?: AccountedCommit;
+        continuityState?: SourceState;
+        evidence: Array<Record<string, unknown>>;
+    }>;
     status(intentId: string): Promise<Run>;
+    private withUserRequest;
     acquireTargetLease(intentId: string, commonGitDir: string, targetBranch: string, targetOid: string): Promise<{
         leaseId: string;
         leaseToken: `${string}-${string}-${string}-${string}-${string}`;

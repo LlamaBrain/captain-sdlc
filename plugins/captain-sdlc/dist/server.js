@@ -2800,6 +2800,151 @@ var init_dependency_preparation = __esm({
   }
 });
 
+// src/task-activity.ts
+function nextStep(run, resource) {
+  const owner = run.sessionId || null;
+  const { phase, evidence: evidence2 } = run;
+  const last = evidence2.at(-1);
+  const ref = "#/evidence/" + (evidence2.length - 1);
+  if (run.user_request?.status === "revoked") return {
+    state: "stopped",
+    owner: null,
+    action: null,
+    reason: "The user withdrew approval for this task.",
+    evidence: "#/user_request/status"
+  };
+  if (run.status === "paused") {
+    const pause = last?.kind === "pause" ? last : void 0;
+    const blocker = Array.isArray(pause?.blockers) && pause.blockers.find((value) => typeof value === "string" && value.trim());
+    return {
+      state: "paused",
+      owner: null,
+      action: null,
+      reason: blocker || "Explicitly paused. Resume from the signed handoff.",
+      evidence: pause ? ref : "#/status"
+    };
+  }
+  if (isPendingPlanReview(run)) return {
+    state: "human_decision",
+    owner: "human",
+    action: "review_plan",
+    reason: "Human review is required before the implementation can close.",
+    evidence: "#/phase"
+  };
+  if (phase === "complete" && run.status === "green") return {
+    state: "complete",
+    owner: null,
+    action: null,
+    reason: "Implementation proof is complete. Publication and integration are separate.",
+    evidence: "#/status"
+  };
+  if (resource?.state === "unknown") return {
+    state: "unknown",
+    owner: null,
+    action: null,
+    reason: "Current worktree availability could not be verified.",
+    evidence: "#/task_activity/resource"
+  };
+  if (run.preparedCommit || run.terminalCommit || run.commitOperation || run.mutationOperation) {
+    const key8 = run.preparedCommit ? "preparedCommit" : run.terminalCommit ? "terminalCommit" : run.commitOperation ? "commitOperation" : "mutationOperation";
+    return {
+      state: "resource_wait",
+      owner,
+      action: null,
+      evidence: "#/" + key8,
+      reason: "Reconcile the pending " + (key8 === "mutationOperation" ? run.mutationOperation.kind : "commit") + " operation before starting another worktree operation."
+    };
+  }
+  if (resource?.state === "held") return {
+    state: "resource_wait",
+    owner,
+    action: null,
+    evidence: "#/task_activity/resource",
+    reason: "The " + resource.operation + " lease is held. Wait for verified release before starting another operation."
+  };
+  const decision = evidence2.filter((item) => item.scope === "release-intent" || item.kind === "compatibility_feedback").at(-1);
+  const report = decision?.releaseIntent;
+  if (decision && report?.status === "needs_human" && run.committedState && report.head === run.committedState.head && report.tree === run.committedState.tree)
+    return {
+      state: "human_decision",
+      owner: "human",
+      action: "captain_adjudicate_compatibility",
+      reason: "The current release compatibility report needs a human decision.",
+      evidence: "#/evidence/" + evidence2.lastIndexOf(decision)
+    };
+  if (run.user_request?.status === "stale") return {
+    state: "human_decision",
+    owner: "human",
+    action: null,
+    reason: "The requested scope or target differs from the recorded objective.",
+    evidence: "#/user_request/status"
+  };
+  const ready = (action3, reason, evidence3 = "#/phase") => ({ state: "ready", owner, action: action3, reason, evidence: evidence3 });
+  if (phase === "tdd_red") {
+    const roots = run.policy.dependencyPreparation?.npmPackageRoots ?? [];
+    const missing7 = roots.find((root) => !evidence2.some((item) => {
+      const receipt = item.receipt;
+      return item.kind === "dependency_preparation_verified" && receipt?.package_root === root && receipt.head === run.baseHead;
+    }));
+    if (missing7) return ready(
+      "captain_prepare_dependencies",
+      "Prepare dependencies for " + missing7 + " before Red.",
+      "#/policy/dependencyPreparation/npmPackageRoots/" + roots.indexOf(missing7)
+    );
+    if (last?.kind === "tdd_infrastructure_failure" || last?.kind === "dependency_preparation_infrastructure_failure")
+      return ready("repair_infrastructure", "Resolve the recorded infrastructure failure before retrying Red.", ref);
+    return ready("captain_record_red", "The failing test has not been recorded.");
+  }
+  if (phase === "prove") return ready("captain_prove", "The signed candidate requires proof.");
+  if (phase === "implement") {
+    if (last?.kind === "iteration" && last.exitCode !== 0 || run.status === "red")
+      return ready("repair", "Review the failed check and repair the original criterion.", last ? ref : "#/status");
+    if (last?.kind === "iteration" && last.exitCode === 0)
+      return ready("continue_implementation", "Review the passing check and checkpoint authorized changes when ready.", ref);
+    return ready("continue_implementation", "Continue the original scope and run its focused checks.");
+  }
+  return { state: "unknown", owner: null, action: null, reason: "No next operation is established.", evidence: "#/phase" };
+}
+function taskActivity(run, now = Date.now(), resource) {
+  const last = run.evidence.at(-1);
+  const begin = !last && run.phase === "tdd_red" && run.status === "running";
+  const kind = typeof last?.kind === "string" ? last.kind : last?.proofReceiptVersion === 1 ? "proof" : begin ? "begin" : "unknown";
+  const evidence2 = last ? "#/evidence/" + (run.evidence.length - 1) : begin ? "#/startedAt" : null;
+  const stamp = begin ? run.startedAt : last?.recordedAt;
+  const time3 = typeof stamp === "string" ? Date.parse(stamp) : NaN;
+  const recorded = Number.isFinite(time3) && time3 <= now && new Date(time3).toISOString() === stamp;
+  const next = nextStep(run, resource);
+  const boundary = ["tdd_red", "iteration", "checkpoint_verification", "dependency_preparation_verified"].includes(kind);
+  const current = resource?.state === "released" ? resource.matches_last_receipt : !last?.producerGeneration;
+  const requests = run.user_request?.receipts ?? [];
+  const interrupted = requests.some((receipt) => receipt.decision === "revoked") && requests.some((receipt) => receipt.decision !== "unclear" && !(Date.parse(receipt.recordedAt) < time3));
+  const wait2 = next.state !== "ready" && next.state !== "unknown" ? { state: "not_applicable", ms: null, reason: next.reason, evidence: next.evidence } : next.state === "ready" && boundary && recorded && current && !interrupted ? { state: "known", ms: now - time3, reason: null, evidence: evidence2 + "/recordedAt" } : {
+    state: "unknown",
+    ms: null,
+    reason: "No verified start for the current runnable interval.",
+    evidence: interrupted ? "#/user_request/receipts" : current ? evidence2 : "#/task_activity/resource"
+  };
+  return {
+    observed_at: new Date(now).toISOString(),
+    resource: resource ?? null,
+    last_operation: {
+      kind,
+      scope: typeof last?.scope === "string" ? last.scope : null,
+      exit_code: typeof last?.exitCode === "number" ? last.exitCode : null,
+      recorded_at: recorded ? stamp : null,
+      evidence: evidence2
+    },
+    next,
+    runnable_wait: wait2
+  };
+}
+var init_task_activity = __esm({
+  "src/task-activity.ts"() {
+    "use strict";
+    init_run_validation();
+  }
+});
+
 // src/lifecycle.ts
 import { createHash as createHash14, randomUUID } from "node:crypto";
 import { lstat as lstat7, readFile as readFile8, readdir as readdir8, writeFile as writeFile3 } from "node:fs/promises";
@@ -3008,6 +3153,7 @@ var init_lifecycle = __esm({
     init_run_validation();
     init_intent_display();
     init_dependency_preparation();
+    init_task_activity();
     init_run_validation();
     proofArtifactRoles = { build: "build", "feature-smoke": "smoke", visual: "visual" };
     proofArtifactRole = (scope) => proofArtifactRoles[scope];
@@ -4124,7 +4270,7 @@ var init_lifecycle = __esm({
         if (run.status !== "running" || run.sessionId !== sessionId) throw new Error("Dependency preparation requires the active worktree owner's session");
         await this.assertSessionLease(run);
         const input = await dependencyPreparationInput(run, packageRoot);
-        return this.withOutputProducer(run, async (_authority, assertOwner) => {
+        return this.withOutputProducer(run, async (_authority, assertOwner, producerGeneration) => {
           const current = run;
           try {
             await assertOwner();
@@ -4142,7 +4288,7 @@ var init_lifecycle = __esm({
             }
             const receipt = await prepareLockedDependencies(current, confirmed);
             await assertOwner();
-            await this.update({ ...current, evidence: [...current.evidence, { kind: "dependency_preparation_verified", receipt }] });
+            await this.update({ ...current, evidence: [...current.evidence, { kind: "dependency_preparation_verified", producerGeneration, recordedAt: (/* @__PURE__ */ new Date()).toISOString(), receipt }] });
             return receipt;
           } catch (error2) {
             await assertOwner();
@@ -4167,7 +4313,7 @@ var init_lifecycle = __esm({
         if (run.mutationOperation) throw new Error("An authorized worktree operation is in progress. Finish it before running Red.");
         const selected = taskTicketCommand(run, "ticket", ticketFilter);
         const roots = run.policy.dependencyPreparation?.npmPackageRoots ?? [];
-        return this.withOutputProducer(run, async (authority, assertOwner) => {
+        return this.withOutputProducer(run, async (authority, assertOwner, producerGeneration) => {
           const current = run;
           for (const packageRoot of roots) {
             try {
@@ -4209,7 +4355,7 @@ ${result.stderr}`;
             }] });
             throw new Error("TDD red gate must be an expected failing test result, not an infrastructure failure");
           }
-          await this.update({ ...current, ...selected.binding ? { taskTicket: selected.binding } : {}, phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", commandSha256: digest6(selected.command), ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}, exitCode: result.exitCode, outputSha256: digest6(output) }] });
+          await this.update({ ...current, ...selected.binding ? { taskTicket: selected.binding } : {}, phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", producerGeneration, recordedAt: (/* @__PURE__ */ new Date()).toISOString(), commandSha256: digest6(selected.command), ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}, exitCode: result.exitCode, outputSha256: digest6(output) }] });
           const checked = await this.run(intentId);
           return storageIssue ? { ...checked, storage_compaction: storageIssue } : checked;
         });
@@ -4686,16 +4832,13 @@ ${result.stderr}`;
         if (!command || !checkpointScope(scope)) throw new Error("iteration check must be a trusted implementation scope");
         const selected = taskTicketCommand(run, scope, ticketFilter);
         if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
-        const { result, storageIssue } = await this.withOutputProducer(run, (authority) => this.runOutputScope(
-          run,
-          scope,
-          selected.command,
-          () => this.runner(selected.command, run.worktreePath),
-          authority
-        ));
+        const { result, storageIssue, producerGeneration } = await this.withOutputProducer(run, async (authority, _assertOwner, producerGeneration2) => ({
+          ...await this.runOutputScope(run, scope, selected.command, () => this.runner(selected.command, run.worktreePath), authority),
+          producerGeneration: producerGeneration2
+        }));
         if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
         await assertDocumentationScope(run);
-        const checked = await this.update({ ...run, ...selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}, evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest6(selected.command), ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}, exitCode: result.exitCode }] });
+        const checked = await this.update({ ...run, ...selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}, evidence: [...run.evidence, { kind: "iteration", producerGeneration, recordedAt: (/* @__PURE__ */ new Date()).toISOString(), scope, commandSha256: digest6(selected.command), ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}, exitCode: result.exitCode }] });
         const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
         return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
       }
@@ -4770,7 +4913,7 @@ ${result.stderr}`;
             ...after.manifest ? { sourceManifest: after.manifest } : {},
             ...after.productManifest ? { productManifest: after.productManifest } : {},
             ...relative2 && artifactSha256 ? { artifact: { path: relative2, sha256: artifactSha256, priorSha256, producedBy: scope } } : {},
-            ...run.policy.repositoryNative ? { recordedAt: (/* @__PURE__ */ new Date()).toISOString() } : {},
+            recordedAt: (/* @__PURE__ */ new Date()).toISOString(),
             ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {},
             exitCode: result.exitCode
           };
@@ -5189,9 +5332,35 @@ ${result.stderr}`;
       async checkpointProjection(run) {
         return checkpointStatus(run, (await this.resumeHandoff(run))?.worktreeState);
       }
+      /** Inspect only existing signed state. In particular do not reconcile permits, leases or watermarks. */
+      async taskStatus(intentId) {
+        const run = await this.withUserRequest(await this.readHistoricalRun(intentId));
+        let resource;
+        try {
+          const leaseId2 = digest6("worktree-mutation\0" + run.runId);
+          const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
+          if (lease) {
+            const { payload, revision: revision2, state } = lease;
+            if (payload.intentId !== run.intentId || payload.runId !== run.runId || typeof payload.operation !== "string") {
+              resource = { state: "unknown", operation: null, revision: revision2 };
+            } else if (state === "held") {
+              resource = { state, operation: payload.operation, revision: revision2 };
+            } else {
+              const matches2 = revision2 !== null && revision2 > 0 && run.evidence.at(-1)?.producerGeneration === digest6(JSON.stringify({ leaseId: leaseId2, revision: revision2 - 1, state: "held", payload }));
+              resource = { state, operation: payload.operation, revision: revision2, matches_last_receipt: matches2 };
+            }
+          }
+        } catch {
+          resource = { state: "unknown", operation: null, revision: null };
+        }
+        return { ...run, task_activity: taskActivity(run, Date.now(), resource) };
+      }
       async status(intentId) {
         const run = await this.run(intentId);
         await this.reconcileRunProjections(run);
+        return this.withUserRequest(run);
+      }
+      async withUserRequest(run) {
         let lookupRoot = run.projectRoot;
         if (run.phase === "complete" && run.status === "green") {
           let missing7 = false;
@@ -5576,7 +5745,7 @@ ${result.stderr}`;
         if (run.status !== "paused") return void 0;
         let handoff;
         try {
-          handoff = await this.load("pause-handoffs", `${run.intentId}-${run.revision}`);
+          handoff = await readAuthorizedReadOnly(this.dataRoot, "pause-handoffs", `${run.intentId}-${run.revision}`);
         } catch (error2) {
           if (error2.code === "ENOENT") return void 0;
           throw error2;
@@ -47017,7 +47186,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.26.0" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -47793,8 +47962,12 @@ async function startCaptainMcp() {
     const run = await store.recordPlanReview(intent_id, { decision, humanFeedback: human_feedback });
     return { ...run, effective_gates: effectiveGateDisclosure(run) };
   }));
-  server.registerTool("captain_status", { description: "Return the task display name, authoritative lifecycle phase, evidence ledger, and any prepared commit recovery action or unresolved clean gate.", inputSchema: { intent_id: external_exports.string() } }, async ({ intent_id }) => guarded(async () => {
-    const run = await store.status(intent_id);
+  server.registerTool("captain_status", {
+    description: "Read signed task evidence, last operation, next owner and action or wait reason, runnable wait in milliseconds, and any commit recovery. Evidence links are JSON pointers into this response.",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: { intent_id: external_exports.string() }
+  }, async ({ intent_id }) => guarded(() => withReadOnlyGit(async () => {
+    const run = await store.taskStatus(intent_id);
     const recovery = await pendingCommitReply(run) ?? dirtyCommitReply(run);
     return {
       ...run,
@@ -47803,7 +47976,7 @@ async function startCaptainMcp() {
       local_checkpoint: await store.checkpointProjection(run),
       ...recovery ? { commit_recovery: recovery } : {}
     };
-  }));
+  })));
   await server.connect(new StdioServerTransport());
 }
 if (process.argv[1] && path60.resolve(process.argv[1]) === fileURLToPath3(import.meta.url)) await startCaptainMcp();

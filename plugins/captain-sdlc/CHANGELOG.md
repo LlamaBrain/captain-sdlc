@@ -4,6 +4,8 @@
 
 ### Added
 
+- Show the last recorded operation, next owner and action or wait reason, and evidence for runnable wait time in `captain_status` (v0.26.0).
+
 - Coordinate manually launched workers using scoped Captain observations, operator decisions and delivery receipts (v0.25.0).
 
 ### Changed

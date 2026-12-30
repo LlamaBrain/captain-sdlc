@@ -5947,6 +5947,14 @@ var init_documentation_scope = __esm({
   }
 });
 
+// src/task-activity.ts
+var init_task_activity = __esm({
+  "src/task-activity.ts"() {
+    "use strict";
+    init_run_validation();
+  }
+});
+
 // src/lifecycle.ts
 function proofScopes(run2) {
   return [...run2.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...run2.profile === "pre-release" ? ["super-smoke"] : []], ...run2.visualRequired ? ["visual"] : [], ...run2.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : []];
@@ -5971,6 +5979,7 @@ var init_lifecycle = __esm({
     init_run_validation();
     init_intent_display();
     init_dependency_preparation();
+    init_task_activity();
     init_run_validation();
     checkpointScopes = ["ticket", "feature-smoke", "affected-regression"];
   }

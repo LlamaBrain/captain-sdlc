@@ -18,6 +18,8 @@ import { assertDocumentationScope, captureDocumentationScope } from "./documenta
 import { isPendingPlanReview, assertOwnershipRunTail, assertHistoricalOwnershipRunRevisionTransition, assertRunRevisionTransition, isSupportedRunSchema, executionHead } from "./run-validation.js";
 import { namedIntentBranch } from "./intent-display.js";
 import { dependencyPreparationInput, matchesDependencyInput, prepareLockedDependencies, verifyPreparedDependencies, } from "./dependency-preparation.js";
+import { taskActivity } from "./task-activity.js";
+export { taskActivity };
 function deterministicIntentId(binding) {
     const scope = digest(JSON.stringify(binding));
     return `intent-${scope.slice(0, 8)}-${scope.slice(8, 12)}-${scope.slice(12, 16)}-${scope.slice(16, 20)}-${scope.slice(20, 32)}`;
@@ -1384,7 +1386,7 @@ export class LifecycleStore {
             throw new Error("Dependency preparation requires the active worktree owner's session");
         await this.assertSessionLease(run);
         const input = await dependencyPreparationInput(run, packageRoot);
-        return this.withOutputProducer(run, async (_authority, assertOwner) => {
+        return this.withOutputProducer(run, async (_authority, assertOwner, producerGeneration) => {
             const current = run;
             try {
                 await assertOwner();
@@ -1402,7 +1404,7 @@ export class LifecycleStore {
                 }
                 const receipt = await prepareLockedDependencies(current, confirmed);
                 await assertOwner();
-                await this.update({ ...current, evidence: [...current.evidence, { kind: "dependency_preparation_verified", receipt }] });
+                await this.update({ ...current, evidence: [...current.evidence, { kind: "dependency_preparation_verified", producerGeneration, recordedAt: new Date().toISOString(), receipt }] });
                 return receipt;
             }
             catch (error) {
@@ -1428,7 +1430,7 @@ export class LifecycleStore {
             throw new Error("An authorized worktree operation is in progress. Finish it before running Red.");
         const selected = taskTicketCommand(run, "ticket", ticketFilter);
         const roots = run.policy.dependencyPreparation?.npmPackageRoots ?? [];
-        return this.withOutputProducer(run, async (authority, assertOwner) => {
+        return this.withOutputProducer(run, async (authority, assertOwner, producerGeneration) => {
             const current = run;
             for (const packageRoot of roots) {
                 try {
@@ -1464,7 +1466,7 @@ export class LifecycleStore {
                             }] });
                 throw new Error("TDD red gate must be an expected failing test result, not an infrastructure failure");
             }
-            await this.update({ ...current, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(output) }] });
+            await this.update({ ...current, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", producerGeneration, recordedAt: new Date().toISOString(), commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(output) }] });
             const checked = await this.run(intentId);
             return storageIssue ? { ...checked, storage_compaction: storageIssue } : checked;
         });
@@ -1988,11 +1990,14 @@ export class LifecycleStore {
         const selected = taskTicketCommand(run, scope, ticketFilter);
         if (this.probe)
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
-        const { result, storageIssue } = await this.withOutputProducer(run, authority => this.runOutputScope(run, scope, selected.command, () => this.runner(selected.command, run.worktreePath), authority));
+        const { result, storageIssue, producerGeneration } = await this.withOutputProducer(run, async (authority, _assertOwner, producerGeneration) => ({
+            ...await this.runOutputScope(run, scope, selected.command, () => this.runner(selected.command, run.worktreePath), authority),
+            producerGeneration,
+        }));
         if (this.probe)
             this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
         await assertDocumentationScope(run);
-        const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+        const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", producerGeneration, recordedAt: new Date().toISOString(), scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
         const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
         return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
     }
@@ -2067,7 +2072,7 @@ export class LifecycleStore {
                 ...(after.manifest ? { sourceManifest: after.manifest } : {}),
                 ...(after.productManifest ? { productManifest: after.productManifest } : {}),
                 ...(relative && artifactSha256 ? { artifact: { path: relative, sha256: artifactSha256, priorSha256, producedBy: scope } } : {}),
-                ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),
+                recordedAt: new Date().toISOString(),
                 ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}),
                 exitCode: result.exitCode };
             const verified = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}),
@@ -2486,9 +2491,40 @@ export class LifecycleStore {
     async checkpointProjection(run) {
         return checkpointStatus(run, (await this.resumeHandoff(run))?.worktreeState);
     }
+    /** Inspect only existing signed state. In particular do not reconcile permits, leases or watermarks. */
+    async taskStatus(intentId) {
+        const run = await this.withUserRequest(await this.readHistoricalRun(intentId));
+        let resource;
+        try {
+            const leaseId = digest("worktree-mutation\0" + run.runId);
+            const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId);
+            if (lease) {
+                const { payload, revision, state } = lease;
+                if (payload.intentId !== run.intentId || payload.runId !== run.runId || typeof payload.operation !== "string") {
+                    resource = { state: "unknown", operation: null, revision };
+                }
+                else if (state === "held") {
+                    resource = { state, operation: payload.operation, revision };
+                }
+                else {
+                    // A later producer may have exited without a receipt. Its resource wait is not runnable time.
+                    const matches = revision !== null && revision > 0 && run.evidence.at(-1)?.producerGeneration ===
+                        digest(JSON.stringify({ leaseId, revision: revision - 1, state: "held", payload }));
+                    resource = { state, operation: payload.operation, revision, matches_last_receipt: matches };
+                }
+            }
+        }
+        catch {
+            resource = { state: "unknown", operation: null, revision: null };
+        }
+        return { ...run, task_activity: taskActivity(run, Date.now(), resource) };
+    }
     async status(intentId) {
         const run = await this.run(intentId);
         await this.reconcileRunProjections(run);
+        return this.withUserRequest(run);
+    }
+    async withUserRequest(run) {
         let lookupRoot = run.projectRoot;
         if (run.phase === "complete" && run.status === "green") {
             let missing = false;
@@ -2873,7 +2909,7 @@ export class LifecycleStore {
             return undefined;
         let handoff;
         try {
-            handoff = await this.load("pause-handoffs", `${run.intentId}-${run.revision}`);
+            handoff = await readAuthorizedReadOnly(this.dataRoot, "pause-handoffs", `${run.intentId}-${run.revision}`);
         }
         catch (error) {
             if (error.code === "ENOENT")
