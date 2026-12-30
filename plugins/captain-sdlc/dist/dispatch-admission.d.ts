@@ -49,6 +49,7 @@ export type DispatchHost = AdmissionHost & {
     onError(error: unknown): void;
     subscribe?(wake: () => void): () => void;
 };
+export declare function readCurrentDispatchPrompt(data: string, key: Source): Promise<string | undefined>;
 export declare function captureDispatchRequest(data: string, request: Request): Promise<string | undefined>;
 type Outcome = {
     operationId: string;

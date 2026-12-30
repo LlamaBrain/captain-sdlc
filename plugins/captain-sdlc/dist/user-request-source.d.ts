@@ -25,6 +25,13 @@ export type UserRequestSourceReceipt = {
 };
 export declare function readUserRequestSource(data: string, query: UserRequestSourceQuery): Promise<UserRequestSourceReceipt | undefined>;
 export declare function recordUserRequestSource(data: string, input: UserRequestSourceInput): Promise<UserRequestSourceReceipt>;
+/** Verify observed children without assigning historical sources new positions. */
+export declare function readDispatchInstructions(data: string, source: UserRequestSourceReceipt): Promise<{
+    id: string;
+    sourceId: string;
+    text: string;
+    holdOnly?: boolean;
+}[] | undefined>;
 /** A new message in a live turn is evidence, never a replacement request or a grant. */
 export declare function recordPromptSubmission(data: string, input: UserRequestSourceInput): Promise<{
     source: UserRequestSourceReceipt;

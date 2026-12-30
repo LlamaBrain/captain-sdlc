@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
 import { git } from "./workspace.js";
+import { steersExistingWork } from "./user-request.js";
 
 export type UserRequestSourceInput = {
   projectRoot: string; sessionId: string; turnId: string; prompt: string;
@@ -28,6 +29,10 @@ async function sourceBinding(input: { projectRoot: string; sessionId: string; tu
   assertSelectors(input);
   await git(["rev-parse", "--show-toplevel"], input.projectRoot);
   const commonGitDir = path.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], input.projectRoot));
+  return bindingForRepository(commonGitDir, input);
+}
+
+function bindingForRepository(commonGitDir: string, input: { sessionId: string; turnId: string }) {
   const id = hash({ commonGitDir: pathKey(commonGitDir), source: "UserPromptSubmit", sessionId: input.sessionId, turnId: input.turnId });
   return { id, commonGitDir, source: "UserPromptSubmit" as const, sessionId: input.sessionId, turnId: input.turnId };
 }
@@ -54,6 +59,172 @@ export async function recordUserRequestSource(data: string, input: UserRequestSo
   return publishSource(data, input, false);
 }
 
+const supplements = "user-request-supplements";
+const order = "instruction-order";
+const stream = "dispatch-instruction-order";
+const watermarks = "dispatch-instruction-marks";
+type Instruction = { id: string; parent: string; instructionSequence: number };
+type Entry = { group: string; position: number; sourceId: string; turnId: string; id: string; prefix: number; holdOnly?: boolean; repeatOf?: number };
+const streamGroup = (source: UserRequestSourceReceipt) => hash([pathKey(source.commonGitDir), source.sessionId]);
+
+async function listing(data: string, category: string): Promise<string[]> {
+  return readdir(path.join(data, category)).catch(error => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+}
+async function extent(data: string, group: string) {
+  const count = async (category: string) => (await listing(data, category))
+    .filter(name => name.startsWith(group + "-") && name.endsWith(".json")).length;
+  return Promise.all([count(stream), count(watermarks)]);
+}
+
+class PendingOrder extends Error {}
+
+// A peer may be publishing a slot and its receipt. Reread for a bounded interval
+// without writing on its behalf. Invalid signatures and conflicting records fail immediately.
+async function duringPublication<T>(read: () => Promise<T>): Promise<T> {
+  for (let delay = 8; ; delay *= 2) {
+    try {
+      const value = await read();
+      if (value !== undefined || delay > 128) return value;
+    } catch (error: any) {
+      if (delay > 128 || (!(error instanceof PendingOrder) && error.code !== "ENOENT")) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
+}
+
+async function readStream(data: string, group: string, repair?: string) {
+  const [slots, marks] = await extent(data, group);
+  const result: Entry[] = [];
+  const seen = new Map<string, Entry>();
+  for (let position = 1; position <= Math.max(slots, marks); position++) {
+    const slot = group + "-" + position;
+    const read = (category: string) => readAuthorizedReadOnly<Entry>(data, category, slot).catch(error => {
+      if (error.code === "ENOENT") return;
+      throw error;
+    });
+    const [entry, mark] = await Promise.all([read(stream), read(watermarks)]);
+    const value = entry ?? mark;
+    if (!value || value.group !== group || value.position !== position || !/^[a-f0-9]{64}$/.test(value.id) ||
+        (entry && mark && hash(entry) !== hash(mark))) throw new Error("Invalid instruction stream");
+    const first = seen.get(value.id);
+    if (value.repeatOf !== first?.position || (first && (first.sourceId !== value.sourceId || first.turnId !== value.turnId)))
+      throw new Error("Invalid instruction replay");
+    if (!entry || !mark) {
+      // Only a matching input replay may restore its missing immutable copy.
+      if (value.id !== repair) throw new PendingOrder("Incomplete instruction order");
+      await putAuthorizedOnceExact(data, entry ? watermarks : stream, slot, value);
+    }
+    if (!first) seen.set(value.id, value);
+    result.push(value);
+  }
+  return result;
+}
+
+type Supplement = UserRequestSourceReceipt & { sourceId: string; sourceSha256: string; instructionSequence?: number };
+async function readSupplement(data: string, parent: UserRequestSourceReceipt, id: string, expected?: number) {
+  const receipt = await readAuthorizedReadOnly<Supplement>(data, supplements, id);
+  const { id: recorded, recordedAt, instructionSequence, ...binding } = receipt;
+  if ((expected !== undefined && instructionSequence !== expected) || recorded !== id || hash(binding) !== id ||
+      binding.sourceId !== parent.id || binding.sourceSha256 !== hash(parent))
+    throw new Error("Supplement does not match the authenticated source and order");
+  if (instructionSequence !== undefined) {
+    const slot = await readAuthorizedReadOnly<Instruction>(data, order, parent.id + "-" + instructionSequence);
+    if (slot.id !== id || slot.parent !== parent.id || slot.instructionSequence !== instructionSequence)
+      throw new Error("Invalid parent instruction order");
+  }
+  return validateReceipt(receipt, { ...parent, id });
+}
+
+// Earlier releases can have signed parent ordinals without a cross-turn stream.
+// Authenticate the prefix as a boundary, never infer a position for those events.
+async function verifyPrefix(data: string, parent: UserRequestSourceReceipt, count: number) {
+  for (let n = 1; n <= count; n++) {
+    const slot = await readAuthorizedReadOnly<Instruction>(data, order, parent.id + "-" + n);
+    await readSupplement(data, parent, slot.id, n);
+  }
+}
+
+// Replaying a proposal keeps its first position. An indistinguishable control
+// can hold intervening work, including a repeat of a historical instruction.
+async function reserveInstruction(data: string, source: UserRequestSourceReceipt, id: string, text: string, existing = false) {
+  const group = streamGroup(source);
+  for (;;) {
+    const prior = await duringPublication(() => readStream(data, group, id));
+    const first = prior.find(item => item.id === id);
+    if (first && (first.sourceId !== source.id || first.turnId !== source.turnId))
+      throw new Error("Instruction replay changed its original source");
+    const position = prior.length + 1;
+    const holdOnly = first ? first.holdOnly : existing;
+    if (holdOnly && !steersExistingWork(text)) return;
+    const siblings = prior.filter(item => item.sourceId === source.id);
+    let prefix = siblings[0]?.prefix ?? 0;
+    if (!siblings.length && (existing || source.id !== id)) {
+      prefix = (await listing(data, order)).filter(name => name.startsWith(source.id + "-") && name.endsWith(".json")).length;
+      await verifyPrefix(data, source, prefix);
+    }
+    if (!first || (prior.at(-1)?.id !== id && steersExistingWork(text))) {
+      const entry = { group, position, sourceId: source.id, turnId: source.turnId, id, prefix,
+        ...(holdOnly ? { holdOnly: true } : {}), ...(first ? { repeatOf: first.position } : {}) };
+      const slot = group + "-" + position;
+      try { await putAuthorizedOnceExact(data, stream, slot, entry); }
+      catch (error) {
+        const other = await readAuthorizedReadOnly<Entry>(data, stream, slot);
+        if (other.position !== position || other.group !== group || other.id === id) throw error;
+        continue;
+      }
+      await putAuthorizedOnceExact(data, watermarks, slot, entry);
+    }
+    if (holdOnly) return;
+    return prefix + siblings.filter(item => item.id !== source.id && !item.holdOnly &&
+      item.repeatOf === undefined && item.position < (first?.position ?? position)).length + 1;
+  }
+}
+
+/** Verify observed children without assigning historical sources new positions. */
+export async function readDispatchInstructions(data: string, source: UserRequestSourceReceipt) {
+  return duringPublication(() => instructionSnapshot(data, source));
+}
+
+async function instructionSnapshot(data: string, source: UserRequestSourceReceipt) {
+  const group = streamGroup(source);
+  const entries = await readStream(data, group);
+  const parents = new Map<string, { source: UserRequestSourceReceipt; count: number }>();
+  const messages: { id: string; sourceId: string; text: string; holdOnly?: boolean }[] = [];
+  for (const { id, sourceId, turnId, repeatOf, prefix, holdOnly } of entries) {
+    const binding = bindingForRepository(source.commonGitDir, { sessionId: source.sessionId, turnId });
+    if (binding.id !== sourceId) throw new Error("Instruction source is outside its repository and session");
+    if (repeatOf !== undefined) {
+      const held = messages[repeatOf - 1];
+      if (!held || held.id !== id || !steersExistingWork(held.text)) throw new Error("Invalid repeated control");
+      messages.push(held);
+      continue;
+    }
+    let parent = parents.get(sourceId);
+    if (!parent) {
+      const receipt = await readAuthorizedReadOnly<UserRequestSourceReceipt>(data, bucket, sourceId);
+      parent = { source: validateReceipt(receipt, binding), count: prefix };
+      await verifyPrefix(data, parent.source, prefix);
+      parents.set(sourceId, parent);
+    }
+    const event = id === sourceId ? parent.source :
+      await readSupplement(data, parent.source, id, holdOnly ? undefined : ++parent.count);
+    if (holdOnly && !steersExistingWork(event.originalText)) throw new Error("Invalid historical control");
+    messages.push({ id, sourceId, text: event.originalText, holdOnly });
+  }
+  // One listing covers every parent. A partially published child or a concurrent
+  // turn incomplete at the snapshot boundary must leave the operation pending.
+  for (const name of await listing(data, order)) {
+    if (!name.endsWith(".json")) continue;
+    const parent = parents.get(name.slice(0, 64));
+    if (parent) parent.count--;
+  }
+  if ([...parents.values()].some(parent => parent.count !== 0)) return;
+  if ((await extent(data, group)).every(size => size === entries.length)) return messages;
+}
+
 /** A new message in a live turn is evidence, never a replacement request or a grant. */
 export async function recordPromptSubmission(data: string, input: UserRequestSourceInput) {
   const source = await publishSource(data, input, true);
@@ -63,15 +234,20 @@ export async function recordPromptSubmission(data: string, input: UserRequestSou
     commonGitDir: source.commonGitDir, sessionId: source.sessionId, turnId: source.turnId,
     originalText: input.prompt, ...(input.requestKind ? { requestKind: input.requestKind } : {}),
   };
-  const id = hash(binding), category = "user-request-supplements";
-  const receipt = { id, ...binding, recordedAt: new Date().toISOString() };
-  try {
-    await putAuthorizedOnceExact(data, category, id, receipt);
-  } catch (error) {
+  const id = hash(binding);
+  const existing = await stat(path.join(data, supplements, id + ".json")).catch(error => {
+    if (error.code === "ENOENT") return;
+    throw error;
+  });
+  if (existing) await readSupplement(data, source, id);
+  const instructionSequence = await reserveInstruction(data, source, id, input.prompt, Boolean(existing));
+  if (!instructionSequence) return { source, supplementId: id };
+  await putAuthorizedOnceExact(data, order, source.id + "-" + instructionSequence, { id, parent: source.id, instructionSequence });
+  const receipt = { id, ...binding, instructionSequence, recordedAt: new Date().toISOString() };
+  try { await putAuthorizedOnceExact(data, supplements, id, receipt); }
+  catch {
     // Concurrent delivery or replay can have a different publication time.
-    const existing = await readAuthorizedReadOnly<typeof receipt>(data, category, id);
-    const { id: priorId, recordedAt, ...prior } = existing;
-    if (priorId !== id || !Number.isFinite(Date.parse(recordedAt)) || hash(prior) !== id) throw error;
+    await readSupplement(data, source, id, instructionSequence);
   }
   return { source, supplementId: id };
 }
@@ -90,9 +266,15 @@ async function publishSource(data: string, input: UserRequestSourceInput, allowS
     return receipt;
   };
   const existing = await readUserRequestSource(data, input);
-  if (existing) return verifyReplay(existing);
+  if (existing) {
+    const original = verifyReplay(existing);
+    if (allowSupplement && original.originalText === input.prompt)
+      await reserveInstruction(data, original, original.id, original.originalText, true);
+    return original;
+  }
   const receipt: UserRequestSourceReceipt = { schemaVersion: 1, ...binding, originalText: input.prompt,
     ...(input.requestKind ? { requestKind: input.requestKind } : {}), recordedAt: new Date().toISOString() };
+  if (allowSupplement) await reserveInstruction(data, receipt, receipt.id, input.prompt);
   try { return await putAuthorizedOnceExact(data, bucket, binding.id, receipt); }
   catch (error) {
     // Another identical source event may have won publication with a different
