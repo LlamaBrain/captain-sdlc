@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Preserve the existing checkpoint receipt format outside repository-native workflows and report unknown wait time for untimed receipts (v0.26.1).
 - Bind native smoke feedback to a signed review turn and check refusal and replay (v0.25.4).
 - Integrate DF-016 historical discovery and proof recovery with scoped supervisor coordination (v0.25.2).
 - Exercise locked dependency preparation and operator recovery in the local fixtures and allow two minutes for the signed checkpoint test (v0.25.1).

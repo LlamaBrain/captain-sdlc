@@ -2072,7 +2072,7 @@ export class LifecycleStore {
                 ...(after.manifest ? { sourceManifest: after.manifest } : {}),
                 ...(after.productManifest ? { productManifest: after.productManifest } : {}),
                 ...(relative && artifactSha256 ? { artifact: { path: relative, sha256: artifactSha256, priorSha256, producedBy: scope } } : {}),
-                recordedAt: new Date().toISOString(),
+                ...(run.policy.repositoryNative ? { recordedAt: new Date().toISOString() } : {}),
                 ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}),
                 exitCode: result.exitCode };
             const verified = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}),

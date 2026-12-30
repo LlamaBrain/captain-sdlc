@@ -4913,7 +4913,7 @@ ${result.stderr}`;
             ...after.manifest ? { sourceManifest: after.manifest } : {},
             ...after.productManifest ? { productManifest: after.productManifest } : {},
             ...relative2 && artifactSha256 ? { artifact: { path: relative2, sha256: artifactSha256, priorSha256, producedBy: scope } } : {},
-            recordedAt: (/* @__PURE__ */ new Date()).toISOString(),
+            ...run.policy.repositoryNative ? { recordedAt: (/* @__PURE__ */ new Date()).toISOString() } : {},
             ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {},
             exitCode: result.exitCode
           };
@@ -47186,7 +47186,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.26.0" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.26.1" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
