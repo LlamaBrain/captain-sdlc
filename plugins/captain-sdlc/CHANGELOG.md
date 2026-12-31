@@ -14,6 +14,7 @@
 - Exercise supervisor ownership, dependency refresh and durable coordination (v0.15.3).
 
 ### Fixed
+- Verify the self-hosted ticket against its pinned base and require the real failing case in the signed Red receipt (v0.25.6).
 - Select affected tests from the captured base, widen uncertain impact to full coverage, and avoid repeating ticket checks during pre-release proof (v0.25.5).
 - Use authenticated ownership discovery for historical and legacy workers and scope message deduplication to a worker revision (v0.25.3).
 - Bind hosted starts to verified commits, prepare locked dependencies before Red, and check task-specific recovery authority (v0.24.6).
