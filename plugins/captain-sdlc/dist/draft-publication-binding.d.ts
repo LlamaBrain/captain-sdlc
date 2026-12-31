@@ -66,7 +66,7 @@ export declare function createDraftPublicationBindings(transport: DraftTransport
         };
         reason: string;
     }>;
-    advancePreparedDraft(dataRoot: string, store: LifecycleStore, prep: MergeStatus, draft: SignedDraftPublication): Promise<{
+    advancePreparedDraft(dataRoot: string, store: LifecycleStore, prep: MergeStatus, draft: SignedDraftPublication, provider?: ReadyEvidenceProvider): Promise<{
         state: "pending" | "qualified" | "failed" | "blocked";
         reason: string;
         merge: false;
@@ -91,7 +91,7 @@ export declare function planTaskDraftCommit(dataRoot: string, store: LifecycleSt
 export declare const publishTaskDraft: (dataRoot: string, store: LifecycleStore, selection: DraftSelection) => Promise<import("./draft-publication.js").DraftPublicationResult>, refreshTaskDraft: (dataRoot: string, store: LifecycleStore, run: Run, checkpoint?: DraftCheckpoint) => Promise<import("./draft-publication.js").DraftPublicationResult | {
     state: string;
     reason: string;
-} | undefined>, advancePreparedDraft: (dataRoot: string, store: LifecycleStore, prep: MergeStatus, draft: SignedDraftPublication) => Promise<{
+} | undefined>, advancePreparedDraft: (dataRoot: string, store: LifecycleStore, prep: MergeStatus, draft: SignedDraftPublication, provider?: ReadyEvidenceProvider) => Promise<{
     state: "pending" | "qualified" | "failed" | "blocked";
     reason: string;
     merge: false;

@@ -421,8 +421,9 @@ export function createDraftPublicationBindings(transport: DraftTransport) {
     prepareTaskChild(dataRoot: string, store: LifecycleStore, selection: DraftSelection, purpose: ChildSelection["purpose"]) {
       return prepareBoundChild(transport, dataRoot, store, selection, purpose);
     },
-    advancePreparedDraft(dataRoot: string, store: LifecycleStore, prep: MergeStatus, draft: SignedDraftPublication) {
-      return advancePrepared(transport.ready, dataRoot, store, prep, draft);
+    advancePreparedDraft(dataRoot: string, store: LifecycleStore, prep: MergeStatus, draft: SignedDraftPublication,
+      provider?: ReadyEvidenceProvider) {
+      return advancePrepared(provider ? { ...transport.ready, provider } : transport.ready, dataRoot, store, prep, draft);
     },
     async publishTaskDraft(dataRoot: string, store: LifecycleStore, selection: DraftSelection) {
       const { service, request, publish } = await prepareTaskPublication(transport, dataRoot, store, selection);

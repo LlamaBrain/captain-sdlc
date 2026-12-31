@@ -13,6 +13,7 @@ const windowsDevice = /^(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[0-9¹²�
 const maxGitHubBlobBytes = 9_000_000;
 const maxGitHubTreeEntries = 512;
 const maxTreeOutput = 524_288;
+const candidateWriters = new Map();
 const retryDelays = [0, 75, 150, 300, 600];
 function failure(code) {
     return Object.assign(new Error(`Git evidence candidate ${code}`), { code });
@@ -324,25 +325,43 @@ async function prepareOwned(directory, plan) {
 /** Build or reuse a retained candidate in the directory physically bound by Captain's authority. */
 export async function prepareTaskEvidenceCandidate(input) {
     const { files, reference } = selectedFiles(input);
+    const { authorityRoot } = input;
     const parent = await canonicalStaging(input.stagingDirectory);
-    const authority = await canonicalStaging(input.authorityRoot);
     const id = digest(Buffer.from(JSON.stringify([1, parent, reference.sha256])));
     const directory = path.join(parent, `captain-evidence-candidate-${id.slice(0, 32)}`);
-    const scope = { schemaVersion: 1, stagingDirectory: parent, candidateDirectory: directory, manifestSha256: reference.sha256 };
-    const owner = await claimOwner(authority, id, scope);
-    const plan = planObjects(files);
-    for (const [attempt, pause] of retryDelays.entries()) {
-        if (pause)
-            await delay(pause);
-        await verifyOwner(owner, scope);
-        try {
-            await prepareOwned(directory, plan);
-            return { candidateDirectory: directory, commit: plan.commit, manifest: reference };
+    // A local peer's temporary Git objects must not consume the external contention retries.
+    // Queue access only. Each caller must establish its own authority and verify the candidate.
+    const previous = candidateWriters.get(directory);
+    let release;
+    const current = new Promise(resolve => { release = resolve; });
+    candidateWriters.set(directory, current);
+    try {
+        if (previous) {
+            await previous;
+            await canonicalStaging(parent);
         }
-        catch (error) {
-            if (attempt === retryDelays.length - 1 || !["candidate-busy", "git-failed", "ENOENT"].some(code => hasCode(error, code)))
-                throw error;
+        const authority = await canonicalStaging(authorityRoot);
+        const scope = { schemaVersion: 1, stagingDirectory: parent, candidateDirectory: directory, manifestSha256: reference.sha256 };
+        const owner = await claimOwner(authority, id, scope);
+        const plan = planObjects(files);
+        for (const [attempt, pause] of retryDelays.entries()) {
+            if (pause)
+                await delay(pause);
+            await verifyOwner(owner, scope);
+            try {
+                await prepareOwned(directory, plan);
+                return { candidateDirectory: directory, commit: plan.commit, manifest: reference };
+            }
+            catch (error) {
+                if (attempt === retryDelays.length - 1 || !["candidate-busy", "git-failed", "ENOENT"].some(code => hasCode(error, code)))
+                    throw error;
+            }
         }
+        throw failure("candidate-busy");
     }
-    throw failure("candidate-busy");
+    finally {
+        release();
+        if (candidateWriters.get(directory) === current)
+            candidateWriters.delete(directory);
+    }
 }

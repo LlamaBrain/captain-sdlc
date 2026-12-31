@@ -340,3 +340,26 @@ test("prepared draft bridge checks independent provider, exact signed Prep and l
   assert.equal((await driveReadyDraft(f.root,selected,host)).state,"qualified");
   assert.deepEqual(effects,["ready"]);
 });
+
+test("an embedded worker rechecks the live independent principals and exact proof after readiness", async t => {
+  const f = await hosted(t);
+  f.grant.snapshot.draft = false;
+  const verdict = await f.hosted(f.provider);
+  assert.equal(verdict.status, "ready");
+  if (verdict.status !== "ready") return;
+  const { currentWorkerProof } = await import("../src/draft-ready-policy.js");
+  const read = () => currentWorkerProof(f.root, f.run, f.key, f.provider, verdict.observation);
+  const bound = await read();
+  assert.equal(bound?.proofId, digest(f.current));
+  assert.equal(bound?.reviewId, digest(f.review.review));
+  assert.equal(bound?.mergeId, f.policy.mergeId);
+  assert.equal(bound?.revision, f.policy.mergeRevision);
+  f.review.sessionId = f.run.sessionId;
+  assert.equal(await read(), undefined);
+  f.review.sessionId = "independent";
+  f.grant.snapshot.mergeHead = "8".repeat(40);
+  assert.equal(await read(), undefined);
+  f.grant.snapshot.mergeHead = f.policy.view.mergeHead;
+  await putAuthorizedOnceExact(f.root, "ready-withdrawals", f.id, { id: f.id });
+  assert.equal(await read(), undefined);
+});

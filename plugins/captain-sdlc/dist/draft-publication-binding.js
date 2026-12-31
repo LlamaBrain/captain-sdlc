@@ -412,8 +412,8 @@ export function createDraftPublicationBindings(transport) {
         prepareTaskChild(dataRoot, store, selection, purpose) {
             return prepareBoundChild(transport, dataRoot, store, selection, purpose);
         },
-        advancePreparedDraft(dataRoot, store, prep, draft) {
-            return advancePrepared(transport.ready, dataRoot, store, prep, draft);
+        advancePreparedDraft(dataRoot, store, prep, draft, provider) {
+            return advancePrepared(provider ? { ...transport.ready, provider } : transport.ready, dataRoot, store, prep, draft);
         },
         async publishTaskDraft(dataRoot, store, selection) {
             const { service, request, publish } = await prepareTaskPublication(transport, dataRoot, store, selection);

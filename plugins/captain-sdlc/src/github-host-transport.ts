@@ -44,6 +44,8 @@ export interface GitHubSquashRequest {
   sourceRef: string;
   targetRef: string;
   approvedHead: string;
+  approvedBase?: string;
+  beforeSubmit?: () => Promise<void>;
   nonce: string;
   commitTitle: string;
   commitMessage: string;
@@ -754,8 +756,10 @@ export function createGitHubHostTransport(invoke: GitHubInvocation = runGhApi,
         const value = await readPullRequest(repository, number);
         assert(value.state === "open" && !value.draft && !value.merged &&
           sameRepository(value.source.repository, repository) && value.source.ref === sourceRef &&
-          value.source.head === approvedHead && value.target.ref === targetRef,
+          value.source.head === approvedHead && value.target.ref === targetRef &&
+          (request.approvedBase === undefined || value.target.head === request.approvedBase),
         "GitHub pull request binding no longer matches the approved squash");
+        await request.beforeSubmit?.();
       } catch (error) {
         const reason = error instanceof Error ? error.message : "the host verification failed";
         throw new GitHubHostError("refused", `Hosted squash preflight refused the request before submission: ${reason}`,

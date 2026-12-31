@@ -229,3 +229,48 @@ async function inspectEvidence(dataRoot, owner, key, provider) {
         return hold("missing or invalid " + stage);
     }
 }
+/** During the signed Merge Back transition the original Prep is no longer the
+ * tail. Recheck the independent principals, unchanged run and signed readiness
+ * evidence here. The integration writer checks the Prep and transition itself. */
+export async function currentWorkerProof(data, run, key, provider, observed) {
+    try {
+        const id = readyEvidenceId(run, key);
+        const facts = await liveEvidence(provider, id);
+        const { policy, review, snapshot } = facts;
+        const binding = observed.binding;
+        const local = await current(data, "run", run.intentId, run.revision);
+        if (local.phase !== "complete" || local.status !== "green" ||
+            digest(selector(local)) !== digest(selector(run)) || run.sessionId !== binding.owner ||
+            local.committedState?.head !== binding.finalHead || local.committedState.tree !== binding.tree ||
+            local.committedState.status !== "" || !local.evidence.some(item => item.kind === "proof_passed" &&
+            item.head === binding.finalHead && item.tree === binding.tree) ||
+            digest(policy.key) !== digest(key) || digest(selector(policy.run)) !== digest(selector(run)) ||
+            digest(selector(review.run)) !== digest(selector(run)) || review.policyDigest !== digest(policy) ||
+            review.approved !== true || review.blockers !== 0 || !review.reviewer.trim() ||
+            digest(review.binding) !== digest(binding) || policy.gatesBeforeReady !== true ||
+            observed.proof.beforeMerge !== (policy.reviewRequiredBeforeMerge === false) ||
+            digest(await readAuthorizedReadOnly(data, "ready-policy", id)) !== digest(policy) ||
+            digest(await readAuthorizedReadOnly(data, "ready-reviews", id)) !== digest(review))
+            return;
+        const { proof: _proof, ...view } = observed;
+        const history = await providerSnapshot(data, id, policy, false);
+        if (digest(snapshot ?? null) !== digest(history.active ?? null) ||
+            digest({ ...policy.view, ...snapshot }) !== digest(view) ||
+            digest(facts) !== digest(await liveEvidence(provider, id)))
+            return;
+        try {
+            await readAuthorizedReadOnly(data, "ready-withdrawals", id);
+            return;
+        }
+        catch (error) {
+            if (error.code !== "ENOENT" || path.resolve(error.path) !== path.resolve(data, "ready-withdrawals", id + ".json"))
+                return;
+        }
+        if (!await exactTail(data, "run", run.intentId, run.revision))
+            return;
+        return { proofId: digest(local), reviewId: digest(review), mergeId: policy.mergeId, revision: policy.mergeRevision };
+    }
+    catch {
+        return;
+    }
+}

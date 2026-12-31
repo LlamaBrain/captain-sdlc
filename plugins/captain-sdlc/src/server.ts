@@ -29,6 +29,7 @@ import { lookupRepositoryIntent } from "./intent-lookup.js";
 import { createRetainedLifecycleStorage } from "./worktree-compaction-driver.js";
 import { invalidateRepositoryContinuity } from "./continuity-summary.js";
 import { observeStartupContinuity, reconcileRepository } from "./reconcile-repository.js";
+import { observeDelivery, startWorkerIntegration, type WorkerDelivery } from "./worker-integration.js";
 import { advancePreparedDraft, planTaskDraftCommit, previewDraftPublication, publishTaskDraft, refreshTaskDraft } from "./draft-publication-binding.js";
 import { readRepositoryDraftPublications } from "./draft-publication.js";
 import { createGitHubHostTransport } from "./github-host-transport.js";
@@ -542,7 +543,7 @@ export async function preparedDraftsForReadiness(dataRoot: string, merge: MergeS
     scope.sourceRef === `refs/heads/${source.branch}` && scope.targetRef === `refs/heads/${target.branch}`);
 }
 
-export async function startCaptainMcp() {
+export async function startCaptainMcp(workers?: WorkerDelivery) {
 const loadedAt = new Date().toISOString();
 const entrySha256 = "sha256:" + createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
 const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
@@ -555,7 +556,8 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.26.1" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.27.0" });
+let delivery: ReturnType<typeof startWorkerIntegration> | undefined;
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -668,7 +670,7 @@ server.registerTool("captain_record_session_closed", {
 }, async args => guarded(() => store.recordSessionClosed({ ...interruptionArgs(args), ownerToken: args.owner_token, reason: args.reason })));
 
 server.registerTool("captain_user_request_status", { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, description: "Recollect signed original human objectives and expressed task consent. Reports ambiguity, withdrawal or scope/target mismatch; ordinary session changes do not expire approval. This evidence does not bypass ownership guards or extend consent to unrelated operations.", inputSchema: { project_root: z.string().min(1), intent_id: z.string().min(1), session_id: z.string().optional(), expected_scope_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(), expected_target_branch: z.string().optional() } }, async args => guarded(() => store.userRequests({ projectRoot: args.project_root, intentId: args.intent_id, sessionId: args.session_id, expectedScopeSha256: args.expected_scope_sha256, expectedTargetBranch: args.expected_target_branch })));
-server.registerTool("captain_user_authorization_status", { description: "Retrieve durable approval and revocation receipts, including original user wording, source turn, repository, task and target. External retirement lookup requires the OS-authorized local operator server.", inputSchema: { project_root: z.string().min(1), session_id: z.string().optional(), intent_id: z.string().optional(), operation: z.enum(["commit", "merge", "supersede-merge-prep", "external-worktree-retirement", "publish-task-issue", "link-task-project", "publish-task-evidence", "publish-issue-progress"]).optional(), target_branch: z.string().optional() } }, async args => guarded(async () => {
+server.registerTool("captain_user_authorization_status", { description: "Retrieve durable approval and revocation receipts, including original user wording, source turn, repository, task and target. External retirement lookup requires the OS-authorized local operator server.", inputSchema: { project_root: z.string().min(1), session_id: z.string().optional(), intent_id: z.string().optional(), operation: z.enum(["commit", "merge", "integrate-workers", "supersede-merge-prep", "external-worktree-retirement", "publish-task-issue", "link-task-project", "publish-task-evidence", "publish-issue-progress"]).optional(), target_branch: z.string().optional() } }, async args => guarded(async () => {
   if (args.operation === "external-worktree-retirement" && !operatorDiagnostics) throw new Error("External retirement approval lookup requires the OS-authorized local operator server.");
   const result = await store.userAuthorizations({ projectRoot: args.project_root, sessionId: args.session_id, intentId: args.intent_id, operation: args.operation, targetBranch: args.target_branch });
   return operatorDiagnostics ? result : { ...result, receipts: result.receipts.filter(receipt => receipt.operation !== "external-worktree-retirement") };
@@ -987,7 +989,8 @@ for (const name of ["captain_merge_prep", "captain_merge_begin"]) {
     if (!draft) return prepared;
     const readyHead = prepared.ready_inputs?.source.head ?? prepared.source_binding.head;
     const matches = draft.publishedHead === readyHead;
-    const readiness = await advancePreparedDraft(dataRoot, store, prepared, draft);
+    const readiness = await advancePreparedDraft(dataRoot, store, prepared, draft, workers?.evidence);
+    delivery?.wake();
     return { ...prepared, readiness, draft_publication: { state: matches ? draft.state : "unpushed", pull_request: draft.pullNumber,
       published_head: draft.publishedHead, prepared_head: readyHead, next_action: matches
         ? "Reuse this pull request in the authorized hosted review and integration workflow. Verify its current readiness and head."
@@ -1099,6 +1102,39 @@ server.registerTool("captain_status", { description: "Return the task display na
     effective_gates: effectiveGateDisclosure(run), local_checkpoint: await store.checkpointProjection(run),
     ...(recovery ? { commit_recovery: recovery } : {}) };
 }));
+// Only an authenticated embedding supplies a worker ledger and proof providers.
+// A tool invocation, environment variable or issue body cannot install one.
+if (workers && !process.env.CAPTAIN_SIGNED_WINDOWS_PROGRESS) {
+  let closed = false;
+  const prior = server.server.onclose;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    process.stdin.off("end", close);
+    process.stdin.off("close", close);
+    void delivery?.stop();
+    prior?.();
+  };
+  // The SDK attaches stdio before initialization and does not propagate EOF.
+  process.stdin.once("end", close);
+  process.stdin.once("close", close);
+  server.server.onclose = close;
+  server.server.oninitialized = () => {
+    if (delivery || closed || !server.server.getClientVersion()) return;
+    const live = () => { if (closed) throw new Error("Worker controller disconnected."); };
+    try {
+      delivery = startWorkerIntegration(workers, key => merges.reconcileWorker({
+        live,
+        observe: async target => { live(); const result = await observeDelivery(dataRoot, workers, target); live(); return result; },
+        events: async plan => { live(); const result = await workers.events(plan); live(); return result; },
+        landing: plan => workers.landing(plan),
+      }, key));
+    } catch {
+      close();
+      console.error("Captain worker subscription unavailable. Reconnect the authorized controller.");
+    }
+  };
+}
 await server.connect(new StdioServerTransport());
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await startCaptainMcp();

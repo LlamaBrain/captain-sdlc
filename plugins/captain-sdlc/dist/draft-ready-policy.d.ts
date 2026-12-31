@@ -57,4 +57,13 @@ export interface ReadyEvidenceProvider {
 }
 export declare function loadHostedReadyObservation(dataRoot: string, owner: ReadyRunSelector, key: ReadyKey, provider?: ReadyEvidenceProvider): Promise<Loaded>;
 export declare function loadReadyObservation(dataRoot: string, owner: ReadyRunSelector, key: ReadyKey): Promise<Loaded>;
+/** During the signed Merge Back transition the original Prep is no longer the
+ * tail. Recheck the independent principals, unchanged run and signed readiness
+ * evidence here. The integration writer checks the Prep and transition itself. */
+export declare function currentWorkerProof(data: string, run: ReadyRunSelector, key: ReadyKey, provider: ReadyEvidenceProvider, observed: ReadyObservation): Promise<{
+    proofId: string;
+    reviewId: string;
+    mergeId: string;
+    revision: number;
+} | undefined>;
 export {};

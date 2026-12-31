@@ -610,7 +610,9 @@ export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = ru
                 const value = await readPullRequest(repository, number);
                 assert(value.state === "open" && !value.draft && !value.merged &&
                     sameRepository(value.source.repository, repository) && value.source.ref === sourceRef &&
-                    value.source.head === approvedHead && value.target.ref === targetRef, "GitHub pull request binding no longer matches the approved squash");
+                    value.source.head === approvedHead && value.target.ref === targetRef &&
+                    (request.approvedBase === undefined || value.target.head === request.approvedBase), "GitHub pull request binding no longer matches the approved squash");
+                await request.beforeSubmit?.();
             }
             catch (error) {
                 const reason = error instanceof Error ? error.message : "the host verification failed";

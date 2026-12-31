@@ -77,9 +77,9 @@ declare const metadataSchema: z.ZodObject<{
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
+    evidenceId: string;
     generation: number;
     sourceId: string;
-    evidenceId: string;
     observedAt?: string | undefined;
     captainIntentId?: string | undefined;
 }, {
@@ -101,9 +101,9 @@ declare const metadataSchema: z.ZodObject<{
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
+    evidenceId: string;
     generation: number;
     sourceId: string;
-    evidenceId: string;
     observedAt?: string | undefined;
     captainIntentId?: string | undefined;
 }>;
@@ -737,9 +737,9 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         invalidObservations: number;
         portableTaskClaims: number;
     };
+    evidenceId: string;
     generation: number;
     sourceId: string;
-    evidenceId: string;
     observedAt?: string | undefined;
     captainIntentId?: string | undefined;
     measurements?: {
@@ -850,9 +850,9 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         invalidObservations: number;
         portableTaskClaims: number;
     };
+    evidenceId: string;
     generation: number;
     sourceId: string;
-    evidenceId: string;
     observedAt?: string | undefined;
     captainIntentId?: string | undefined;
     measurements?: {
@@ -963,9 +963,9 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         invalidObservations: number;
         portableTaskClaims: number;
     };
+    evidenceId: string;
     generation: number;
     sourceId: string;
-    evidenceId: string;
     observedAt?: string | undefined;
     captainIntentId?: string | undefined;
     measurements?: {
@@ -1076,9 +1076,9 @@ declare const checkpointSchema: z.ZodEffects<z.ZodObject<{
         invalidObservations: number;
         portableTaskClaims: number;
     };
+    evidenceId: string;
     generation: number;
     sourceId: string;
-    evidenceId: string;
     observedAt?: string | undefined;
     captainIntentId?: string | undefined;
     measurements?: {
@@ -1240,9 +1240,9 @@ declare const markerSchema: z.ZodObject<{
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
+    evidenceId: string;
     generation: number;
     sourceId: string;
-    evidenceId: string;
     projectionId: string;
     observedAt?: string | undefined;
     captainIntentId?: string | undefined;
@@ -1266,9 +1266,9 @@ declare const markerSchema: z.ZodObject<{
         lane?: string | undefined;
         buildMode?: "full" | "incremental" | undefined;
     };
+    evidenceId: string;
     generation: number;
     sourceId: string;
-    evidenceId: string;
     projectionId: string;
     observedAt?: string | undefined;
     captainIntentId?: string | undefined;

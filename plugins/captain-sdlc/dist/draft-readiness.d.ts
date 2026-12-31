@@ -124,6 +124,9 @@ type Assessment = {
 };
 export declare function evaluateReadiness(s: ReadyObservation): Assessment;
 export declare function advanceReadiness(data: string, host: ReadyHost, key: ReadyKey): Promise<Assessment>;
+/** Never create a qualification during integration. Match the signed plan and
+ * final coverage, including the exact test merge of this worker. */
+export declare function qualifiedWorker(data: string, observation: ReadyObservation): Promise<boolean>;
 export declare function reconcileReadyLanding(data: string, binding: ReadyBinding, observed: {
     source: string;
     base: string;

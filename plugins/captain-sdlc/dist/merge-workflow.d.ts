@@ -1,3 +1,4 @@
+import { type WorkerKey, type WorkerPlan, type WorkerProvider } from "./worker-integration.js";
 import { type FinalizationArgs, type FinalizationReceipt } from "./bookkeeping-finalization.js";
 import { type GateRunner, type ProjectPolicy, type Run } from "./lifecycle.js";
 import { assertWorktreeBinding, sourceState, type PreparedCommitCore, type PreparedMerge } from "./workspace.js";
@@ -99,6 +100,7 @@ type RetirementAuthorization = {
         mergeAttempt: HostedMergeAttempt;
         approvalId: string;
         checks: VerifiedGitHubCheck[];
+        worker?: WorkerPlan;
         external_handoff?: true;
     };
 };
@@ -255,6 +257,19 @@ export declare class MergeWorkflowStore {
         captain_green: false;
     }>;
     private reconcileOwnedImplementation;
+    /** Process-local adapter. No tool parameter can select the worker grant,
+     * supply its proofs or replace the GitHub submitter. */
+    reconcileWorker(provider: WorkerProvider, key: WorkerKey): Promise<{
+        state: "pending";
+        reason: string;
+    } | {
+        state: "blocked";
+        reason: string;
+    } | {
+        state: "verified";
+        head: string;
+    }>;
+    private checkWorkerPrep;
     back(args: MergeBackArgs): Promise<MergeStatus>;
     resumeRepositoryRetirements(commonGitDir: string, invocationWorktree?: string): Promise<RetirementRecovery[]>;
     private performBack;

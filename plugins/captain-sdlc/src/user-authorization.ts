@@ -14,11 +14,12 @@ export type MergeSupersessionSelection = {
   archivedReplacement?: { archivedRef: string; archivedHead: string; replacementHead: string; historicalCommonGitDir: string; repositoryId: number };
 };
 export type UserAuthorization = {
-  operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft" | "publish-task-issue" |
+  operation: "integrate-workers" | "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft" | "publish-task-issue" |
     "link-task-project" | "publish-task-evidence" | "publish-issue-progress";
   decision: "approve" | "revoke";
   targetBranch?: string;
   quote: string;
+  workerScope?: { repository: string; assignment: string };
   supersession?: MergeSupersessionSelection;
   externalRetirement?: ExternalRetirementSelection;
   draftPublicationDigest?: string;
@@ -89,6 +90,14 @@ export function parseUserAuthorizations(prompt: string): UserAuthorization[] {
     const negative = /^(?:do not|don't|stop|cancel)\s+/i.test(text);
     const action = negative ? text.replace(/^(?:do not|don't|stop|cancel)\s+/i, "") : text.replace(/^(?:approve|authorize)\s+(?:the\s+)?/i, "");
     const decision = negative ? "revoke" : "approve";
+    // A distinct operation prevents delegation to a feature writer from becoming
+    // a general merge, publication or promotion receipt.
+    const workers = /^(I authorize|I revoke authorization for) the Captain lead, through Captain['’]s governed integration writer, to squash-merge eligible worker PRs for the assigned ([A-Za-z0-9_-]+) work in `([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)` into \*\*`([A-Za-z0-9_][A-Za-z0-9._/-]*)` only\*\*$/i.exec(text);
+    if (workers) {
+      result.push({ operation: "integrate-workers", decision: /revoke/i.test(workers[1]) ? "revoke" : "approve",
+        workerScope: { repository: workers[3], assignment: workers[2] }, targetBranch: workers[4], quote });
+      continue;
+    }
     const publication = /^(?:(revoke)\s+(?:the\s+)?)?(draft publication|issue publication|project membership|evidence publication|issue progress) ([a-f0-9]{64})$/i.exec(action);
     if (publication && /^(?:approve|authorize|revoke|do not|don't|stop|cancel)\s+/i.test(text)) {
       const outcome = publication[1] ? "revoke" : decision;
@@ -192,9 +201,17 @@ export async function userAuthorizationStatus(data: string, query: Authorization
       const exactOwner = receipt.intentId === query.intentId ||
         (receipt.intentId === undefined && receipt.sessionId === query.sessionId);
       if (!exactOwner || receipt.source !== "UserPromptSubmit" || receipt.repositoryNativeActionDigest !== query.issueProgressDigest) continue;
+    } else if (query.operation === "integrate-workers") {
+      // Standing grants and stops follow the lead across sibling checkouts of
+      // this repository. This lookup never widens ordinary merge approvals.
+      if (!query.sessionId || receipt.sessionId !== query.sessionId ||
+          (query.intentId && receipt.intentId !== query.intentId)) continue;
+      if (receipt.operation !== "integrate-workers" && !(receipt.operation === "merge" && receipt.decision === "revoke")) continue;
+      const { schemaVersion: _schema, id, recordedAt: _time, ...binding } = receipt;
+      if (id !== name.slice(0, -5) || hash(binding) !== id) throw new Error("Worker authorization receipt binding is invalid.");
     } else if (query.intentId ? receipt.intentId !== query.intentId : receipt.sessionId !== query.sessionId ||
         (query.operation !== "external-worktree-retirement" && receipt.sourceBranch !== (query.sourceBranch ?? scope.sourceBranch))) continue;
-    if (query.operation && receipt.operation !== query.operation) continue;
+    if (query.operation && query.operation !== "integrate-workers" && receipt.operation !== query.operation) continue;
     // A generic stop applies to named targets; a generic approval does not.
     if (query.targetBranch && receipt.targetBranch !== query.targetBranch &&
         !(receipt.targetBranch === undefined && receipt.decision === "revoke")) continue;

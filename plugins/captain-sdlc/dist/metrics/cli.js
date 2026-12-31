@@ -7666,9 +7666,10 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
         validateMergeRequest(request);
         const value = await readPullRequest(repository2, number);
         assert(
-          value.state === "open" && !value.draft && !value.merged && sameRepository2(value.source.repository, repository2) && value.source.ref === sourceRef && value.source.head === approvedHead && value.target.ref === targetRef,
+          value.state === "open" && !value.draft && !value.merged && sameRepository2(value.source.repository, repository2) && value.source.ref === sourceRef && value.source.head === approvedHead && value.target.ref === targetRef && (request.approvedBase === void 0 || value.target.head === request.approvedBase),
           "GitHub pull request binding no longer matches the approved squash"
         );
+        await request.beforeSubmit?.();
       } catch (error) {
         const reason = error instanceof Error ? error.message : "the host verification failed";
         throw new GitHubHostError(

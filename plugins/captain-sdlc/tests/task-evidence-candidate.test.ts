@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import fsPromises, { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -103,6 +104,84 @@ async function partialFixture(input: TaskEvidenceCandidateInput, ownership: "exa
   }
   return directory;
 }
+
+test("a local writer keeps a reordered peer off its temporary object without blocking other candidates", { timeout: 30_000 }, async t => {
+  const { input, prepare } = await fixture(t);
+  const directory = await partialFixture(input, "exact");
+  const objects = path.join(directory, "objects", "info");
+  await mkdir(objects, { recursive: true });
+  const temporary = path.join(objects, "tmp_obj_fixture");
+  const other = await fixture(t);
+  const foreign = path.join(await partialFixture(other.input, "exact"), "config.lock");
+  await writeFile(foreign, "external writer");
+  let signal!: () => void, release!: () => void;
+  const entered = new Promise<void>(resolve => { signal = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  const original = fsPromises.readdir;
+  let held = false, inspections = 0, overlaps = 0;
+  const inspect = (async (...args: Parameters<typeof original>) => {
+    const entries = await original(...args);
+    if (args[0] === objects) {
+      if (held) overlaps++;
+      if (++inspections === 1) {
+        held = true;
+        await writeFile(temporary, "local writer", { flag: "wx" });
+        signal();
+        await released;
+        await rm(temporary);
+        held = false;
+      }
+    }
+    return entries;
+  }) as typeof original;
+  try {
+    fsPromises.readdir = inspect;
+    syncBuiltinESMExports();
+    const first = prepare(input);
+    await Promise.race([entered, first]);
+    const artifacts = [...input.artifacts].reverse();
+    const results = Promise.allSettled([
+      first, prepare({ ...input, artifacts, manifest: manifestFor(artifacts) }),
+      prepare({ ...input, authorityRoot: other.input.authorityRoot }),
+    ]);
+    try {
+      await assert.rejects(prepare(other.input), { code: "candidate-busy" });
+      assert.equal(await readFile(foreign, "utf8"), "external writer");
+      await rm(foreign);
+      await prepare(other.input);
+    } finally { release(); await results; }
+    const [leader, peer, unrelated] = await results;
+    if (leader.status === "rejected") throw leader.reason;
+    if (peer.status === "rejected") throw peer.reason;
+    assert.deepEqual(peer, leader);
+    assert.equal(unrelated.status, "rejected");
+    assert.equal(unrelated.reason.code, "candidate-unattested");
+    assert.equal(inspections, 2);
+    assert.equal(overlaps, 0);
+  } finally {
+    release();
+    fsPromises.readdir = original;
+    syncBuiltinESMExports();
+  }
+});
+
+test("a rejected caller cannot borrow another authority or poison the next candidate inspection", async t => {
+  const { input, prepare } = await fixture(t);
+  const directory = await partialFixture(input, "exact");
+  const other = await fixture(t);
+  const foreign = { ...input, authorityRoot: other.input.authorityRoot };
+  await assert.rejects(prepare(foreign), { code: "candidate-unattested" });
+  assert.deepEqual(await readdir(directory), []);
+  const recovered = await prepare(input);
+  assert.equal(recovered.candidateDirectory, directory);
+  const ref = path.join(directory, "refs", "captain", "evidence", "candidate");
+  const before = await lstat(ref, { bigint: true });
+  await assert.rejects(prepare(foreign), { code: "candidate-unattested" });
+  assert.deepEqual(await prepare(input), recovered);
+  const after = await lstat(ref, { bigint: true });
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mtimeNs, before.mtimeNs);
+});
 
 test("an exact signed partially initialized candidate resumes on its original physical directory", async t => {
   const { root, input, prepare } = await fixture(t);

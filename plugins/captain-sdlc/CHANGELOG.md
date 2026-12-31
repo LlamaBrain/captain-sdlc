@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Serialize eligible worker squash merges per feature and recheck the approved destination, evidence and current authority before submission (v0.27.0).
 
 - Bind verified draft updates to the approved owner and run history, then check feature readiness against signed local and independent evidence (v0.26.0).
 - Coordinate manually launched workers using scoped Captain observations, operator decisions and delivery receipts (v0.25.0).
@@ -15,6 +16,7 @@
 - Exercise supervisor ownership, dependency refresh and durable coordination (v0.15.3).
 
 ### Fixed
+- Queue concurrent preparations of the same evidence candidate in one process and verify each caller before reusing its Git reference (v0.27.0).
 - Remove the extra blank line that blocked Merge Prep and check draft test files for trailing whitespace at EOF (v0.26.1).
 - Use authenticated ownership discovery for historical and legacy workers and scope message deduplication to a worker revision (v0.25.3).
 - Bind hosted starts to verified commits, prepare locked dependencies before Red, and check task-specific recovery authority (v0.24.6).

@@ -43,6 +43,8 @@ export interface GitHubSquashRequest {
     sourceRef: string;
     targetRef: string;
     approvedHead: string;
+    approvedBase?: string;
+    beforeSubmit?: () => Promise<void>;
     nonce: string;
     commitTitle: string;
     commitMessage: string;

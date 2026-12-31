@@ -5,6 +5,7 @@ import { z } from "zod";
 import { LifecycleStore, checkpointStatus, type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
 import { git } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, loadPolicy, prepareMerge, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity } from "./workspace.js";
+import { type WorkerDelivery } from "./worker-integration.js";
 import { planTaskDraftCommit } from "./draft-publication-binding.js";
 import type { IssueIdentity } from "./task-association.js";
 export declare const taskIdSchema: z.ZodString;
@@ -636,4 +637,4 @@ export declare function captainAbortMerge(store: LifecycleStore, { intent_id }: 
     intent_id: string;
 }, dependencies?: CaptainMergeDependencies): Promise<Run>;
 export declare function preparedDraftsForReadiness(dataRoot: string, merge: MergeStatus): Promise<import("./draft-publication.js").SignedDraftPublication[]>;
-export declare function startCaptainMcp(): Promise<void>;
+export declare function startCaptainMcp(workers?: WorkerDelivery): Promise<void>;

@@ -362,6 +362,19 @@ export async function advanceReadiness(data: string, host: ReadyHost, key: Ready
   return blocked("reconcile observed state before further effects");
 }
 
+/** Never create a qualification during integration. Match the signed plan and
+ * final coverage, including the exact test merge of this worker. */
+export async function qualifiedWorker(data: string, observation: ReadyObservation) {
+  const plan = planCycle(observation);
+  if (typeof plan === "string" || plan.topology !== "worker" || !observation.proof.beforeMerge ||
+      qualification(observation, plan).state !== "qualified") return false;
+  const intent = await latest(data, keyOf(plan.binding));
+  if (!intent || !equal(plan, intent.plan)) return false;
+  const result = await receipt(data, intent);
+  return result?.verdict === "qualified" && result.mergeHead === observation.mergeHead &&
+    equal(result.runs, observation.runs);
+}
+
 // This inspects a separately authorized landing. Readiness never grants a merge.
 export async function reconcileReadyLanding(data: string, binding: ReadyBinding, observed: {
   source: string; base: string; head: string; tree: string; featureDraftSafe: boolean;

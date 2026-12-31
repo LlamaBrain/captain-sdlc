@@ -23,10 +23,14 @@ export type MergeSupersessionSelection = {
     };
 };
 export type UserAuthorization = {
-    operation: "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft" | "publish-task-issue" | "link-task-project" | "publish-task-evidence" | "publish-issue-progress";
+    operation: "integrate-workers" | "commit" | "merge" | "supersede-merge-prep" | "external-worktree-retirement" | "publish-draft" | "publish-task-issue" | "link-task-project" | "publish-task-evidence" | "publish-issue-progress";
     decision: "approve" | "revoke";
     targetBranch?: string;
     quote: string;
+    workerScope?: {
+        repository: string;
+        assignment: string;
+    };
     supersession?: MergeSupersessionSelection;
     externalRetirement?: ExternalRetirementSelection;
     draftPublicationDigest?: string;
