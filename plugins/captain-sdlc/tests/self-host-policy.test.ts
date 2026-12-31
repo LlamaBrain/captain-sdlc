@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test, { type TestContext } from "node:test";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LifecycleStore } from "../src/lifecycle.js";
 import { captainBegin, captainIssueIntent, captainPrepareDependencies } from "../src/server.js";
-import { commitAtomic, commitEvidence, git, loadPolicy } from "../src/workspace.js";
+import { commitAtomic, commitEvidence, gateRunner, git, loadPolicy } from "../src/workspace.js";
 
 const pluginRoot = "plugins/captain-sdlc";
+const impactTicket = "npm --prefix plugins/captain-sdlc run test:impact";
 const releasePaths = [
   `${pluginRoot}/package.json`, `${pluginRoot}/package-lock.json`,
   `${pluginRoot}/.codex-plugin/plugin.json`, `${pluginRoot}/src/server.ts`,
@@ -87,7 +89,10 @@ test("the shipped Captain policy captures actual plugin version and changelog lo
   assert.deepEqual(policy.commit.version_surfaces?.map(surface => surface.path).sort(), releasePaths.slice(0, 4).sort());
   assert.equal(policy.commit.conventional, true);
   assert.equal(policy.commit.require_version_suffix, true);
-  assert.deepEqual(policy.commands, JSON.parse(fixture.shippedPolicy).commands);
+  const configured = JSON.parse(fixture.shippedPolicy).commands;
+  assert.equal(configured.ticket, impactTicket);
+  assert.equal(policy.qualificationImpact, 1);
+  assert.deepEqual(policy.commands, { ...configured, ticket: impactTicket + " -- " + fixture.baseHead });
   assert.equal(policy.profile, "feature");
   assert.equal(policy.visualRequired, false);
 });
@@ -123,15 +128,29 @@ test("a captured self-host run keeps its committed policy after live replacement
   assert.deepEqual(await loadPolicy(run.worktreePath, run.baseHead), captured, "trusted policy remains bound to the committed base");
 });
 
-test("the shipped Captain policy can begin and record a failing ticket without manual bootstrap repair", async () => {
+test("the shipped Captain policy can begin and record a failing ticket without manual bootstrap repair", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "captain-self-host-"));
+  // Model an enclosing workspace with the installed test loader. Keeping the
+  // Git fixture in tmpdir avoids exceeding Git for Windows' worktree path limit.
+  const modules = path.join(root, "node_modules");
+  await mkdir(modules);
+  const loader = path.join(modules, "tsx");
+  await symlink(path.join(sourceRoot, pluginRoot, "node_modules", "tsx"), loader,
+    process.platform === "win32" ? "junction" : "dir");
+  t.after(async () => {
+    await unlink(loader);
+    await rm(root, { recursive: true, force: true });
+  });
   const project = path.join(root, "project");
   await mkdir(path.join(project, ".captain-sdlc"), { recursive: true });
   const policyPath = fileURLToPath(new URL("../../../.captain-sdlc/codex-policy.json", import.meta.url));
   const shippedPolicy = await readFile(policyPath, "utf8");
   await writeFile(path.join(project, ".captain-sdlc", "codex-policy.json"), shippedPolicy);
   await copyReferencedCommitPolicy(project, shippedPolicy);
-  const pkg = { name: "captain-self-host-fixture", version: "1.0.0" };
+  const executable = path.join(sourceRoot, pluginRoot, "scripts/package-test-runner.mjs");
+  const pkg = { name: "captain-self-host-fixture", version: "1.0.0", type: "module", scripts: {
+    build: "node --check tests/red.test.ts", "test:impact": `node "${executable}" --impact`,
+  } };
   await mkdir(path.join(project, pluginRoot), { recursive: true });
   await writeFile(path.join(project, pluginRoot, "package.json"), JSON.stringify(pkg));
   await writeFile(path.join(project, pluginRoot, "package-lock.json"), JSON.stringify({
@@ -142,10 +161,14 @@ test("the shipped Captain policy can begin and record a failing ticket without m
   await git(["add", "."], project);
   await git(["-c", "user.name=Captain Fixture", "-c", "user.email=captain@example.invalid", "commit", "-m", "fixture shipped policy"], project);
   let ticketRuns = 0;
-  const store = new LifecycleStore(path.join(root, "authority"), async command => {
-    assert.equal(command, JSON.parse(shippedPolicy).commands.ticket);
+  const base = await git(["rev-parse", "HEAD"], project);
+  const store = new LifecycleStore(path.join(root, "authority"), async (command, cwd) => {
+    assert.equal(command, impactTicket + " -- " + base + " --prepare");
     ticketRuns++;
-    return { exitCode: 1, stdout: "# tests 1\n# pass 0\n# fail 1\n", stderr: "" };
+    const result = await gateRunner(command, cwd);
+    assert.equal(result.exitCode, 1, result.stderr + result.stdout);
+    assert.match(result.stdout, /^not ok 1 - shipped regression$/m);
+    return result;
   });
   const issued = await captainIssueIntent(store, {
     session_id: "self-host-policy", turn_id: "start", project_root: project,
@@ -157,7 +180,18 @@ test("the shipped Captain policy can begin and record a failing ticket without m
     intent_id: issued.intent_id, session_id: "self-host-policy", package_root: pluginRoot,
   });
   assert.equal(receipt.head, run.baseHead);
+  assert.equal(run.baseHead, base);
+  assert.equal(run.policy.commands.ticket, impactTicket + " -- " + base);
+  const tests = path.join(run.worktreePath, pluginRoot, "tests");
+  await mkdir(tests, { recursive: true });
+  const expression = "test('shipped regression', () => assert.fail('expected Red'))";
+  await writeFile(path.join(tests, "red.test.ts"),
+    "import test from 'node:test'; import assert from 'node:assert/strict';\n" + expression + ";\n");
   const red = await store.recordRed(issued.intent_id);
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+  const key = digest(JSON.stringify(["tests/red.test.ts", "shipped regression"]));
+  assert.deepEqual(red.evidence.at(-1)?.impactRegressions, [digest(key + digest(expression))]);
+  assert.deepEqual(red.policy, run.policy);
   assert.equal(red.phase, "implement");
   assert.equal(ticketRuns, 1);
 });

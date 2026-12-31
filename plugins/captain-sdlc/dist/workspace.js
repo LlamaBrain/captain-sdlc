@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { approvedPlanDigest } from "./lifecycle.js";
+import { approvedPlanDigest, impactTicket } from "./lifecycle.js";
 import { isNamedIntentBranch } from "./intent-display.js";
 import { npmPackageRoot } from "./dependency-preparation.js";
 import { compileSafeRegex, parseStrictSemVer, subjectVersion } from "./validation.js";
@@ -232,7 +232,7 @@ export function readOnlyWorktreeStatus(worktree, includeIgnored = false, ignoreS
         return { status, uninspected };
     });
 }
-export async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
+export async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks, merge) {
     const text = await boundedGitShow(projectRoot, `${baseHead}:.captain-sdlc/codex-policy.json`, "trusted Codex policy"), raw = parseObject(text, "trusted Codex policy"), profile = raw.profile;
     if (profile !== "low" && profile !== "feature" && profile !== "pre-release")
         throw new Error("trusted base policy has an invalid profile");
@@ -242,7 +242,18 @@ export async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
     for (const scope of ["build", "ticket", "feature-smoke", "affected-regression", ...(raw.visualRequired ? ["visual"] : [])])
         if (!commands[scope])
             throw new Error(`trusted base policy is missing ${scope}`);
+    if (raw.qualificationImpact !== undefined) {
+        if (raw.qualificationImpact !== 1 || commands.ticket !== impactTicket)
+            throw new Error("Unsupported impact qualification policy.");
+        const compared = merge?.targetHead ?? baseHead;
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(compared))
+            throw new Error("Impact selection requires an exact base commit.");
+        const full = profile === "pre-release" || merge?.strictness === "strict";
+        commands.ticket += " -- " + compared + (full ? " --full" : "");
+    }
     const parsed = { profile, visualRequired: raw.visualRequired, commands };
+    if (raw.qualificationImpact === 1)
+        parsed.qualificationImpact = 1;
     const repositoryNative = readRepositoryNativePolicy(raw.repositoryNative);
     if (repositoryNative)
         parsed.repositoryNative = repositoryNative;

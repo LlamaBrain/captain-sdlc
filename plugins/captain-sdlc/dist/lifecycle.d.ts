@@ -85,6 +85,7 @@ export type HitlFeedback = HitlFeedbackInput & {
     recordedSource: SourceState;
 };
 export type ProjectPolicy = {
+    qualificationImpact?: 1;
     releaseIntentChecker?: ReleaseIntentChecker;
     hitlChecks?: HitlCheck[];
     approvedPlans?: Array<{
@@ -405,6 +406,7 @@ export declare function proofScopes(run: Pick<Run, "profile" | "visualRequired">
     policy?: ProjectPolicy;
 }): string[];
 export { executionHead, isPendingPlanReview } from "./run-validation.js";
+export declare const impactTicket = "npm --prefix plugins/captain-sdlc run test:impact";
 export declare function effectiveGateDisclosure(run: Run): {
     taskTicket: TaskTicket | null;
     ticketCommand: string;

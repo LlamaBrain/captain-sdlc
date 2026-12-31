@@ -2819,6 +2819,31 @@ function approvedPlanDigest(content) {
 function proofScopes(run) {
   return [...run.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...run.profile === "pre-release" ? ["super-smoke"] : []], ...run.visualRequired ? ["visual"] : [], ...run.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : []];
 }
+function developmentTicket(run) {
+  const command = run.policy.commands.ticket;
+  if (run.policy.qualificationImpact !== 1) return command;
+  return command + " --prepare";
+}
+function impactEvidence(run, scope, result) {
+  if (run.policy.qualificationImpact !== 1 || scope !== "ticket") return {};
+  const red = run.phase === "tdd_red";
+  if (!red && result.exitCode !== 0) return {};
+  const prior = run.evidence.find((item) => item.kind === "tdd_red");
+  if (!red && !prior && run.documentationScope) return {};
+  const lines2 = result.stdout.split(/\r?\n/).filter((line) => line.startsWith("CAPTAIN_IMPACT="));
+  if (lines2.length !== 1) throw new Error("Missing or ambiguous regression selection receipt.");
+  const receipt = JSON.parse(lines2[0].slice("CAPTAIN_IMPACT=".length));
+  const hash12 = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  const valid = (values) => Array.isArray(values) && values.every(hash12) && new Set(values).size === values.length;
+  if (receipt?.base !== run.baseHead || !hash12(receipt.selection) || !valid(receipt.failed) || !valid(receipt.passed)) {
+    throw new Error("Invalid regression selection receipt.");
+  }
+  const required2 = red ? receipt.failed : prior?.impactRegressions;
+  if (!valid(required2) || !required2.length || !red && (receipt.failed.length || required2.some((id6) => !receipt.passed.includes(id6)))) {
+    throw new Error("Missing, changed or skipped Red regression. Restore the original case and rerun the ticket.");
+  }
+  return { impactSelection: receipt.selection, impactRegressions: required2 };
+}
 function effectiveGateDisclosure(run) {
   const bindings = { build: "build", "feature-smoke": "smoke", visual: "visual" };
   const planReview = run.evidence.filter((item) => item.kind === "plan_review").at(-1);
@@ -2847,12 +2872,12 @@ function effectiveGateDisclosure(run) {
     phaseAcceptance: humanReviewStatus.needsChangesCheckIds.length ? `human requested changes for ${humanReviewStatus.needsChangesCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : humanReviewStatus.acceptedCheckIds.length ? `human accepted ${humanReviewStatus.acceptedCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : pendingReview ? "awaiting declared human review" : "not inferred from proof status",
     ...run.documentationScope ? { workKind: "documentation", documentationScope: run.documentationScope } : {},
     taskTicket: run.taskTicket ?? null,
-    ticketCommand: run.taskTicket?.command ?? run.policy.commands.ticket ?? null,
+    ticketCommand: run.taskTicket?.command ?? developmentTicket(run) ?? null,
     gates: proofScopes(run).map((scope) => ({ scope, command: run.policy.commands[scope] ?? null, artifactPath: run.policy.artifactPaths?.[bindings[scope]] ?? null }))
   };
 }
 function taskTicketCommand(run, scope, requestedFilter) {
-  const configured = run.policy.commands[scope];
+  const configured = scope === "ticket" ? developmentTicket(run) : run.policy.commands[scope];
   if (requestedFilter !== void 0 && scope !== "ticket") throw new Error("ticket filter is only supported for the ticket scope");
   if (scope !== "ticket" || requestedFilter === void 0 && !run.taskTicket) return { command: configured };
   if (run.profile !== "low" || run.policy.profile !== "low") throw new Error("task ticket filters are supported only by the LOW profile");
@@ -2988,7 +3013,7 @@ async function assertImage(target) {
   }
   if (!valid) throw new Error("visual artifact is not a structurally valid nonempty PNG or JPEG image");
 }
-var proofArtifactRoles, proofArtifactRole, ProofSourceDivergenceError, checkpointScopes, beginAttemptQueues, LifecycleStore, safeId2, samePath5, digest6, commitRequestSha256;
+var proofArtifactRoles, proofArtifactRole, ProofSourceDivergenceError, impactTicket, checkpointScopes, beginAttemptQueues, LifecycleStore, safeId2, samePath5, digest6, commitRequestSha256;
 var init_lifecycle = __esm({
   "src/lifecycle.ts"() {
     "use strict";
@@ -3017,6 +3042,7 @@ var init_lifecycle = __esm({
         this.fence = fence;
       }
     };
+    impactTicket = "npm --prefix plugins/captain-sdlc run test:impact";
     checkpointScopes = ["ticket", "feature-smoke", "affected-regression"];
     beginAttemptQueues = /* @__PURE__ */ new Map();
     LifecycleStore = class {
@@ -3648,6 +3674,9 @@ var init_lifecycle = __esm({
         const profile = (await this.load("intents", operation4.intentId)).requestedProfile ?? policy.profile;
         if (!(policy.profiles ?? [policy.profile]).includes(profile)) throw new Error(`requested ${profile} sequence is not allowed by trusted policy`);
         if (policy.commit?.require_task_trailer && (!operation4.taskId || !/^[A-Za-z0-9._#-]+$/.test(operation4.taskId))) throw new Error("trusted commit policy requires a safe task id");
+        if (policy.qualificationImpact === 1 && profile === "pre-release" && policy.commands.ticket === impactTicket + " -- " + workspace.baseHead) {
+          policy = { ...policy, commands: { ...policy.commands, ticket: policy.commands.ticket + " --full" } };
+        }
         const run = { schemaVersion: 1, revision: 0, runId: operation4.runId, operationToken: operation4.operationToken, intentId: operation4.intentId, sessionId: operation4.sessionId, turnId: operation4.turnId, activationToken: operation4.operationToken, ...operation4.taskId ? { taskId: operation4.taskId } : {}, objective: operation4.objective, projectRoot: workspace.projectRoot, worktreePath: workspace.worktreePath, baseHead: workspace.baseHead, branch: workspace.branch, ...operation4.targetBranch ? { targetBranch: operation4.targetBranch } : {}, commonGitDir: workspace.commonGitDir, gitDir: workspace.gitDir, ...lease.leaseId ? { leaseId: lease.leaseId, leaseToken: lease.leaseToken } : {}, profile, visualRequired: policy.visualRequired, startedAt: operation4.startedAt, phase: "tdd_red", status: "running", policy, evidence: [] };
         await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${operation4.intentId}-0`, run);
         const authoritative = await this.run(operation4.intentId);
@@ -4209,7 +4238,7 @@ ${result.stderr}`;
             }] });
             throw new Error("TDD red gate must be an expected failing test result, not an infrastructure failure");
           }
-          await this.update({ ...current, ...selected.binding ? { taskTicket: selected.binding } : {}, phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", commandSha256: digest6(selected.command), ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}, exitCode: result.exitCode, outputSha256: digest6(output) }] });
+          await this.update({ ...current, ...selected.binding ? { taskTicket: selected.binding } : {}, phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", ...impactEvidence(current, "ticket", result), commandSha256: digest6(selected.command), ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}, exitCode: result.exitCode, outputSha256: digest6(output) }] });
           const checked = await this.run(intentId);
           return storageIssue ? { ...checked, storage_compaction: storageIssue } : checked;
         });
@@ -4695,7 +4724,7 @@ ${result.stderr}`;
         ));
         if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
         await assertDocumentationScope(run);
-        const checked = await this.update({ ...run, ...selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}, evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest6(selected.command), ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}, exitCode: result.exitCode }] });
+        const checked = await this.update({ ...run, ...selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}, evidence: [...run.evidence, { kind: "iteration", scope, ...impactEvidence(run, scope, result), commandSha256: digest6(selected.command), ...selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}, exitCode: result.exitCode }] });
         const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
         return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
       }
@@ -4762,6 +4791,7 @@ ${result.stderr}`;
             kind: "checkpoint_verification",
             checkpointKind,
             head: expectedHead,
+            ...impactEvidence(run, scope, result),
             tree: checkpointTree,
             scope,
             commandSha256,
@@ -5002,6 +5032,7 @@ ${result.stderr}`;
           scope,
           commandSha256: digest6(command),
           exitCode: result.exitCode,
+          ...impactEvidence(run, scope, result),
           proofReceiptVersion: 1,
           head: source.head,
           tree: source.tree,
@@ -7899,13 +7930,21 @@ function readOnlyWorktreeStatus(worktree, includeIgnored = false, ignoreSubmodul
     return { status, uninspected };
   });
 }
-async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
+async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks, merge2) {
   const text3 = await boundedGitShow(projectRoot, `${baseHead}:.captain-sdlc/codex-policy.json`, "trusted Codex policy"), raw = parseObject(text3, "trusted Codex policy"), profile = raw.profile;
   if (profile !== "low" && profile !== "feature" && profile !== "pre-release") throw new Error("trusted base policy has an invalid profile");
   if (typeof raw.visualRequired !== "boolean") throw new Error("trusted base policy must configure visualRequired");
   const commands = stringRecord(raw.commands, "trusted policy commands");
   for (const scope of ["build", "ticket", "feature-smoke", "affected-regression", ...raw.visualRequired ? ["visual"] : []]) if (!commands[scope]) throw new Error(`trusted base policy is missing ${scope}`);
+  if (raw.qualificationImpact !== void 0) {
+    if (raw.qualificationImpact !== 1 || commands.ticket !== impactTicket) throw new Error("Unsupported impact qualification policy.");
+    const compared = merge2?.targetHead ?? baseHead;
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(compared)) throw new Error("Impact selection requires an exact base commit.");
+    const full = profile === "pre-release" || merge2?.strictness === "strict";
+    commands.ticket += " -- " + compared + (full ? " --full" : "");
+  }
   const parsed = { profile, visualRequired: raw.visualRequired, commands };
+  if (raw.qualificationImpact === 1) parsed.qualificationImpact = 1;
   const repositoryNative = readRepositoryNativePolicy(raw.repositoryNative);
   if (repositoryNative) parsed.repositoryNative = repositoryNative;
   if (raw.hitlChecks !== void 0 || hitlChecks !== void 0) {
@@ -37176,8 +37215,15 @@ var MergeWorkflowStore = class {
           await assertNoOperation2(targetRoot);
           await repositoryIdentity(sourceRoot);
           await repositoryIdentity(targetRoot);
-          const policy = await loadPolicy(sourceRoot, source.head), mergePolicyText = await committedFile(sourceRoot, source.head, ".captain-sdlc/merge-policy.json"), mergePolicy = JSON.parse(mergePolicyText ?? '{"schema_version":1,"strictness":"low"}');
+          const mergePolicyText = await committedFile(sourceRoot, source.head, ".captain-sdlc/merge-policy.json"), mergePolicy = JSON.parse(mergePolicyText ?? '{"schema_version":1,"strictness":"low"}');
           if (mergePolicy.schema_version !== 1 || !["low", "standard", "strict"].includes(mergePolicy.strictness)) throw new Error("trusted merge policy must configure schema_version 1 and low, standard, or strict");
+          const policy = await loadPolicy(
+            sourceRoot,
+            source.head,
+            void 0,
+            void 0,
+            { targetHead: target.head, strictness: mergePolicy.strictness }
+          );
           const targetPolicyText = await committedFile(targetRoot, target.head, ".captain-sdlc/merge-policy.json");
           const targetPolicy = targetPolicyText ? JSON.parse(targetPolicyText) : {};
           const hostedPolicy = targetPolicy.hosted_squash;
@@ -47017,7 +47063,7 @@ async function startCaptainMcp() {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.25.6" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
