@@ -203,6 +203,66 @@ export async function connectDispatchReceiver(data: string, store: LifecycleStor
     await putAuthorizedOnceExact(data, "dispatch-effects", offer.operationId, effect);
     live.delete(offer.requestId);
   };
+  const reserve = async (job: Parameters<DispatchHost["reserveOnce"]>[0], check: Fence, held?: Fence) => {
+    const { key, scope, prompt } = selected;
+    const { requestId, intentId, generation } = scope;
+    if (job.intentId !== intentId || job.generation !== generation || !equal(job.paths, scope.paths))
+      throw Error("Admission no longer matches receiver scope");
+    live.set(requestId, uncertain);
+    if (!selected.grant) {
+      const fresh = connection.fresh;
+      if (!fresh || !held || !("worktree" in scope)) throw Error("Missing fresh receiver");
+      const parent = await store.readRuntimeCompatibleRun(key.activeIntentId);
+      const reserved = await bindFresh(data, fresh, scope, key.sessionId, job.operationId, parent.commonGitDir, async () => {
+        await check();
+        if (!await parentMatches(data, store, key) || await current(data, key) !== prompt || disconnected())
+          throw Error("Parent or instruction changed before fresh delivery");
+        await held();
+      });
+      if (reserved !== "reserved") { live.set(requestId, { state: "waiting", reason: reserved }); return reserved; }
+      selected.grant = structuredClone(await connection.grant(requestId));
+    }
+    const { grant } = selected;
+    if (!grant || grant.requestId !== requestId) throw Error("Missing receiver grant");
+    const { runId, sessionId, turnId } = grant;
+    if (grant.intentId !== intentId || grant.generation !== generation || !equal(job.paths, grant.paths))
+      throw Error("Admission no longer matches receiver grant");
+    const operationId = job.operationId;
+    const offer: Offer = { operationId, requestId, intentId, runId, sessionId, turnId,
+      expectedRevision: grant.revision, generation, binding: hash(grant) };
+    const fence = async () => { await check(); await guard(); if (held) await held(); };
+    live.set(requestId, uncertain);
+    await guard();
+    const fresh = await pendingFresh(data, requestId);
+    if (disconnected()) throw Error("Controller disconnected");
+    if (Boolean(held) !== Boolean(fresh) || (fresh && fresh.operationId !== operationId)) throw Error("Unrelated reservation");
+    const reserved = fresh ? "reserved" : await connection.reserveOnce(structuredClone(offer), fence);
+    if (reserved !== "reserved") { live.set(requestId, { state: "waiting", reason: reserved }); return reserved; }
+    await fence();
+    await putAuthorizedOnceExact(data, "dispatch-offers", operationId, offer);
+    const prior = await journal(data, store, key);
+    if (!prior || !equal(prior.offer, offer)) throw Error("Receiver reservation changed");
+    if (!prior.ack) {
+      await fence();
+      live.set(requestId, { state: "offered", operationId });
+      const response = await connection.accept(structuredClone(offer), fence);
+      if (!response) throw Error("Offer awaiting recipient");
+      if (!equal(response, offer)) { live.set(requestId, uncertain); throw Error("Unbound acceptance"); }
+      await fence();
+      await putAuthorizedOnceExact(data, "dispatch-acceptances", operationId, acceptance(offer));
+    }
+    await fence();
+    live.set(requestId, uncertain);
+    let checked = false;
+    const effect = await connection.performOnce(structuredClone(offer), async () => { await fence(); checked = true; });
+    if (!effect) {
+      live.set(requestId, { state: "accepted", operationId });
+      throw Error("Awaiting first work");
+    }
+    if (!checked) throw Error("Receiver skipped the final fence");
+    await prove(offer, effect);
+    return "started" as const;
+  };
   const host: DispatchHost = {
     subscribe: wake => connection.subscribe?.(wake) ?? (() => {}),
     onError: error => connection.onError?.(error),
@@ -225,7 +285,7 @@ export async function connectDispatchReceiver(data: string, store: LifecycleStor
           !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(scope.head) || !sameRoot(scope.projectRoot, key.projectRoot) ||
           !path.isAbsolute(scope.worktree) || sameRoot(scope.worktree, parent.worktreePath) ||
           !sameRoot(path.dirname(scope.worktree), path.join(path.dirname(parent.commonGitDir), ".captain-sdlc", "worktrees"))) return;
-      if (!await fresh.restricted()) { live.set(id, { state: "waiting", reason: "restricted_host_required" }); return; }
+      if (!fresh.withExclusive || !await fresh.restricted()) { live.set(id, { state: "waiting", reason: "restricted_host_required" }); return; }
       selected = { key, prompt, scope };
       return scope.intentId;
     },
@@ -266,63 +326,18 @@ export async function connectDispatchReceiver(data: string, store: LifecycleStor
       return "started";
     },
     async reserveOnce(job, check) {
-      const { key, scope, prompt } = selected;
-      const { requestId, intentId, generation } = scope;
-      if (job.intentId !== intentId || job.generation !== generation || !equal(job.paths, scope.paths))
-        throw Error("Admission no longer matches receiver scope");
-      live.set(requestId, uncertain);
-      if (!selected.grant) {
-        const fresh = connection.fresh;
-        if (!fresh || !("worktree" in scope)) throw Error("Missing fresh receiver");
-        const parent = await store.readRuntimeCompatibleRun(key.activeIntentId);
-        const reserved = await bindFresh(data, fresh, scope, key.sessionId, job.operationId, parent.commonGitDir, async () => {
-          await check();
-          if (!await parentMatches(data, store, key) || await current(data, key) !== prompt || disconnected())
-            throw Error("Parent or instruction changed before fresh delivery");
-        });
-        if (reserved !== "reserved") { live.set(requestId, { state: "waiting", reason: reserved }); return reserved; }
-        selected.grant = structuredClone(await connection.grant(requestId));
-      }
-      const { grant } = selected;
-      if (!grant || grant.requestId !== requestId) throw Error("Missing receiver grant");
-      const { runId, sessionId, turnId } = grant;
-      if (grant.intentId !== intentId || grant.generation !== generation || !equal(job.paths, grant.paths))
-        throw Error("Admission no longer matches receiver grant");
-      const operationId = job.operationId;
-      const offer: Offer = { operationId, requestId, intentId, runId, sessionId, turnId,
-        expectedRevision: grant.revision, generation, binding: hash(grant) };
-      const fence = async () => { await check(); await guard(); };
-      live.set(requestId, uncertain);
-      await guard();
-      const fresh = await pendingFresh(data, requestId);
-      if (disconnected()) throw Error("Controller disconnected");
-      if (fresh && fresh.operationId !== operationId) throw Error("Unrelated reservation");
-      const reserved = fresh ? "reserved" : await connection.reserveOnce(structuredClone(offer), fence);
-      if (reserved !== "reserved") { live.set(requestId, { state: "waiting", reason: reserved }); return reserved; }
-      await fence();
-      await putAuthorizedOnceExact(data, "dispatch-offers", operationId, offer);
-      const prior = await journal(data, store, key);
-      if (!prior || !equal(prior.offer, offer)) throw Error("Receiver reservation changed");
-      if (!prior.ack) {
+      const { scope, grant } = selected;
+      if (grant && !await pendingFresh(data, scope.requestId)) return reserve(job, check);
+      const fresh = connection.fresh;
+      if (!fresh?.withExclusive) throw Error("Fresh host writer exclusion required");
+      return fresh.withExclusive(job.operationId, async held => {
+        const fence = async () => {
+          await held();
+          if (disconnected()) throw Error("Fresh host disconnected");
+        };
         await fence();
-        live.set(requestId, { state: "offered", operationId });
-        const response = await connection.accept(structuredClone(offer), fence);
-        if (!response) throw Error("Offer awaiting recipient");
-        if (!equal(response, offer)) { live.set(requestId, uncertain); throw Error("Unbound acceptance"); }
-        await fence();
-        await putAuthorizedOnceExact(data, "dispatch-acceptances", operationId, acceptance(offer));
-      }
-      await fence();
-      live.set(requestId, uncertain);
-      let checked = false;
-      const effect = await connection.performOnce(structuredClone(offer), async () => { await fence(); checked = true; });
-      if (!effect) {
-        live.set(requestId, { state: "accepted", operationId });
-        throw Error("Awaiting first work");
-      }
-      if (!checked) throw Error("Receiver skipped the final fence");
-      await prove(offer, effect);
-      return "started";
+        return reserve(job, check, fence);
+      });
     },
   };
   const observer = await admission.observeDispatchRequests(data, host);

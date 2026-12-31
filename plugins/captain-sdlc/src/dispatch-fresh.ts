@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isDeepStrictEqual as equal } from "node:util";
+import { isDeepStrictEqual as equal, types } from "node:util";
 import { putAuthorizedOnceExact as write, readAuthorizedReadOnly as read } from "./authority.js";
 import { git } from "./workspace.js";
 
@@ -18,6 +18,11 @@ type Fence = () => Promise<void>;
 export type FreshConnection = {
   select(requestId: string): Promise<FreshPlan | undefined>;
   restricted(): Promise<boolean>;
+  // Required even on replay. The authenticated host must serialize every
+  // thread writer, including reconnects and queued input, through the action.
+  // The callback's fence rejects loss of that exact generation. History alone
+  // never supplies exclusion. Do not implement this on a shared writer.
+  withExclusive<T>(id: string, action: (held: Fence) => Promise<T>): Promise<T>;
   reserveOnce(id: string, fence: Fence): Promise<"reserved" | "overlap" | "capacity">;
   // undefined = confirmed no thread. Open = confirmed no turn was submitted.
   observe(id: string): Promise<Open | Delivered | undefined | "unknown">;
@@ -34,42 +39,65 @@ type Reader = {
 
 // A fresh thread is dedicated to exactly one handoff. Absence, loss of the
 // original process, unrelated activity or a second marker requires reconciliation.
-export async function reconcileFreshDelivery(client: Reader, id: string, open: Open): Promise<Delivered | "unknown"> {
+export async function reconcileFreshDelivery(client: Reader, id: string, open: Open,
+  ownsExclusive: (id: string, thread: Readonly<Open>) => boolean): Promise<Delivered | "unknown"> {
   const { threadId, processId, processStart } = open;
   const sameProcess = async () => equal(await client.identity(), { processId, processStart });
-  const pages = async (method: "thread/turns/list" | "thread/items/list", args: Record<string, unknown>) => {
-    const rows = [], seen = new Set<string>();
+  // A persisted revision cannot detect every concurrent live append. Validate
+  // both complete row sets and require exclusive control through the effect.
+  const header = async () => {
+    const page = await client.call("thread/turns/list", { threadId, itemsView: "notLoaded", sortDirection: "desc", limit: 2 });
+    const { data, itemsRevision } = page;
+    if (!Array.isArray(data) || data.length !== 1 || page.nextCursor != null ||
+        typeof itemsRevision !== "string" || !itemsRevision.trim()) throw Error("Missing unique versioned turn");
+    const { id: turnId, status } = data[0];
+    if (typeof turnId !== "string" || !turnId || !["completed", "inProgress"].includes(status))
+      throw Error("Unexpected fresh turn");
+    return { turnId, status, itemsRevision };
+  };
+  const snapshot = async (turnId: string) => {
+    const items = [], cursors = new Set<string>(), ids = new Set<string>();
     let cursor;
     do {
-      const page = await client.call(method, { ...args, threadId, limit: 32, ...(cursor ? { cursor } : {}) });
-      if (!Array.isArray(page.data)) throw Error("Invalid thread history");
-      rows.push(...page.data);
+      const page = await client.call("thread/items/list", {
+        threadId, turnId, sortDirection: "asc", limit: 32, ...(cursor ? { cursor } : {}),
+      });
+      if (!Array.isArray(page.data)) throw Error("Invalid item history");
+      for (const row of page.data) {
+        const item = row.item;
+        if (row.turnId !== turnId || typeof item?.id !== "string" || !item.id || ids.has(item.id))
+          throw Error("Unbound or repeated item");
+        ids.add(item.id);
+        items.push(structuredClone(item));
+      }
       cursor = page.nextCursor;
       if (cursor == null) break;
-      if (!cursor || typeof cursor !== "string" || seen.has(cursor) || seen.size >= 16) throw Error("Unbounded thread history");
-      seen.add(cursor);
+      if (!cursor || typeof cursor !== "string" || cursors.has(cursor) || cursors.size >= 16) throw Error("Unbounded item history");
+      cursors.add(cursor);
     } while (true);
-    return rows;
+    return items;
   };
   try {
-    if (!await sameProcess() || !/^[a-f0-9]{64}$/.test(id)) return "unknown";
+    // A trusted host must still own exclusion synchronously at the return point.
+    // Never treat a pending promise or a persisted revision as a writer lock.
+    const held = () => {
+      const result: unknown = ownsExclusive(id, open);
+      if (types.isPromise(result)) void Promise.resolve(result).catch(() => undefined);
+      return result === true;
+    };
+    if (!held() || !await sameProcess() || !/^[a-f0-9]{64}$/.test(id)) return "unknown";
     const { thread } = await client.call("thread/read", { threadId, includeTurns: false });
     if (thread.id !== threadId || path.relative(open.worktree, thread.cwd)) return "unknown";
-    const turns = await pages("thread/turns/list", { itemsView: "notLoaded", sortDirection: "desc" });
-    if (turns.length !== 1 || !turns[0].id || !["completed", "inProgress"].includes(turns[0].status)) return "unknown";
-    const turnId = turns[0].id;
-    const rows = await pages("thread/items/list", { turnId, sortDirection: "asc" });
-    if (rows.some(row => row.turnId !== turnId)) return "unknown";
-    const items = rows.map(row => row.item);
-    const markers = items.filter(item => item.type === "functionCallOutput");
-    if (markers.length !== 1 || items[0] !== markers[0] || markers[0].namespace != null ||
-        (markers[0].isSteer !== undefined && markers[0].isSteer !== false) ||
-        markers[0].name !== "captain_assignment" || markers[0].output !== id ||
-        markers[0].kind !== "delegation" || items.some(item => !["agentMessage", "functionCallOutput", "reasoning"].includes(item.type))) return "unknown";
-    const final = await pages("thread/turns/list", { itemsView: "notLoaded", sortDirection: "desc" });
-    if (final.length !== 1 || final[0].id !== turnId || !["completed", "inProgress"].includes(final[0].status) ||
-        !await sameProcess()) return "unknown";
-    return { ...open, turnId, marker: id };
+    const first = await header();
+    const items = await snapshot(first.turnId);
+    const marker = items[0];
+    if (marker?.type !== "functionCallOutput" || marker.namespace != null ||
+        (marker.isSteer !== undefined && marker.isSteer !== false) ||
+        marker.name !== "captain_assignment" || marker.output !== id || marker.kind !== "delegation" ||
+        items.slice(1).some(item => !["agentMessage", "reasoning"].includes(item.type))) return "unknown";
+    if (!equal(first, await header()) || !await sameProcess() ||
+        !equal(items, await snapshot(first.turnId)) || !equal(first, await header()) || !await sameProcess() || !held()) return "unknown";
+    return { ...open, turnId: first.turnId, marker: id };
   } catch { return "unknown"; }
 }
 

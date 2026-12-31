@@ -69,12 +69,22 @@ async function harness(t: TestContext) {
   const view = { activeIntentId: a.intentId, activeRunId: a.runId, generation: plan.generation, disposition: "add" as const,
     freeSlots: 1, remaining: 1, claims: [{ owner: "A", paths: ["src/launcher"] }], parts: [{ id: "report", paths: plan.paths }] };
   const query = { project_root: projectRoot, session_id: source.sessionId, request_id: requestId };
-  const control = { barrier: true, fault: "none" as Stage, uncertain: false, replaced: false };
+  const control = { barrier: true, fault: "none" as Stage, uncertain: false, replaced: false, loseAt: "", locked: false, generation: 1 };
   let grant: Awaited<ReturnType<ReceiverConnection["grant"]>>, effect: Effect | undefined;
   let opened: Open | undefined, delivered: Delivered | undefined, wake = () => {};
   const reservations = new Set<string>();
   const withdraw = () => recordPromptSubmission(data, { ...source, turnId: "stop-B", prompt: "Cancel the build report smoke test." });
   const fresh = {
+    async withExclusive<T>(id: string, action: (fence: Fence) => Promise<T>) {
+      assert(!control.locked);
+      control.locked = true;
+      const generation = control.generation;
+      try {
+        return await action(async () => {
+          assert(control.locked && generation === control.generation, "host writer changed");
+        });
+      } finally { control.locked = false; }
+    },
     async select(id: string) { assert.equal(id, requestId); return structuredClone(plan); },
     async restricted() { return control.barrier; },
     async reserveOnce(id: string, fence: Fence) {
@@ -115,6 +125,7 @@ async function harness(t: TestContext) {
       assert.equal(id, child.marker);
       if (control.fault === "reply") throw Error("reply before binding");
       if (control.fault === "withdraw") await withdraw();
+      if (control.loseAt === "binding") control.generation++;
       await fence();
       if (grant) return;
       await store.markIntent({ intentId: "B", projectRoot, sessionId: child.threadId, turnId: child.turnId, prompt: id });
@@ -128,6 +139,7 @@ async function harness(t: TestContext) {
     async accept(o: Offer, fence: Fence) { await fence(); assert.ok(reservations.has(o.operationId)); return o; },
     async lookup() { return effect; },
     async performOnce(o: Offer, fence: Fence) {
+      if (control.loseAt === "effect") control.generation++;
       await fence();
       assert.ok((await store.permitFor(a.sessionId, a.turnId))?.activated);
       const b = await store.recordRed(o.intentId);
@@ -141,7 +153,7 @@ async function harness(t: TestContext) {
     const r = await connect();
     try { return await r.status(query); } finally { await r.close(); }
   };
-  return { data, a, store, query, view, plan, connect, replay, tickets, turns, attempts, reservations, control, withdraw, wake: () => wake() };
+  return { data, a, store, fresh, query, view, plan, connect, replay, tickets, turns, attempts, reservations, control, withdraw, wake: () => wake() };
 }
 
 test("an ordinary request starts one restricted fresh tester while the parent permit survives", async t => {
@@ -246,22 +258,22 @@ test("reconcile only the exact opaque marker against paged host history and pinn
     async identity() { return processIdentity; },
     async call(method: string, args: { cursor?: string }) {
       if (method === "thread/read") return { thread: { id: "worker", cwd: opened.worktree } };
-      if (method === "thread/turns/list") return { data: [{ id: "t", status: "completed" }] };
+      if (method === "thread/turns/list") return { itemsRevision: "one", data: [{ id: "t", status: "completed" }] };
       assert.equal(method, "thread/items/list");
-      const item = { type: "functionCallOutput", name: "captain_assignment", kind: "delegation", output: op };
+      const item = { id: "delivery", type: "functionCallOutput", name: "captain_assignment", kind: "delegation", output: op };
       if (!args.cursor) return { data: [{ turnId: "t", item: missing ? { type: "agentMessage" } : item }], nextCursor: "second" };
-      return { data: [{ turnId: "t", item: duplicate ? item : { type: "agentMessage" } }] };
+      return { data: [{ turnId: "t", item: duplicate ? item : { type: "agentMessage", id: "reply" } }] };
     },
   };
-  assert.deepEqual(await reconcileFreshDelivery(client, op, opened), { ...opened, turnId: "t", marker: op });
+  assert.deepEqual(await reconcileFreshDelivery(client, op, opened, () => true), { ...opened, turnId: "t", marker: op });
   duplicate = true;
-  assert.equal(await reconcileFreshDelivery(client, op, opened), "unknown");
+  assert.equal(await reconcileFreshDelivery(client, op, opened, () => true), "unknown");
   duplicate = false;
   missing = true;
-  assert.equal(await reconcileFreshDelivery(client, op, opened), "unknown");
+  assert.equal(await reconcileFreshDelivery(client, op, opened, () => true), "unknown");
   missing = false;
   processIdentity.processStart = "time-B";
-  assert.equal(await reconcileFreshDelivery(client, op, opened), "unknown");
+  assert.equal(await reconcileFreshDelivery(client, op, opened, () => true), "unknown");
 });
 
 async function embedded(t: TestContext, data: string, host: string, hold: string) {
@@ -305,7 +317,7 @@ test("controller EOF during the first queued admission cannot charge a reservati
   await embedded(t, f.data, [
     '{ grant: async () => undefined, subscribe: () => () => console.log("closed"),',
     'async inspect() { console.log("inspecting"); await new Promise(r => setTimeout(r, 500)); return ' + JSON.stringify(f.view) + '; },',
-    'fresh: { async select() { return ' + JSON.stringify(f.plan) + '; }, async restricted() { return true; },',
+    'fresh: { withExclusive: (id, run) => run(async () => {}), async select() { return ' + JSON.stringify(f.plan) + '; }, async restricted() { return true; },',
     'async reserveOnce(id, fence) { await fence(); console.log("charged"); return "capacity"; } } }',
   ].join("\n"), "inspecting");
   assert.equal(f.tickets.length, 0);
@@ -319,19 +331,91 @@ for (const invalid of ["steered", "foreign namespace", "preceding output", "fore
     const id = "1".repeat(64);
     let listings = 0;
     const marker = { type: "functionCallOutput", name: "captain_assignment", kind: "delegation", output: id,
-      isSteer: invalid === "steered", namespace: invalid === "foreign namespace" ? "external" : null };
+      isSteer: invalid === "steered", id: "message", namespace: invalid === "foreign namespace" ? "external" : null };
     const client = {
       async identity() { return { processId: 100, processStart: "A" }; },
       async call(method: string) {
         if (method === "thread/read") return { thread: { id: "worker", cwd: open.worktree } };
         if (method === "thread/turns/list" && ++listings > 1 && invalid === "late second turn")
           return { data: [{ id: "new", status: "completed" }, { id: "t", status: "completed" }] };
-        if (method === "thread/turns/list") return { data: [{ id: "t", status: "completed" }] };
+        if (method === "thread/turns/list") return { itemsRevision: "one", data: [{ id: "t", status: "completed" }] };
         return { data: [
-          ...(invalid === "preceding output" ? [{ turnId: "t", item: { type: "agentMessage" } }] : []),
+          ...(invalid === "preceding output" ? [{ turnId: "t", item: { id: "reply", type: "agentMessage" } }] : []),
           { turnId: invalid === "foreign item turn" ? "other" : "t", item: marker },
         ] };
       },
     };
-    assert.equal(await reconcileFreshDelivery(client, id, open), "unknown");
+    assert.equal(await reconcileFreshDelivery(client, id, open, () => true), "unknown");
+  });
+
+for (const stage of ["binding", "effect"] as const)
+  test("fresh exclusive host loss at " + stage + " leaves no test effect", async t => {
+    const f = await harness(t);
+    f.control.loseAt = stage;
+    assert.notEqual((await f.replay()).state, "started");
+    assert.equal(f.tickets.length, 0);
+    assert.equal(f.turns.length, 1);
+    if (stage === "binding") assert.equal(await f.store.intentRecord("B"), undefined);
+    assert.equal(f.control.locked, false);
+  });
+
+test("fresh host without writer exclusion cannot reserve a tester", async t => {
+  const f = await harness(t);
+  Reflect.deleteProperty(f.fresh, "withExclusive");
+  assert.equal((await f.replay()).reason, "restricted_host_required");
+  assert.equal(f.reservations.size, 0);
+  assert.equal(f.tickets.length, 0);
+});
+
+for (const fault of ["none", "missing revision", "revision drift", "tail", "header", "page", "identity", "turn status", "replaced",
+  "terminal page", "terminal header", "terminal identity", "absent guard", "async guard", "rejected guard", "thrown guard"] as const)
+  test("fresh paged observation " + fault, async () => {
+    const { reconcileFreshDelivery } = await import("../src/dispatch-fresh.js");
+    const proc = { processId: 100, processStart: "time-A" };
+    const open = { ...proc, threadId: "B", worktree: tmpdir() };
+    const op = "c".repeat(64);
+    const marker = (id: string) => ({ turnId: "turn", item: {
+      id, type: "functionCallOutput", name: "captain_assignment", kind: "delegation", output: op,
+    } });
+    const rows: { turnId: string; item: { id: string; type: string } }[] = [marker("first")];
+    if (fault === "page" || fault === "none") {
+      for (let n = 0; n < 32; n++) rows.push({ turnId: "turn", item: { id: "r" + n, type: "reasoning" } });
+    }
+    let identities = 0, turns = 0, pages = 0, generation = 1;
+    const interfere = () => { rows.push(marker("intruder")); generation++; };
+    const guard = fault === "rejected guard" ? async () => { throw Error("lost writer"); } :
+      fault === "absent guard" ? undefined : fault === "async guard" ? async () => true :
+      (id: string, thread: Readonly<Open>) => {
+        if (fault === "thrown guard") throw Error("lost owner");
+        return generation === 1 && id === op && thread.threadId === open.threadId;
+      };
+    const seen = await reconcileFreshDelivery({
+      async identity() {
+        identities++;
+        if (identities === 3 && fault === "terminal identity") interfere();
+        if (identities === 2 && fault === "identity") rows.push(marker("extra"));
+        if (identities === 2 && fault === "replaced") return { ...proc, processStart: "time-B" };
+        return proc;
+      },
+      async call(method, args) {
+        if (method === "thread/read") return { thread: { id: open.threadId, cwd: open.worktree } };
+        if (method === "thread/turns/list") {
+          if (++turns === 2 && fault === "header") rows.push(marker("extra"));
+          if (turns === 3 && fault === "terminal header") interfere();
+          const itemsRevision = fault === "missing revision" ? null : turns > 1 && fault === "revision drift" ? "two" : "one";
+          return { itemsRevision, data: [{ id: "turn", status: turns > 1 && fault === "turn status" ? "completed" : "inProgress" }] };
+        }
+        const start = Number(args.cursor ?? 0), end = start + Number(args.limit);
+        const snapshot = structuredClone({ data: rows.slice(start, end), nextCursor: end < rows.length ? String(end) : null });
+        pages++;
+        if (pages === 2 && fault === "terminal page") interfere();
+        if ((fault === "tail" && pages === 1) || (fault === "page" && pages === 2)) rows.push(marker("extra"));
+        return snapshot;
+      },
+    }, op, open, guard as (id: string, thread: Readonly<Open>) => boolean);
+    if (fault.startsWith("terminal")) assert.equal(generation, 2);
+    if (fault === "none") {
+      assert.deepEqual(seen, { ...open, turnId: "turn", marker: op });
+      assert.ok(pages >= 4);
+    } else assert.equal(seen, "unknown");
   });

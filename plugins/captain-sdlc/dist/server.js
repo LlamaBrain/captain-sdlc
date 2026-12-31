@@ -10690,37 +10690,37 @@ var require_dataType = __commonJS({
       DataType2[DataType2["Wrong"] = 1] = "Wrong";
     })(DataType || (exports.DataType = DataType = {}));
     function getSchemaTypes(schema) {
-      const types = getJSONTypes(schema.type);
-      const hasNull = types.includes("null");
+      const types2 = getJSONTypes(schema.type);
+      const hasNull = types2.includes("null");
       if (hasNull) {
         if (schema.nullable === false)
           throw new Error("type: null contradicts nullable: false");
       } else {
-        if (!types.length && schema.nullable !== void 0) {
+        if (!types2.length && schema.nullable !== void 0) {
           throw new Error('"nullable" cannot be used without "type"');
         }
         if (schema.nullable === true)
-          types.push("null");
+          types2.push("null");
       }
-      return types;
+      return types2;
     }
     exports.getSchemaTypes = getSchemaTypes;
     function getJSONTypes(ts) {
-      const types = Array.isArray(ts) ? ts : ts ? [ts] : [];
-      if (types.every(rules_1.isJSONType))
-        return types;
-      throw new Error("type must be JSONType or JSONType[]: " + types.join(","));
+      const types2 = Array.isArray(ts) ? ts : ts ? [ts] : [];
+      if (types2.every(rules_1.isJSONType))
+        return types2;
+      throw new Error("type must be JSONType or JSONType[]: " + types2.join(","));
     }
     exports.getJSONTypes = getJSONTypes;
-    function coerceAndCheckDataType(it, types) {
+    function coerceAndCheckDataType(it, types2) {
       const { gen, data, opts } = it;
-      const coerceTo = coerceToTypes(types, opts.coerceTypes);
-      const checkTypes = types.length > 0 && !(coerceTo.length === 0 && types.length === 1 && (0, applicability_1.schemaHasRulesForType)(it, types[0]));
+      const coerceTo = coerceToTypes(types2, opts.coerceTypes);
+      const checkTypes = types2.length > 0 && !(coerceTo.length === 0 && types2.length === 1 && (0, applicability_1.schemaHasRulesForType)(it, types2[0]));
       if (checkTypes) {
-        const wrongType = checkDataTypes(types, data, opts.strictNumbers, DataType.Wrong);
+        const wrongType = checkDataTypes(types2, data, opts.strictNumbers, DataType.Wrong);
         gen.if(wrongType, () => {
           if (coerceTo.length)
-            coerceData(it, types, coerceTo);
+            coerceData(it, types2, coerceTo);
           else
             reportTypeError(it);
         });
@@ -10729,15 +10729,15 @@ var require_dataType = __commonJS({
     }
     exports.coerceAndCheckDataType = coerceAndCheckDataType;
     var COERCIBLE = /* @__PURE__ */ new Set(["string", "number", "integer", "boolean", "null"]);
-    function coerceToTypes(types, coerceTypes) {
-      return coerceTypes ? types.filter((t) => COERCIBLE.has(t) || coerceTypes === "array" && t === "array") : [];
+    function coerceToTypes(types2, coerceTypes) {
+      return coerceTypes ? types2.filter((t) => COERCIBLE.has(t) || coerceTypes === "array" && t === "array") : [];
     }
-    function coerceData(it, types, coerceTo) {
+    function coerceData(it, types2, coerceTo) {
       const { gen, data, opts } = it;
       const dataType = gen.let("dataType", (0, codegen_1._)`typeof ${data}`);
       const coerced = gen.let("coerced", (0, codegen_1._)`undefined`);
       if (opts.coerceTypes === "array") {
-        gen.if((0, codegen_1._)`${dataType} == 'object' && Array.isArray(${data}) && ${data}.length == 1`, () => gen.assign(data, (0, codegen_1._)`${data}[0]`).assign(dataType, (0, codegen_1._)`typeof ${data}`).if(checkDataTypes(types, data, opts.strictNumbers), () => gen.assign(coerced, data)));
+        gen.if((0, codegen_1._)`${dataType} == 'object' && Array.isArray(${data}) && ${data}.length == 1`, () => gen.assign(data, (0, codegen_1._)`${data}[0]`).assign(dataType, (0, codegen_1._)`typeof ${data}`).if(checkDataTypes(types2, data, opts.strictNumbers), () => gen.assign(coerced, data)));
       }
       gen.if((0, codegen_1._)`${coerced} !== undefined`);
       for (const t of coerceTo) {
@@ -10813,19 +10813,19 @@ var require_dataType = __commonJS({
         return checkDataType(dataTypes[0], data, strictNums, correct);
       }
       let cond;
-      const types = (0, util_1.toHash)(dataTypes);
-      if (types.array && types.object) {
+      const types2 = (0, util_1.toHash)(dataTypes);
+      if (types2.array && types2.object) {
         const notObj = (0, codegen_1._)`typeof ${data} != "object"`;
-        cond = types.null ? notObj : (0, codegen_1._)`!${data} || ${notObj}`;
-        delete types.null;
-        delete types.array;
-        delete types.object;
+        cond = types2.null ? notObj : (0, codegen_1._)`!${data} || ${notObj}`;
+        delete types2.null;
+        delete types2.array;
+        delete types2.object;
       } else {
         cond = codegen_1.nil;
       }
-      if (types.number)
-        delete types.integer;
-      for (const t in types)
+      if (types2.number)
+        delete types2.integer;
+      for (const t in types2)
         cond = (0, codegen_1.and)(cond, checkDataType(t, data, strictNums, correct));
       return cond;
     }
@@ -11630,9 +11630,9 @@ var require_validate = __commonJS({
     function typeAndKeywords(it, errsCount) {
       if (it.opts.jtd)
         return schemaKeywords(it, [], false, errsCount);
-      const types = (0, dataType_1.getSchemaTypes)(it.schema);
-      const checkedTypes = (0, dataType_1.coerceAndCheckDataType)(it, types);
-      schemaKeywords(it, types, !checkedTypes, errsCount);
+      const types2 = (0, dataType_1.getSchemaTypes)(it.schema);
+      const checkedTypes = (0, dataType_1.coerceAndCheckDataType)(it, types2);
+      schemaKeywords(it, types2, !checkedTypes, errsCount);
     }
     function checkRefsAndKeywords(it) {
       const { schema, errSchemaPath, opts, self } = it;
@@ -11682,7 +11682,7 @@ var require_validate = __commonJS({
       if (items instanceof codegen_1.Name)
         gen.assign((0, codegen_1._)`${evaluated}.items`, items);
     }
-    function schemaKeywords(it, types, typeErrors, errsCount) {
+    function schemaKeywords(it, types2, typeErrors, errsCount) {
       const { gen, schema, data, allErrors, opts, self } = it;
       const { RULES } = self;
       if (schema.$ref && (opts.ignoreKeywordsWithRef || !(0, util_1.schemaHasRulesButRef)(schema, RULES))) {
@@ -11690,7 +11690,7 @@ var require_validate = __commonJS({
         return;
       }
       if (!opts.jtd)
-        checkStrictTypes(it, types);
+        checkStrictTypes(it, types2);
       gen.block(() => {
         for (const group2 of RULES.rules)
           groupKeywords(group2);
@@ -11702,7 +11702,7 @@ var require_validate = __commonJS({
         if (group2.type) {
           gen.if((0, dataType_2.checkDataType)(group2.type, data, opts.strictNumbers));
           iterateKeywords(it, group2);
-          if (types.length === 1 && types[0] === group2.type && typeErrors) {
+          if (types2.length === 1 && types2[0] === group2.type && typeErrors) {
             gen.else();
             (0, dataType_2.reportTypeError)(it);
           }
@@ -11726,27 +11726,27 @@ var require_validate = __commonJS({
         }
       });
     }
-    function checkStrictTypes(it, types) {
+    function checkStrictTypes(it, types2) {
       if (it.schemaEnv.meta || !it.opts.strictTypes)
         return;
-      checkContextTypes(it, types);
+      checkContextTypes(it, types2);
       if (!it.opts.allowUnionTypes)
-        checkMultipleTypes(it, types);
+        checkMultipleTypes(it, types2);
       checkKeywordTypes(it, it.dataTypes);
     }
-    function checkContextTypes(it, types) {
-      if (!types.length)
+    function checkContextTypes(it, types2) {
+      if (!types2.length)
         return;
       if (!it.dataTypes.length) {
-        it.dataTypes = types;
+        it.dataTypes = types2;
         return;
       }
-      types.forEach((t) => {
+      types2.forEach((t) => {
         if (!includesType(it.dataTypes, t)) {
           strictTypesError(it, `type "${t}" not allowed by context "${it.dataTypes.join(",")}"`);
         }
       });
-      narrowSchemaTypes(it, types);
+      narrowSchemaTypes(it, types2);
     }
     function checkMultipleTypes(it, ts) {
       if (ts.length > 1 && !(ts.length === 2 && ts.includes("null"))) {
@@ -16386,7 +16386,7 @@ import { isDeepStrictEqual as equal2 } from "node:util";
 init_authority();
 init_workspace();
 import path25 from "node:path";
-import { isDeepStrictEqual as equal } from "node:util";
+import { isDeepStrictEqual as equal, types } from "node:util";
 async function prior(data, bucket6, id6) {
   try {
     return await readAuthorizedReadOnly(data, bucket6, id6);
@@ -16810,6 +16810,91 @@ async function connectDispatchReceiver(data, store, connection, signal) {
     await putAuthorizedOnceExact(data, "dispatch-effects", offer.operationId, effect);
     live.delete(offer.requestId);
   };
+  const reserve = async (job, check2, held) => {
+    const { key: key8, scope, prompt } = selected;
+    const { requestId, intentId, generation: generation4 } = scope;
+    if (job.intentId !== intentId || job.generation !== generation4 || !equal2(job.paths, scope.paths))
+      throw Error("Admission no longer matches receiver scope");
+    live.set(requestId, uncertain);
+    if (!selected.grant) {
+      const fresh2 = connection.fresh;
+      if (!fresh2 || !held || !("worktree" in scope)) throw Error("Missing fresh receiver");
+      const parent = await store.readRuntimeCompatibleRun(key8.activeIntentId);
+      const reserved3 = await bindFresh(data, fresh2, scope, key8.sessionId, job.operationId, parent.commonGitDir, async () => {
+        await check2();
+        if (!await parentMatches(data, store, key8) || await current(data, key8) !== prompt || disconnected2())
+          throw Error("Parent or instruction changed before fresh delivery");
+        await held();
+      });
+      if (reserved3 !== "reserved") {
+        live.set(requestId, { state: "waiting", reason: reserved3 });
+        return reserved3;
+      }
+      selected.grant = structuredClone(await connection.grant(requestId));
+    }
+    const { grant } = selected;
+    if (!grant || grant.requestId !== requestId) throw Error("Missing receiver grant");
+    const { runId, sessionId, turnId } = grant;
+    if (grant.intentId !== intentId || grant.generation !== generation4 || !equal2(job.paths, grant.paths))
+      throw Error("Admission no longer matches receiver grant");
+    const operationId = job.operationId;
+    const offer = {
+      operationId,
+      requestId,
+      intentId,
+      runId,
+      sessionId,
+      turnId,
+      expectedRevision: grant.revision,
+      generation: generation4,
+      binding: hash6(grant)
+    };
+    const fence = async () => {
+      await check2();
+      await guard();
+      if (held) await held();
+    };
+    live.set(requestId, uncertain);
+    await guard();
+    const fresh = await pendingFresh(data, requestId);
+    if (disconnected2()) throw Error("Controller disconnected");
+    if (Boolean(held) !== Boolean(fresh) || fresh && fresh.operationId !== operationId) throw Error("Unrelated reservation");
+    const reserved2 = fresh ? "reserved" : await connection.reserveOnce(structuredClone(offer), fence);
+    if (reserved2 !== "reserved") {
+      live.set(requestId, { state: "waiting", reason: reserved2 });
+      return reserved2;
+    }
+    await fence();
+    await putAuthorizedOnceExact(data, "dispatch-offers", operationId, offer);
+    const prior2 = await journal(data, store, key8);
+    if (!prior2 || !equal2(prior2.offer, offer)) throw Error("Receiver reservation changed");
+    if (!prior2.ack) {
+      await fence();
+      live.set(requestId, { state: "offered", operationId });
+      const response = await connection.accept(structuredClone(offer), fence);
+      if (!response) throw Error("Offer awaiting recipient");
+      if (!equal2(response, offer)) {
+        live.set(requestId, uncertain);
+        throw Error("Unbound acceptance");
+      }
+      await fence();
+      await putAuthorizedOnceExact(data, "dispatch-acceptances", operationId, acceptance(offer));
+    }
+    await fence();
+    live.set(requestId, uncertain);
+    let checked = false;
+    const effect = await connection.performOnce(structuredClone(offer), async () => {
+      await fence();
+      checked = true;
+    });
+    if (!effect) {
+      live.set(requestId, { state: "accepted", operationId });
+      throw Error("Awaiting first work");
+    }
+    if (!checked) throw Error("Receiver skipped the final fence");
+    await prove(offer, effect);
+    return "started";
+  };
   const host2 = {
     subscribe: (wake) => connection.subscribe?.(wake) ?? (() => {
     }),
@@ -16832,7 +16917,7 @@ async function connectDispatchReceiver(data, store, connection, signal) {
       }
       const parent = await store.readRuntimeCompatibleRun(key8.activeIntentId);
       if (scope.requestId !== id6 || scope.action !== "record_red" || scope.role !== "tester" || !scope.intentId || scope.intentId === key8.activeIntentId || !scope.generation || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(scope.head) || !sameRoot(scope.projectRoot, key8.projectRoot) || !path27.isAbsolute(scope.worktree) || sameRoot(scope.worktree, parent.worktreePath) || !sameRoot(path27.dirname(scope.worktree), path27.join(path27.dirname(parent.commonGitDir), ".captain-sdlc", "worktrees"))) return;
-      if (!await fresh.restricted()) {
+      if (!fresh.withExclusive || !await fresh.restricted()) {
         live.set(id6, { state: "waiting", reason: "restricted_host_required" });
         return;
       }
@@ -16877,87 +16962,18 @@ async function connectDispatchReceiver(data, store, connection, signal) {
       return "started";
     },
     async reserveOnce(job, check2) {
-      const { key: key8, scope, prompt } = selected;
-      const { requestId, intentId, generation: generation4 } = scope;
-      if (job.intentId !== intentId || job.generation !== generation4 || !equal2(job.paths, scope.paths))
-        throw Error("Admission no longer matches receiver scope");
-      live.set(requestId, uncertain);
-      if (!selected.grant) {
-        const fresh2 = connection.fresh;
-        if (!fresh2 || !("worktree" in scope)) throw Error("Missing fresh receiver");
-        const parent = await store.readRuntimeCompatibleRun(key8.activeIntentId);
-        const reserved3 = await bindFresh(data, fresh2, scope, key8.sessionId, job.operationId, parent.commonGitDir, async () => {
-          await check2();
-          if (!await parentMatches(data, store, key8) || await current(data, key8) !== prompt || disconnected2())
-            throw Error("Parent or instruction changed before fresh delivery");
-        });
-        if (reserved3 !== "reserved") {
-          live.set(requestId, { state: "waiting", reason: reserved3 });
-          return reserved3;
-        }
-        selected.grant = structuredClone(await connection.grant(requestId));
-      }
-      const { grant } = selected;
-      if (!grant || grant.requestId !== requestId) throw Error("Missing receiver grant");
-      const { runId, sessionId, turnId } = grant;
-      if (grant.intentId !== intentId || grant.generation !== generation4 || !equal2(job.paths, grant.paths))
-        throw Error("Admission no longer matches receiver grant");
-      const operationId = job.operationId;
-      const offer = {
-        operationId,
-        requestId,
-        intentId,
-        runId,
-        sessionId,
-        turnId,
-        expectedRevision: grant.revision,
-        generation: generation4,
-        binding: hash6(grant)
-      };
-      const fence = async () => {
-        await check2();
-        await guard();
-      };
-      live.set(requestId, uncertain);
-      await guard();
-      const fresh = await pendingFresh(data, requestId);
-      if (disconnected2()) throw Error("Controller disconnected");
-      if (fresh && fresh.operationId !== operationId) throw Error("Unrelated reservation");
-      const reserved2 = fresh ? "reserved" : await connection.reserveOnce(structuredClone(offer), fence);
-      if (reserved2 !== "reserved") {
-        live.set(requestId, { state: "waiting", reason: reserved2 });
-        return reserved2;
-      }
-      await fence();
-      await putAuthorizedOnceExact(data, "dispatch-offers", operationId, offer);
-      const prior2 = await journal(data, store, key8);
-      if (!prior2 || !equal2(prior2.offer, offer)) throw Error("Receiver reservation changed");
-      if (!prior2.ack) {
+      const { scope, grant } = selected;
+      if (grant && !await pendingFresh(data, scope.requestId)) return reserve(job, check2);
+      const fresh = connection.fresh;
+      if (!fresh?.withExclusive) throw Error("Fresh host writer exclusion required");
+      return fresh.withExclusive(job.operationId, async (held) => {
+        const fence = async () => {
+          await held();
+          if (disconnected2()) throw Error("Fresh host disconnected");
+        };
         await fence();
-        live.set(requestId, { state: "offered", operationId });
-        const response = await connection.accept(structuredClone(offer), fence);
-        if (!response) throw Error("Offer awaiting recipient");
-        if (!equal2(response, offer)) {
-          live.set(requestId, uncertain);
-          throw Error("Unbound acceptance");
-        }
-        await fence();
-        await putAuthorizedOnceExact(data, "dispatch-acceptances", operationId, acceptance(offer));
-      }
-      await fence();
-      live.set(requestId, uncertain);
-      let checked = false;
-      const effect = await connection.performOnce(structuredClone(offer), async () => {
-        await fence();
-        checked = true;
+        return reserve(job, check2, fence);
       });
-      if (!effect) {
-        live.set(requestId, { state: "accepted", operationId });
-        throw Error("Awaiting first work");
-      }
-      if (!checked) throw Error("Receiver skipped the final fence");
-      await prove(offer, effect);
-      return "started";
     }
   };
   const observer = await observeDispatchRequests(data, host2);
@@ -19768,9 +19784,9 @@ var ZodUnion = class extends ZodType {
     return this._def.options;
   }
 };
-ZodUnion.create = (types, params) => {
+ZodUnion.create = (types2, params) => {
   return new ZodUnion({
-    options: types,
+    options: types2,
     typeName: ZodFirstPartyTypeKind.ZodUnion,
     ...processCreateParams(params)
   });
@@ -29987,15 +30003,15 @@ function parseUnionDef(def, refs) {
     return asAnyOf(def, refs);
   const options2 = def.options instanceof Map ? Array.from(def.options.values()) : def.options;
   if (options2.every((x) => x._def.typeName in primitiveMappings && (!x._def.checks || !x._def.checks.length))) {
-    const types = options2.reduce((types2, x) => {
+    const types2 = options2.reduce((types3, x) => {
       const type = primitiveMappings[x._def.typeName];
-      return type && !types2.includes(type) ? [...types2, type] : types2;
+      return type && !types3.includes(type) ? [...types3, type] : types3;
     }, []);
     return {
-      type: types.length > 1 ? types : types[0]
+      type: types2.length > 1 ? types2 : types2[0]
     };
   } else if (options2.every((x) => x._def.typeName === "ZodLiteral" && !x.description)) {
-    const types = options2.reduce((acc, x) => {
+    const types2 = options2.reduce((acc, x) => {
       const type = typeof x._def.value;
       switch (type) {
         case "string":
@@ -30014,8 +30030,8 @@ function parseUnionDef(def, refs) {
           return acc;
       }
     }, []);
-    if (types.length === options2.length) {
-      const uniqueTypes = types.filter((x, i, a) => a.indexOf(x) === i);
+    if (types2.length === options2.length) {
+      const uniqueTypes = types2.filter((x, i, a) => a.indexOf(x) === i);
       return {
         type: uniqueTypes.length > 1 ? uniqueTypes : uniqueTypes[0],
         enum: options2.reduce((acc, x) => {
@@ -47744,7 +47760,7 @@ async function startCaptainMcp(dispatchHost) {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.28.0" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.28.1" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

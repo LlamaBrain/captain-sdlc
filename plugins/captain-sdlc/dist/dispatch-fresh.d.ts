@@ -27,6 +27,7 @@ type Fence = () => Promise<void>;
 export type FreshConnection = {
     select(requestId: string): Promise<FreshPlan | undefined>;
     restricted(): Promise<boolean>;
+    withExclusive<T>(id: string, action: (held: Fence) => Promise<T>): Promise<T>;
     reserveOnce(id: string, fence: Fence): Promise<"reserved" | "overlap" | "capacity">;
     observe(id: string): Promise<Open | Delivered | undefined | "unknown">;
     startOnce(id: string, args: {
@@ -49,7 +50,7 @@ type Reader = {
     identity(): Promise<ProcessIdentity>;
     call(method: "thread/read" | "thread/turns/list" | "thread/items/list", args: Record<string, unknown>): Promise<any>;
 };
-export declare function reconcileFreshDelivery(client: Reader, id: string, open: Open): Promise<Delivered | "unknown">;
+export declare function reconcileFreshDelivery(client: Reader, id: string, open: Open, ownsExclusive: (id: string, thread: Readonly<Open>) => boolean): Promise<Delivered | "unknown">;
 export declare function pendingFresh(data: string, requestId: string): Promise<{
     plan: FreshPlan;
     operationId: string;
