@@ -1,10 +1,20 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { git, commitAtomic } from "../src/workspace.js";
 import { createGitHubHostTransport } from "../src/github-host-transport.js";
+
+test("draft test sources end with one line break for Merge Prep", async () => {
+  const directory = new URL(".", import.meta.url);
+  const files = (await readdir(directory)).filter(name => name.startsWith("draft-") && name.endsWith(".test.ts"));
+  assert.ok(files.includes("draft-child.test.ts"));
+  for (const file of files) {
+    const source = await readFile(new URL(file, directory), "utf8");
+    assert.ok(/\S\r?\n$/.test(source), file + " must end with one line break and no trailing whitespace");
+  }
+});
 
 const repository = { id: 19, fullName: "Fixture/game" };
 const input = { repository, sourceRef: "refs/heads/task", targetRef: "refs/heads/dev", sourceHead: "a".repeat(40),

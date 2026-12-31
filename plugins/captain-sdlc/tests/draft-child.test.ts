@@ -87,4 +87,3 @@ test("signed integration candidate strips draft suppression and requires a fresh
   assert.equal(state.calls, 1);
   assert.doesNotMatch(state.message, /\[skip ci\]/i);
 });
-
