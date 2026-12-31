@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { putAuthorizedOnceExact, readAuthorizedLeaseSnapshotReadOnly, readAuthorizedReadOnly as read } from "./authority.js";
+import { bindFresh, boundFresh, checkFreshHead, pendingFresh, type FreshConnection, type FreshPlan } from "./dispatch-fresh.js";
 import * as admission from "./dispatch-admission.js";
 import type { AdmissionView, DispatchHost } from "./dispatch-admission.js";
 import type { LifecycleStore, Run } from "./lifecycle.js";
@@ -28,6 +29,7 @@ type Fence = () => Promise<void>;
 // RPC for registration, assignment or receipt submission. Each method acts on the same
 // authenticated recipient. Observe current claims excluding this operation's own reservation.
 export type ReceiverConnection = {
+  fresh?: FreshConnection;
   grant(requestId: string): Promise<Grant | undefined>;
   inspect(requestId: string): Promise<AdmissionView>;
   // Atomic across observers. Replays must reuse the reservation and budget by operation ID.
@@ -167,15 +169,22 @@ export async function dispatchStatus(data: string, store: LifecycleStore, query:
 
 // observeDispatchRequests serializes selection and admission. Keep the active selection
 // connection-local. Neither the originating text nor a caller-supplied session is a grant.
-export async function connectDispatchReceiver(data: string, store: LifecycleStore, connection: ReceiverConnection) {
+export async function connectDispatchReceiver(data: string, store: LifecycleStore, connection: ReceiverConnection, signal?: AbortSignal) {
   const live = new Map<string, Status>();
   let closed = false;
-  let selected: { key: Request; prompt: string; grant: Grant };
+  const disconnected = () => closed || signal?.aborted;
+  let selected: { key: Request; prompt: string; scope: Grant | FreshPlan; grant?: Grant };
   const guard = async () => {
     const { key, grant, prompt } = selected;
-    if (closed || !equal(grant, await connection.grant(grant.requestId)) ||
+    if (disconnected() || !grant || !equal(grant, await connection.grant(grant.requestId)) ||
         !await authorized(data, store, key, grant, prompt)) throw Error("Receiver assignment changed");
     const b = await store.readRuntimeCompatibleRun(grant.intentId);
+    const pending = await pendingFresh(data, grant.requestId);
+    if (pending) {
+      if (!connection.fresh) throw Error("Original receiver required");
+      await boundFresh(data, connection.fresh, pending.plan, pending.operationId, grant, b.worktreePath);
+      await checkFreshHead(pending.plan, b.commonGitDir);
+    }
     const permit = await store.permitFor(grant.sessionId, grant.turnId);
     if (b.revision !== grant.revision || b.phase !== "tdd_red" || b.status !== "running" || b.mutationOperation ||
         !permit?.activated || permit.runRevision !== grant.revision || permit.intentId !== grant.intentId ||
@@ -184,7 +193,7 @@ export async function connectDispatchReceiver(data: string, store: LifecycleStor
         permit.sessionLeaseId !== b.sessionLeaseId || permit.sessionLeaseToken !== b.sessionLeaseToken ||
         permit.phase !== b.phase || !sameRoot(permit.worktreePath, b.worktreePath))
       throw Error("Receiver no longer owns the exact ticket");
-    if (closed || await current(data, key) !== prompt) throw Error("Instruction changed before dispatch");
+    if (await current(data, key) !== prompt || disconnected()) throw Error("Instruction changed before dispatch");
   };
   const prove = async (offer: Offer, effect: Effect) => {
     if (!await verified(data, store, offer, effect)) {
@@ -200,18 +209,31 @@ export async function connectDispatchReceiver(data: string, store: LifecycleStor
     async resolve({ prompt, ...key }) {
       const id = idOf(key);
       live.set(id, unverified);
-      if (!prompt || await current(data, key) !== prompt || !await parentMatches(data, store, key)) return;
+      if (!prompt || await current(data, key) !== prompt || !await parentMatches(data, store, key) || disconnected()) return;
       const grant = structuredClone(await connection.grant(id));
-      if (!grant) { live.set(id, { state: "waiting", reason: "assignment_required" }); return; }
-      if (!await authorized(data, store, key, grant, prompt)) return;
-      selected = { key, prompt, grant };
-      return grant.intentId;
+      if (grant) {
+        if (!await authorized(data, store, key, grant, prompt)) return;
+        selected = { key, prompt, scope: grant, grant };
+        return grant.intentId;
+      }
+      const fresh = connection.fresh;
+      const scope = structuredClone(await fresh?.select(id));
+      if (!fresh || !scope) { live.set(id, { state: "waiting", reason: "assignment_required" }); return; }
+      const parent = await store.readRuntimeCompatibleRun(key.activeIntentId);
+      if (scope.requestId !== id || scope.action !== "record_red" || scope.role !== "tester" ||
+          !scope.intentId || scope.intentId === key.activeIntentId || !scope.generation ||
+          !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(scope.head) || !sameRoot(scope.projectRoot, key.projectRoot) ||
+          !path.isAbsolute(scope.worktree) || sameRoot(scope.worktree, parent.worktreePath) ||
+          !sameRoot(path.dirname(scope.worktree), path.join(path.dirname(parent.commonGitDir), ".captain-sdlc", "worktrees"))) return;
+      if (!await fresh.restricted()) { live.set(id, { state: "waiting", reason: "restricted_host_required" }); return; }
+      selected = { key, prompt, scope };
+      return scope.intentId;
     },
     async inspect(receipt) {
-      const { grant } = selected;
-      if (receipt.id !== grant.receiptId) throw Error("Receiver receipt mismatch");
+      const { scope: grant } = selected;
+      if (receipt.id !== grant.receiptId || receipt.scopeSha256 !== grant.scopeSha256) throw Error("Receiver receipt mismatch");
       const view = structuredClone(await connection.inspect(grant.requestId));
-      if (view.generation !== grant.generation || view.activeIntentId !== selected.key.activeIntentId ||
+      if (disconnected() || view.generation !== grant.generation || view.activeIntentId !== selected.key.activeIntentId ||
           view.activeRunId !== selected.key.runId || view.parts.length !== 1 ||
           !equal(view.parts[0].paths, grant.paths) || view.disposition !== "add")
         throw Error("Reservation outside approved receiver scope");
@@ -229,8 +251,8 @@ export async function connectDispatchReceiver(data: string, store: LifecycleStor
       const prior = await journal(data, store, key);
       if (!prior) return "absent";
       const { offer, ack, effect } = prior;
-      if (offer.operationId !== id || hash(grant) !== offer.binding) {
-        live.set(grant.requestId, unverified);
+      if (!grant || offer.operationId !== id || hash(grant) !== offer.binding) {
+        live.set(idOf(key), unverified);
         return "unknown";
       }
       if (effect) return "started";
@@ -244,9 +266,27 @@ export async function connectDispatchReceiver(data: string, store: LifecycleStor
       return "started";
     },
     async reserveOnce(job, check) {
-      const { key, grant } = selected;
-      const { requestId, intentId, runId, sessionId, turnId, generation } = grant;
-      if (job.intentId !== intentId || job.generation !== generation || !equal(job.paths, grant.paths))
+      const { key, scope, prompt } = selected;
+      const { requestId, intentId, generation } = scope;
+      if (job.intentId !== intentId || job.generation !== generation || !equal(job.paths, scope.paths))
+        throw Error("Admission no longer matches receiver scope");
+      live.set(requestId, uncertain);
+      if (!selected.grant) {
+        const fresh = connection.fresh;
+        if (!fresh || !("worktree" in scope)) throw Error("Missing fresh receiver");
+        const parent = await store.readRuntimeCompatibleRun(key.activeIntentId);
+        const reserved = await bindFresh(data, fresh, scope, key.sessionId, job.operationId, parent.commonGitDir, async () => {
+          await check();
+          if (!await parentMatches(data, store, key) || await current(data, key) !== prompt || disconnected())
+            throw Error("Parent or instruction changed before fresh delivery");
+        });
+        if (reserved !== "reserved") { live.set(requestId, { state: "waiting", reason: reserved }); return reserved; }
+        selected.grant = structuredClone(await connection.grant(requestId));
+      }
+      const { grant } = selected;
+      if (!grant || grant.requestId !== requestId) throw Error("Missing receiver grant");
+      const { runId, sessionId, turnId } = grant;
+      if (grant.intentId !== intentId || grant.generation !== generation || !equal(job.paths, grant.paths))
         throw Error("Admission no longer matches receiver grant");
       const operationId = job.operationId;
       const offer: Offer = { operationId, requestId, intentId, runId, sessionId, turnId,
@@ -254,7 +294,10 @@ export async function connectDispatchReceiver(data: string, store: LifecycleStor
       const fence = async () => { await check(); await guard(); };
       live.set(requestId, uncertain);
       await guard();
-      const reserved = await connection.reserveOnce(structuredClone(offer), fence);
+      const fresh = await pendingFresh(data, requestId);
+      if (disconnected()) throw Error("Controller disconnected");
+      if (fresh && fresh.operationId !== operationId) throw Error("Unrelated reservation");
+      const reserved = fresh ? "reserved" : await connection.reserveOnce(structuredClone(offer), fence);
       if (reserved !== "reserved") { live.set(requestId, { state: "waiting", reason: reserved }); return reserved; }
       await fence();
       await putAuthorizedOnceExact(data, "dispatch-offers", operationId, offer);

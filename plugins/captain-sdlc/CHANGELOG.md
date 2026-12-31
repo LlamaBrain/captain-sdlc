@@ -4,6 +4,8 @@
 
 ### Added
 
+- Let a trusted host reserve a fresh tester for a signed request, verify its first restricted turn and reconcile interrupted delivery before running the test. The embedded receiver stops watching when its controller disconnects (v0.28.0).
+
 - Inspect signed dispatch status with `captain_dispatch_status`. Connected, preauthorized test recipients now distinguish offers, acceptance and verified ticket results across restarts (v0.27.0).
 
 - Queue signed requests made during active work and let a connected supervisor admit authorized, non-overlapping assignments (v0.26.0).

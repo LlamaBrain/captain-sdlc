@@ -1,3 +1,4 @@
+import { type FreshConnection } from "./dispatch-fresh.js";
 import type { AdmissionView } from "./dispatch-admission.js";
 import type { LifecycleStore } from "./lifecycle.js";
 type Query = {
@@ -43,6 +44,7 @@ type Effect = Offer & {
 };
 type Fence = () => Promise<void>;
 export type ReceiverConnection = {
+    fresh?: FreshConnection;
     grant(requestId: string): Promise<Grant | undefined>;
     inspect(requestId: string): Promise<AdmissionView>;
     reserveOnce(offer: Offer, fence: Fence): Promise<"reserved" | "overlap" | "capacity">;
@@ -53,7 +55,7 @@ export type ReceiverConnection = {
     onError?(error: unknown): void;
 };
 export declare function dispatchStatus(data: string, store: LifecycleStore, query: Query, live?: Status): Promise<Status>;
-export declare function connectDispatchReceiver(data: string, store: LifecycleStore, connection: ReceiverConnection): Promise<{
+export declare function connectDispatchReceiver(data: string, store: LifecycleStore, connection: ReceiverConnection, signal?: AbortSignal): Promise<{
     status: (query: Query) => Promise<Status>;
     close(): Promise<void>;
 }>;

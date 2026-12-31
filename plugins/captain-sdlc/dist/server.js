@@ -1588,7 +1588,7 @@ function requestsAdditionalWork(prompt) {
 }
 function classify(input, candidates, history) {
   const meaningful = candidates.map(cleanLine).filter(Boolean);
-  const prior = effective(history), original = history.find((receipt) => receipt.objectiveLines.length > 0);
+  const prior2 = effective(history), original = history.find((receipt) => receipt.objectiveLines.length > 0);
   const inherited = original ? {
     objectiveLines: original.objectiveLines,
     objectiveOriginalText: original.objectiveOriginalText,
@@ -1605,14 +1605,14 @@ function classify(input, candidates, history) {
   const continuing = meaningful.length === 1 && continuation.test(meaningful[0]);
   if (approval || continuing) {
     const targetMatches = input.targetBranch === void 0 || input.targetBranch === inherited.targetBranch;
-    if (original && targetMatches && (approval || prior?.decision === "expressed"))
+    if (original && targetMatches && (approval || prior2?.decision === "expressed"))
       return { decision: "expressed", basis: approval ? "explicit_approval" : "continuation", ...inherited };
     return { decision: "unclear", ...inherited };
   }
   const instruction = Boolean(shortImplementationScope(input.prompt)) || meaningful.some((line) => !discussion.test(line) && (direct.test(line) || conditionalAction.test(line)));
   const goal = input.requestKind === "goal" && meaningful.length > 0 && meaningful.every((line) => !discussion.test(line) && !/[?]\s*$/.test(line));
   if (instruction || goal) {
-    if (prior?.decision === "revoked") return { decision: "unclear", ...inherited };
+    if (prior2?.decision === "revoked") return { decision: "unclear", ...inherited };
     if (original) return { decision: "expressed", basis: "direct_instruction", ...inherited };
     return {
       decision: "expressed",
@@ -1785,11 +1785,166 @@ var init_user_request = __esm({
   }
 });
 
-// src/output-retention.ts
-import { lstat as lstat2, mkdir as mkdir2, readdir as readdir6, realpath as realpath3, rm, rmdir } from "node:fs/promises";
+// src/user-request-source.ts
+import { createHash as createHash8 } from "node:crypto";
 import path9 from "node:path";
+import { readdir as readdir6, stat } from "node:fs/promises";
+function assertSelectors(input) {
+  if (![input.projectRoot, input.sessionId, input.turnId].every((value) => typeof value === "string" && value.trim()))
+    throw new Error("User request source requires exact repository, session and turn selectors");
+}
+async function sourceBinding(input) {
+  assertSelectors(input);
+  await git(["rev-parse", "--show-toplevel"], input.projectRoot);
+  const commonGitDir = path9.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], input.projectRoot));
+  return bindingForRepository(commonGitDir, input);
+}
+function bindingForRepository(commonGitDir, input) {
+  const id6 = hash5({ commonGitDir: pathKey3(commonGitDir), source: "UserPromptSubmit", sessionId: input.sessionId, turnId: input.turnId });
+  return { id: id6, commonGitDir, source: "UserPromptSubmit", sessionId: input.sessionId, turnId: input.turnId };
+}
+function validateReceipt(receipt, binding3) {
+  if (receipt.schemaVersion !== 1 || receipt.id !== binding3.id || receipt.source !== binding3.source || receipt.sessionId !== binding3.sessionId || receipt.turnId !== binding3.turnId || pathKey3(receipt.commonGitDir) !== pathKey3(binding3.commonGitDir) || typeof receipt.originalText !== "string" || typeof receipt.recordedAt !== "string" || !Number.isFinite(Date.parse(receipt.recordedAt)) || receipt.requestKind !== void 0 && receipt.requestKind !== "instruction" && receipt.requestKind !== "goal")
+    throw new Error("User request source receipt has an invalid repository or caller binding");
+  return receipt;
+}
+async function readUserRequestSource(data, query) {
+  const binding3 = await sourceBinding(query);
+  if (query.sourceId !== void 0 && query.sourceId !== binding3.id)
+    throw new Error("User request source id does not match the exact repository, session and turn");
+  try {
+    await stat(path9.join(data, bucket2, binding3.id + ".json"));
+  } catch (error2) {
+    if (error2.code === "ENOENT") return void 0;
+    throw error2;
+  }
+  return validateReceipt(await readAuthorizedReadOnly(data, bucket2, binding3.id), binding3);
+}
+async function listing(data, category) {
+  return readdir6(path9.join(data, category)).catch((error2) => {
+    if (error2.code === "ENOENT") return [];
+    throw error2;
+  });
+}
+async function extent(data, group2) {
+  const count4 = async (category) => (await listing(data, category)).filter((name2) => name2.startsWith(group2 + "-") && name2.endsWith(".json")).length;
+  return Promise.all([count4(stream), count4(watermarks)]);
+}
+async function duringPublication(read) {
+  for (let delay7 = 8; ; delay7 *= 2) {
+    try {
+      const value = await read();
+      if (value !== void 0 || delay7 > 128) return value;
+    } catch (error2) {
+      if (delay7 > 128 || !(error2 instanceof PendingOrder) && error2.code !== "ENOENT") throw error2;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay7));
+  }
+}
+async function readStream(data, group2, repair) {
+  const [slots, marks] = await extent(data, group2);
+  const result = [];
+  const seen = /* @__PURE__ */ new Map();
+  for (let position = 1; position <= Math.max(slots, marks); position++) {
+    const slot = group2 + "-" + position;
+    const read = (category) => readAuthorizedReadOnly(data, category, slot).catch((error2) => {
+      if (error2.code === "ENOENT") return;
+      throw error2;
+    });
+    const [entry2, mark] = await Promise.all([read(stream), read(watermarks)]);
+    const value = entry2 ?? mark;
+    if (!value || value.group !== group2 || value.position !== position || !/^[a-f0-9]{64}$/.test(value.id) || entry2 && mark && hash5(entry2) !== hash5(mark)) throw new Error("Invalid instruction stream");
+    const first = seen.get(value.id);
+    if (value.repeatOf !== first?.position || first && (first.sourceId !== value.sourceId || first.turnId !== value.turnId))
+      throw new Error("Invalid instruction replay");
+    if (!entry2 || !mark) {
+      if (value.id !== repair) throw new PendingOrder("Incomplete instruction order");
+      await putAuthorizedOnceExact(data, entry2 ? watermarks : stream, slot, value);
+    }
+    if (!first) seen.set(value.id, value);
+    result.push(value);
+  }
+  return result;
+}
+async function readSupplement(data, parent, id6, expected) {
+  const receipt = await readAuthorizedReadOnly(data, supplements, id6);
+  const { id: recorded, recordedAt, instructionSequence, ...binding3 } = receipt;
+  if (expected !== void 0 && instructionSequence !== expected || recorded !== id6 || hash5(binding3) !== id6 || binding3.sourceId !== parent.id || binding3.sourceSha256 !== hash5(parent))
+    throw new Error("Supplement does not match the authenticated source and order");
+  if (instructionSequence !== void 0) {
+    const slot = await readAuthorizedReadOnly(data, order, parent.id + "-" + instructionSequence);
+    if (slot.id !== id6 || slot.parent !== parent.id || slot.instructionSequence !== instructionSequence)
+      throw new Error("Invalid parent instruction order");
+  }
+  return validateReceipt(receipt, { ...parent, id: id6 });
+}
+async function verifyPrefix(data, parent, count4) {
+  for (let n = 1; n <= count4; n++) {
+    const slot = await readAuthorizedReadOnly(data, order, parent.id + "-" + n);
+    await readSupplement(data, parent, slot.id, n);
+  }
+}
+async function readDispatchInstructions(data, source) {
+  return duringPublication(() => instructionSnapshot(data, source));
+}
+async function instructionSnapshot(data, source) {
+  const group2 = streamGroup(source);
+  const entries3 = await readStream(data, group2);
+  const parents = /* @__PURE__ */ new Map();
+  const messages = [];
+  for (const { id: id6, sourceId, turnId, repeatOf, prefix, holdOnly } of entries3) {
+    const binding3 = bindingForRepository(source.commonGitDir, { sessionId: source.sessionId, turnId });
+    if (binding3.id !== sourceId) throw new Error("Instruction source is outside its repository and session");
+    if (repeatOf !== void 0) {
+      const held = messages[repeatOf - 1];
+      if (!held || held.id !== id6 || !steersExistingWork(held.text)) throw new Error("Invalid repeated control");
+      messages.push(held);
+      continue;
+    }
+    let parent = parents.get(sourceId);
+    if (!parent) {
+      const receipt = await readAuthorizedReadOnly(data, bucket2, sourceId);
+      parent = { source: validateReceipt(receipt, binding3), count: prefix };
+      await verifyPrefix(data, parent.source, prefix);
+      parents.set(sourceId, parent);
+    }
+    const event = id6 === sourceId ? parent.source : await readSupplement(data, parent.source, id6, holdOnly ? void 0 : ++parent.count);
+    if (holdOnly && !steersExistingWork(event.originalText)) throw new Error("Invalid historical control");
+    messages.push({ id: id6, sourceId, text: event.originalText, holdOnly });
+  }
+  for (const name2 of await listing(data, order)) {
+    if (!name2.endsWith(".json")) continue;
+    const parent = parents.get(name2.slice(0, 64));
+    if (parent) parent.count--;
+  }
+  if ([...parents.values()].some((parent) => parent.count !== 0)) return;
+  if ((await extent(data, group2)).every((size) => size === entries3.length)) return messages;
+}
+var bucket2, pathKey3, hash5, supplements, order, stream, watermarks, streamGroup, PendingOrder;
+var init_user_request_source = __esm({
+  "src/user-request-source.ts"() {
+    "use strict";
+    init_authority();
+    init_workspace();
+    init_user_request();
+    bucket2 = "user-request-sources";
+    pathKey3 = (value) => process.platform === "win32" ? path9.resolve(value).toLowerCase() : path9.resolve(value);
+    hash5 = (value) => createHash8("sha256").update(JSON.stringify(value)).digest("hex");
+    supplements = "user-request-supplements";
+    order = "instruction-order";
+    stream = "dispatch-instruction-order";
+    watermarks = "dispatch-instruction-marks";
+    streamGroup = (source) => hash5([pathKey3(source.commonGitDir), source.sessionId]);
+    PendingOrder = class extends Error {
+    };
+  }
+});
+
+// src/output-retention.ts
+import { lstat as lstat2, mkdir as mkdir2, readdir as readdir7, realpath as realpath3, rm, rmdir } from "node:fs/promises";
+import path10 from "node:path";
 function outputRoot(value) {
-  if (typeof value !== "string" || !value || path9.isAbsolute(value) || !/^[A-Za-z0-9._/& -]+$/.test(value)) throw new Error("output retention root must use a safe repository-relative path");
+  if (typeof value !== "string" || !value || path10.isAbsolute(value) || !/^[A-Za-z0-9._/& -]+$/.test(value)) throw new Error("output retention root must use a safe repository-relative path");
   const relative2 = normalized(value), segments = relative2.split("/"), lower = segments.map((segment) => segment.toLowerCase());
   if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[. ]$/.test(segment)) || lower.some((segment) => protectedSegments.has(segment))) throw new Error("output retention root overlaps a protected metadata or worktree path");
   if (lower.includes(".captain-sdlc") && !(lower[0] === ".captain-sdlc" && lower[1] === "output" && lower.length >= 3)) throw new Error("output retention root overlaps protected Captain metadata");
@@ -1876,9 +2031,9 @@ function outputPathExcluded(relative2, policy, tracked) {
   return ![...tracked].some((file) => contains(relative2, file) || contains(file, relative2));
 }
 async function ancestors(root, target) {
-  const relative2 = path9.relative(root, target);
-  if (!relative2 || relative2.startsWith("..") || path9.isAbsolute(relative2)) throw new Error("output retention target escapes the worktree");
-  for (let cursor = target; ; cursor = path9.dirname(cursor)) {
+  const relative2 = path10.relative(root, target);
+  if (!relative2 || relative2.startsWith("..") || path10.isAbsolute(relative2)) throw new Error("output retention target escapes the worktree");
+  for (let cursor = target; ; cursor = path10.dirname(cursor)) {
     try {
       if ((await lstat2(cursor)).isSymbolicLink()) throw new Error("output retention crosses a reparse point or symlink");
     } catch (error2) {
@@ -1886,7 +2041,7 @@ async function ancestors(root, target) {
     }
     if (!samePath3(cursor, root)) {
       try {
-        await lstat2(path9.join(cursor, ".git"));
+        await lstat2(path10.join(cursor, ".git"));
         throw new Error("output retention crosses a nested repository");
       } catch (error2) {
         if (!["ENOENT", "ENOTDIR"].includes(error2.code)) throw error2;
@@ -1905,14 +2060,14 @@ async function prepareScopeOutputs(worktree, policy, scope, options2 = {}) {
   if (!policy.outputRetention) return summary;
   const retention = parseRetention(policy.outputRetention), roots = retention.roots[scope] ?? [];
   if (!roots.length) return summary;
-  const root = path9.resolve(worktree), actual = path9.resolve(await git(["rev-parse", "--show-toplevel"], root));
+  const root = path10.resolve(worktree), actual = path10.resolve(await git(["rev-parse", "--show-toplevel"], root));
   if (!samePath3(root, actual) || !samePath3(root, await realpath3(root))) throw new Error("output retention requires the real Git worktree root");
-  const registered = (await git(["worktree", "list", "--porcelain", "-z"], root)).split("\0").filter((entry2) => entry2.startsWith("worktree ")).map((entry2) => path9.resolve(entry2.slice(9)));
+  const registered = (await git(["worktree", "list", "--porcelain", "-z"], root)).split("\0").filter((entry2) => entry2.startsWith("worktree ")).map((entry2) => path10.resolve(entry2.slice(9)));
   const snapshot3 = await trackedSnapshot(root), tracked = snapshot3.files;
   const isTracked2 = (relative2) => [...tracked].some((file) => contains(file, relative2));
   const plans = [];
   for (const relative2 of roots) {
-    const absolute4 = path9.resolve(root, relative2);
+    const absolute4 = path10.resolve(root, relative2);
     await ancestors(root, absolute4);
     if (registered.some((other) => contains(absolute4, other))) throw new Error(`output retention root contains a registered worktree: ${relative2}`);
     const files = [], directories = [];
@@ -1929,9 +2084,9 @@ async function prepareScopeOutputs(worktree, policy, scope, options2 = {}) {
       if (info.isDirectory()) {
         if (target === absolute4) fileRoot = false;
         directories.push(target);
-        for (const entry2 of await readdir6(target, { withFileTypes: true })) {
+        for (const entry2 of await readdir7(target, { withFileTypes: true })) {
           if (entry2.name.toLowerCase() === ".git" || entry2.name.toLowerCase() === ".captain-sdlc") throw new Error("output retention tree contains a nested repository or Captain metadata");
-          await scan(path9.join(target, entry2.name));
+          await scan(path10.join(target, entry2.name));
         }
       } else if (info.isFile()) {
         if (target === absolute4) fileRoot = true;
@@ -1947,10 +2102,10 @@ async function prepareScopeOutputs(worktree, policy, scope, options2 = {}) {
   for (const plan of plans) {
     const current2 = await trackedSnapshot(root);
     if (current2.head !== snapshot3.head || current2.index !== snapshot3.index) throw new Error("output retention HEAD or index changed during preflight; preserve the new tracked state and retry under its owner");
-    const currentWorktrees = (await git(["worktree", "list", "--porcelain", "-z"], root)).split("\0").filter((entry2) => entry2.startsWith("worktree ")).map((entry2) => path9.resolve(entry2.slice(9)));
+    const currentWorktrees = (await git(["worktree", "list", "--porcelain", "-z"], root)).split("\0").filter((entry2) => entry2.startsWith("worktree ")).map((entry2) => path10.resolve(entry2.slice(9)));
     if (currentWorktrees.some((other) => contains(plan.absolute, other))) throw new Error("output retention root acquired a registered worktree during preflight");
     for (const file of plan.files) {
-      const relative2 = normalized(path9.relative(root, file));
+      const relative2 = normalized(path10.relative(root, file));
       if (isTracked2(relative2)) {
         summary.retainedTrackedFiles++;
         continue;
@@ -1973,7 +2128,7 @@ async function prepareScopeOutputs(worktree, policy, scope, options2 = {}) {
       }
     }
     await ancestors(root, plan.absolute);
-    await mkdir2(plan.fileRoot ? path9.dirname(plan.absolute) : plan.absolute, { recursive: true });
+    await mkdir2(plan.fileRoot ? path10.dirname(plan.absolute) : plan.absolute, { recursive: true });
     summary.roots.push(plan.relative);
   }
   return summary;
@@ -1993,15 +2148,15 @@ var init_output_retention = __esm({
     normalized = (value) => value.replaceAll("\\", "/");
     key3 = (value) => normalized(value).toLowerCase();
     contains = (parent, child) => key3(child) === key3(parent) || key3(child).startsWith(key3(parent).replace(/\/$/, "") + "/");
-    samePath3 = (left, right) => process.platform === "win32" ? path9.resolve(left).toLowerCase() === path9.resolve(right).toLowerCase() : path9.resolve(left) === path9.resolve(right);
+    samePath3 = (left, right) => process.platform === "win32" ? path10.resolve(left).toLowerCase() === path10.resolve(right).toLowerCase() : path10.resolve(left) === path10.resolve(right);
   }
 });
 
 // src/lifecycle-storage.ts
-import path10 from "node:path";
-import { createHash as createHash8 } from "node:crypto";
+import path11 from "node:path";
+import { createHash as createHash9 } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat as lstat3, readFile as readFile5, readdir as readdir7, realpath as realpath4 } from "node:fs/promises";
+import { lstat as lstat3, readFile as readFile5, readdir as readdir8, realpath as realpath4 } from "node:fs/promises";
 function captureRetainedReferencePaths(value) {
   if (value === void 0) return [];
   const reference = object(value);
@@ -2011,7 +2166,7 @@ function captureRetainedReferencePaths(value) {
   return [...new Set(reference.files.map(storageRelativePath))];
 }
 function storageRelativePath(value) {
-  if (typeof value !== "string" || !/^[A-Za-z0-9._/& -]+$/.test(value) || path10.isAbsolute(value) || value.split("/").some((segment) => !segment || /[. ]$/.test(segment) || [".git", ".agents", ".codex", "worktrees", ".worktrees"].includes(segment.toLowerCase()))) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9._/& -]+$/.test(value) || path11.isAbsolute(value) || value.split("/").some((segment) => !segment || /[. ]$/.test(segment) || [".git", ".agents", ".codex", "worktrees", ".worktrees"].includes(segment.toLowerCase()))) {
     throw new Error("Retained storage paths must be exact contained repository-relative paths.");
   }
   return value;
@@ -2058,13 +2213,13 @@ function captureRetainedStorage(value, retention, explicitOutputRoots, commands)
 }
 async function regularOutput(root, relative2) {
   storageRelativePath(relative2);
-  const target = path10.resolve(root, relative2);
-  for (let cursor = target; cursor !== root; cursor = path10.dirname(cursor)) {
+  const target = path11.resolve(root, relative2);
+  for (let cursor = target; cursor !== root; cursor = path11.dirname(cursor)) {
     const info2 = await lstat3(cursor);
-    if (info2.isSymbolicLink() || pathKey3(await realpath4(cursor)) !== pathKey3(cursor)) throw new Error("Producer output crosses a reparse point.");
+    if (info2.isSymbolicLink() || pathKey4(await realpath4(cursor)) !== pathKey4(cursor)) throw new Error("Producer output crosses a reparse point.");
     if (info2.isDirectory()) {
       try {
-        await lstat3(path10.join(cursor, ".git"));
+        await lstat3(path11.join(cursor, ".git"));
         throw new Error("Producer output crosses a nested Git checkout.");
       } catch (error2) {
         if (!missing(error2)) throw error2;
@@ -2086,11 +2241,11 @@ async function captureProducerOutputs(root, relativeManifest, roots) {
   const before = /* @__PURE__ */ new Set();
   const knownSlots = /* @__PURE__ */ new Map();
   const remember = (relative2) => {
-    before.add(pathKey3(relative2));
+    before.add(pathKey4(relative2));
     if (before.size > 4096) throw new Error("Producer inventory exceeds the bounded path count.");
   };
   async function snapshot3(relative2) {
-    const target = path10.join(root, relative2);
+    const target = path11.join(root, relative2);
     let info;
     try {
       info = await lstat3(target);
@@ -2099,8 +2254,8 @@ async function captureProducerOutputs(root, relativeManifest, roots) {
       throw error2;
     }
     remember(relative2);
-    if (!info.isDirectory() || info.isSymbolicLink() || pathKey3(await realpath4(target)) !== pathKey3(target)) return false;
-    const entries3 = await readdir7(target);
+    if (!info.isDirectory() || info.isSymbolicLink() || pathKey4(await realpath4(target)) !== pathKey4(target)) return false;
+    const entries3 = await readdir8(target);
     if (entries3.some((entry2) => entry2.toLowerCase() === ".git")) return false;
     for (const name2 of entries3) remember(`${relative2}/${name2}`);
     for (const name2 of entries3) await snapshot3(`${relative2}/${name2}`);
@@ -2114,10 +2269,10 @@ async function captureProducerOutputs(root, relativeManifest, roots) {
     storageRelativePath(relative2);
     const segments = relative2.split("/");
     for (let i = 1; i < segments.length; i++) {
-      const parent = path10.join(root, ...segments.slice(0, i));
+      const parent = path11.join(root, ...segments.slice(0, i));
       try {
         const info = await lstat3(parent);
-        if (!info.isDirectory() || info.isSymbolicLink() || pathKey3(await realpath4(parent)) !== pathKey3(parent)) {
+        if (!info.isDirectory() || info.isSymbolicLink() || pathKey4(await realpath4(parent)) !== pathKey4(parent)) {
           throw new Error("Producer output slot crosses an unverified path.");
         }
       } catch (error2) {
@@ -2125,7 +2280,7 @@ async function captureProducerOutputs(root, relativeManifest, roots) {
       }
     }
     const scanned = await snapshot3(relative2);
-    if (scanned !== false) knownSlots.set(pathKey3(relative2), scanned);
+    if (scanned !== false) knownSlots.set(pathKey4(relative2), scanned);
   }
   const priorManifest = await readProducerManifest(root, relativeManifest).catch((error2) => {
     if (!missing(error2)) throw error2;
@@ -2142,16 +2297,16 @@ async function captureProducerOutputs(root, relativeManifest, roots) {
     const outputs = [];
     const clones = [];
     for (const entry2 of declaredClones) {
-      const clone2 = object(entry2), relative2 = storageRelativePath(clone2.path), key8 = pathKey3(relative2);
-      const outputRoot2 = roots.find((slot) => pathKey3(slot) === pathKey3(path10.posix.dirname(relative2)));
-      if (!outputRoot2 || !/^[a-f0-9]{32}$/.test(path10.posix.basename(relative2)) || selected.has(key8) || typeof clone2.head !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(clone2.head) || /^0+$/.test(clone2.head)) {
+      const clone2 = object(entry2), relative2 = storageRelativePath(clone2.path), key8 = pathKey4(relative2);
+      const outputRoot2 = roots.find((slot) => pathKey4(slot) === pathKey4(path11.posix.dirname(relative2)));
+      if (!outputRoot2 || !/^[a-f0-9]{32}$/.test(path11.posix.basename(relative2)) || selected.has(key8) || typeof clone2.head !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(clone2.head) || /^0+$/.test(clone2.head)) {
         throw new Error("Producer clone requires a unique 32-hex directory directly in an approved output slot and an exact Git HEAD.");
       }
-      const beforeSlot = knownSlots.get(pathKey3(outputRoot2));
+      const beforeSlot = knownSlots.get(pathKey4(outputRoot2));
       if (beforeSlot === void 0 || before.has(key8)) {
         throw new Error(`Producer clone must be verified absent before the command: ${relative2}`);
       }
-      const afterSlot = await lstat3(path10.join(root, outputRoot2));
+      const afterSlot = await lstat3(path11.join(root, outputRoot2));
       if (!afterSlot.isDirectory() || afterSlot.isSymbolicLink() || beforeSlot && !sameDirectoryIdentity(beforeSlot, afterSlot)) {
         throw new Error(`Producer clone output slot changed during the command: ${outputRoot2}`);
       }
@@ -2159,14 +2314,14 @@ async function captureProducerOutputs(root, relativeManifest, roots) {
       clones.push({ path: relative2, head: clone2.head, outputRoot: outputRoot2 });
     }
     for (const entry2 of parsed.files) {
-      const relative2 = storageRelativePath(entry2), key8 = pathKey3(relative2);
-      if (!inOutputSlot(relative2, roots) || key8 === pathKey3(relativeManifest) || selected.has(key8) || clones.some((clone2) => key8.startsWith(pathKey3(clone2.path) + "/"))) {
+      const relative2 = storageRelativePath(entry2), key8 = pathKey4(relative2);
+      if (!inOutputSlot(relative2, roots) || key8 === pathKey4(relativeManifest) || selected.has(key8) || clones.some((clone2) => key8.startsWith(pathKey4(clone2.path) + "/"))) {
         throw new Error("Producer manifest contains an out-of-scope or duplicate path.");
       }
       selected.add(key8);
       if (before.has(key8)) continue;
       const { target, info } = await regularOutput(root, relative2);
-      const hash13 = createHash8("sha256");
+      const hash13 = createHash9("sha256");
       for await (const bytes of createReadStream(target)) hash13.update(bytes);
       const after = (await regularOutput(root, relative2)).info;
       if (after.ino !== info.ino || after.dev !== info.dev || after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
@@ -2192,12 +2347,12 @@ function retainedStorageOptions(run) {
   }
   return { budgetBytes: policy.budgetBytes, protectedPaths: [...paths], inventoryRoots: policy.inventoryRoots ?? [] };
 }
-var pathKey3, inOutputSlot, missing, sameDirectoryIdentity;
+var pathKey4, inOutputSlot, missing, sameDirectoryIdentity;
 var init_lifecycle_storage = __esm({
   "src/lifecycle-storage.ts"() {
     "use strict";
-    pathKey3 = (relative2) => process.platform === "win32" ? relative2.toLowerCase() : relative2;
-    inOutputSlot = (relative2, roots) => roots.some((root) => pathKey3(relative2) === pathKey3(root) || pathKey3(relative2).startsWith(pathKey3(root) + "/"));
+    pathKey4 = (relative2) => process.platform === "win32" ? relative2.toLowerCase() : relative2;
+    inOutputSlot = (relative2, roots) => roots.some((root) => pathKey4(relative2) === pathKey4(root) || pathKey4(relative2).startsWith(pathKey4(root) + "/"));
     missing = (error2) => error2?.code === "ENOENT";
     sameDirectoryIdentity = (a, b) => a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
   }
@@ -2212,21 +2367,21 @@ __export(worktree_storage_exports, {
   reserveWorktreeCreation: () => reserveWorktreeCreation,
   storageRegistrationId: () => storageRegistrationId
 });
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 import { lstat as lstat4, realpath as realpath5 } from "node:fs/promises";
-import path11 from "node:path";
+import path12 from "node:path";
 function storageRegistrationId(commonGitDir, worktreePath) {
-  return createHash9("sha256").update(`${keyPath(commonGitDir)}\0${keyPath(worktreePath)}`).digest("hex");
+  return createHash10("sha256").update(`${keyPath(commonGitDir)}\0${keyPath(worktreePath)}`).digest("hex");
 }
 function absolute(value, label3) {
-  if (typeof value !== "string" || !path11.isAbsolute(value) || value.includes("\0")) throw new Error(`worktree registration ${label3} must be absolute`);
-  return path11.resolve(value);
+  if (typeof value !== "string" || !path12.isAbsolute(value) || value.includes("\0")) throw new Error(`worktree registration ${label3} must be absolute`);
+  return path12.resolve(value);
 }
 function creation(value) {
   if (!value || value.schema_version !== 1 || typeof value.intent_id !== "string" || !/^[A-Za-z0-9_-]+$/.test(value.intent_id) || typeof value.branch !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value.branch) || !commit(value.base_head))
     throw new Error("worktree creation registration identity is invalid");
   const project_root = absolute(value.project_root, "project root"), common_git_dir = absolute(value.common_git_dir, "common Git directory"), worktree_path = absolute(value.worktree_path, "worktree path");
-  if (!samePath4(path11.dirname(worktree_path), path11.join(project_root, ".captain-sdlc", "worktrees")) || path11.basename(worktree_path) !== value.intent_id)
+  if (!samePath4(path12.dirname(worktree_path), path12.join(project_root, ".captain-sdlc", "worktrees")) || path12.basename(worktree_path) !== value.intent_id)
     throw new Error("worktree registration must name its exact canonical primary container child");
   const result = { schema_version: 1, intent_id: value.intent_id, project_root, common_git_dir, worktree_path, branch: value.branch, base_head: value.base_head };
   if (value.parent_worktree !== void 0) {
@@ -2234,14 +2389,14 @@ function creation(value) {
     if (!parent || typeof parent.registration_id !== "string" || !/^[0-9a-f]{64}$/.test(parent.registration_id) || typeof parent.branch !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(parent.branch) || !commit(parent.head) || parent.head !== result.base_head)
       throw new Error("worktree parent registration binding is invalid");
     const parentPath = absolute(parent.worktree_path, "parent path"), gitDir = absolute(parent.git_dir, "parent Git directory");
-    if (samePath4(parentPath, worktree_path) || !samePath4(path11.dirname(parentPath), path11.join(project_root, ".captain-sdlc", "worktrees")) || parent.registration_id !== storageRegistrationId(common_git_dir, parentPath) || !samePath4(path11.dirname(gitDir), path11.join(common_git_dir, "worktrees")))
+    if (samePath4(parentPath, worktree_path) || !samePath4(path12.dirname(parentPath), path12.join(project_root, ".captain-sdlc", "worktrees")) || parent.registration_id !== storageRegistrationId(common_git_dir, parentPath) || !samePath4(path12.dirname(gitDir), path12.join(common_git_dir, "worktrees")))
       throw new Error("worktree parent registration identity diverged");
     result.parent_worktree = { registration_id: parent.registration_id, worktree_path: parentPath, branch: parent.branch, git_dir: gitDir, head: parent.head };
   }
   return result;
 }
 async function optionalSigned(dataRoot, bucket6, id6) {
-  const file = path11.join(dataRoot, bucket6, id6 + ".json");
+  const file = path12.join(dataRoot, bucket6, id6 + ".json");
   try {
     const info = await lstat4(file);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error("worktree registration must be a regular signed file");
@@ -2259,13 +2414,13 @@ async function readWorktreeCreation(dataRoot, commonGitDir, worktreePath) {
   return value;
 }
 async function reserveWorktreeCreation(dataRoot, input) {
-  const value = creation(input), id6 = storageRegistrationId(value.common_git_dir, value.worktree_path), prior = await readWorktreeCreation(dataRoot, value.common_git_dir, value.worktree_path);
-  if (prior) {
-    if (!sameValue(prior, value)) throw new Error("worktree creation checkpoint differs from its original identity");
-    return prior;
+  const value = creation(input), id6 = storageRegistrationId(value.common_git_dir, value.worktree_path), prior2 = await readWorktreeCreation(dataRoot, value.common_git_dir, value.worktree_path);
+  if (prior2) {
+    if (!sameValue(prior2, value)) throw new Error("worktree creation checkpoint differs from its original identity");
+    return prior2;
   }
-  const dataRelative = path11.relative(value.worktree_path, path11.resolve(dataRoot));
-  if (!dataRelative || dataRelative !== ".." && !dataRelative.startsWith(`..${path11.sep}`) && !path11.isAbsolute(dataRelative)) throw new Error("worktree registration authority must survive outside the checkout");
+  const dataRelative = path12.relative(value.worktree_path, path12.resolve(dataRoot));
+  if (!dataRelative || dataRelative !== ".." && !dataRelative.startsWith(`..${path12.sep}`) && !path12.isAbsolute(dataRelative)) throw new Error("worktree registration authority must survive outside the checkout");
   if (!samePath4(await realpath5(value.project_root), value.project_root) || !samePath4(await realpath5(value.common_git_dir), value.common_git_dir)) throw new Error("worktree registration crosses a reparse point");
   try {
     await lstat4(value.worktree_path);
@@ -2276,16 +2431,16 @@ async function reserveWorktreeCreation(dataRoot, input) {
   return putAuthorizedOnceExact(dataRoot, "worktree-creations", id6, value);
 }
 async function completeWorktreeCreation(dataRoot, input, gitDir) {
-  const value = creation(input), prior = await readWorktreeCreation(dataRoot, value.common_git_dir, value.worktree_path), git_dir = absolute(gitDir, "linked Git directory");
-  if (!prior || !sameValue(prior, value) || !samePath4(path11.dirname(git_dir), path11.join(value.common_git_dir, "worktrees"))) throw new Error("worktree registration does not match its signed creation journal");
+  const value = creation(input), prior2 = await readWorktreeCreation(dataRoot, value.common_git_dir, value.worktree_path), git_dir = absolute(gitDir, "linked Git directory");
+  if (!prior2 || !sameValue(prior2, value) || !samePath4(path12.dirname(git_dir), path12.join(value.common_git_dir, "worktrees"))) throw new Error("worktree registration does not match its signed creation journal");
   const registration = { ...value, git_dir };
   return putAuthorizedOnceExact(dataRoot, "worktree-registrations", storageRegistrationId(value.common_git_dir, value.worktree_path), registration);
 }
 async function readWorktreeRegistration(dataRoot, commonGitDir, worktreePath) {
   const stored = await optionalSigned(dataRoot, "worktree-registrations", storageRegistrationId(commonGitDir, worktreePath));
   if (!stored) return void 0;
-  const value = creation(stored), prior = await readWorktreeCreation(dataRoot, commonGitDir, worktreePath), git_dir = absolute(stored.git_dir, "linked Git directory");
-  if (!samePath4(value.common_git_dir, commonGitDir) || !samePath4(value.worktree_path, worktreePath) || !prior || !sameValue(prior, value) || !samePath4(path11.dirname(git_dir), path11.join(value.common_git_dir, "worktrees"))) throw new Error("worktree registration binding diverged from its signed creation");
+  const value = creation(stored), prior2 = await readWorktreeCreation(dataRoot, commonGitDir, worktreePath), git_dir = absolute(stored.git_dir, "linked Git directory");
+  if (!samePath4(value.common_git_dir, commonGitDir) || !samePath4(value.worktree_path, worktreePath) || !prior2 || !sameValue(prior2, value) || !samePath4(path12.dirname(git_dir), path12.join(value.common_git_dir, "worktrees"))) throw new Error("worktree registration binding diverged from its signed creation");
   return { ...value, git_dir };
 }
 var keyPath, samePath4, sameValue, commit;
@@ -2293,7 +2448,7 @@ var init_worktree_storage = __esm({
   "src/worktree-storage.ts"() {
     "use strict";
     init_authority();
-    keyPath = (value) => process.platform === "win32" ? path11.resolve(value).toLowerCase() : path11.resolve(value);
+    keyPath = (value) => process.platform === "win32" ? path12.resolve(value).toLowerCase() : path12.resolve(value);
     samePath4 = (left, right) => keyPath(left) === keyPath(right);
     sameValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
     commit = (value) => typeof value === "string" && /^[0-9a-f]{40,64}$/i.test(value) && !/^0+$/.test(value);
@@ -2301,14 +2456,14 @@ var init_worktree_storage = __esm({
 });
 
 // src/documentation-scope.ts
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import { lstat as lstat5, readFile as readFile6 } from "node:fs/promises";
-import path12 from "node:path";
+import path13 from "node:path";
 function fail(reason) {
   throw new Error(`documentation scope: ${reason}`);
 }
 function safePath(value) {
-  if (typeof value !== "string" || !value || value.length > 2e3 || !/^[A-Za-z0-9_./ -]+$/.test(value) || value.split("/").some((part) => !part || part === "." || part === ".." || /[. ]$/.test(part)) || path12.isAbsolute(value)) fail("paths must be canonical repository-relative files");
+  if (typeof value !== "string" || !value || value.length > 2e3 || !/^[A-Za-z0-9_./ -]+$/.test(value) || value.split("/").some((part) => !part || part === "." || part === ".." || /[. ]$/.test(part)) || path13.isAbsolute(value)) fail("paths must be canonical repository-relative files");
   return value;
 }
 function documentationPath(relative2) {
@@ -2339,7 +2494,7 @@ async function regularFile(root, relative2, allowAbsent) {
   let missing7 = false;
   const parts2 = relative2.split("/");
   for (let index = 0; index <= parts2.length; index++) {
-    const target = path12.join(root, ...parts2.slice(0, index));
+    const target = path13.join(root, ...parts2.slice(0, index));
     let info;
     try {
       info = await lstat5(target);
@@ -2353,7 +2508,7 @@ async function regularFile(root, relative2, allowAbsent) {
     if (missing7 || info.isSymbolicLink() || (index < parts2.length ? !info.isDirectory() : !info.isFile())) fail(`${relative2} crosses a link or is not a regular file`);
     if (index === parts2.length && ((info.mode & 73) !== 0 || info.size > maxText)) fail(`${relative2} has executable mode or exceeds the text limit`);
   }
-  return missing7 ? null : text(await readFile6(path12.join(root, relative2), "utf8"), relative2);
+  return missing7 ? null : text(await readFile6(path13.join(root, relative2), "utf8"), relative2);
 }
 function list(raw) {
   const result = raw.split("\0").filter(Boolean);
@@ -2385,7 +2540,7 @@ async function ignoredInputs(run) {
   const excludes = [...run.policy.sourceManifestExcludes ?? [], ...run.policy.outputRetention?.roots.build ?? [], ".captain-proof", ".captain-sdlc/trace"];
   for (const relative2 of list(await gitRaw(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], run.worktreePath))) {
     if (relative2.split("/").some((part) => part.toLowerCase() === "node_modules") || excludes.some((root) => under(relative2, root))) continue;
-    const base = path12.posix.basename(relative2);
+    const base = path13.posix.basename(relative2);
     if (/\.(?:[cm]?[jt]sx?|cs|[ch](?:pp)?|java|py|rb|go|rs|ps1|sh|cmd|bat|exe|dll|so|dylib|csproj|props|targets|sln|ya?ml)$/i.test(base) || /^(?:\.[^/]+|package(?:-lock)?\.json|tsconfig[^/]*\.json|agents\.md|claude\.md|skill\.md)$/i.test(base)) fail(`ignored executable or control input is not authorized: ${relative2}`);
   }
 }
@@ -2413,7 +2568,7 @@ function versionOnly(relative2, previous, current2, pattern, oldVersion, nextVer
     }
     if (left.version !== oldVersion || right.version !== nextVersion) fail(`${relative2} root version is not canonical`);
     left.version = right.version = "<captain-version>";
-    if (path12.posix.basename(relative2) === "package-lock.json" && (left.packages?.[""] || right.packages?.[""])) {
+    if (path13.posix.basename(relative2) === "package-lock.json" && (left.packages?.[""] || right.packages?.[""])) {
       if (left.packages?.[""]?.version !== oldVersion || right.packages?.[""]?.version !== nextVersion) fail("package-lock own-package version is not canonical");
       left.packages[""].version = right.packages[""].version = "<captain-version>";
     }
@@ -2485,7 +2640,7 @@ async function assertDocumentationScope(run, candidate) {
       continue;
     }
     if (commit2?.changelog_files.includes(relative2)) {
-      if (!/\.(?:md|txt|rst)$/i.test(relative2) || /^(?:agents|claude|skill)\.md$/i.test(path12.posix.basename(relative2)) || relative2.split("/").some((part) => part.startsWith(".") || ["src", "scripts", "tools", "tests", "skills", "hooks", "node_modules"].includes(part.toLowerCase()))) fail(`${relative2} is not a non-executable changelog document`);
+      if (!/\.(?:md|txt|rst)$/i.test(relative2) || /^(?:agents|claude|skill)\.md$/i.test(path13.posix.basename(relative2)) || relative2.split("/").some((part) => part.startsWith(".") || ["src", "scripts", "tools", "tests", "skills", "hooks", "node_modules"].includes(part.toLowerCase()))) fail(`${relative2} is not a non-executable changelog document`);
       documentText(value, relative2);
       continue;
     }
@@ -2510,14 +2665,14 @@ var init_documentation_scope = __esm({
     init_workspace();
     maxText = 4 * 1024 * 1024;
     maxPaths = 1e4;
-    digest4 = (value) => createHash10("sha256").update(value).digest("hex");
+    digest4 = (value) => createHash11("sha256").update(value).digest("hex");
     under = (file, root) => file.toLowerCase() === root.toLowerCase() || file.toLowerCase().startsWith(root.toLowerCase().replace(/\/$/, "") + "/");
   }
 });
 
 // src/intent-display.ts
-import { createHash as createHash11 } from "node:crypto";
-import path13 from "node:path";
+import { createHash as createHash12 } from "node:crypto";
+import path14 from "node:path";
 function safeTaskTitle(title) {
   if (typeof title !== "string") return;
   const normalized3 = title.trim().replace(/ +/g, " ");
@@ -2526,7 +2681,7 @@ function safeTaskTitle(title) {
   return normalized3;
 }
 function formatIntentDisplay(input) {
-  const project = safeTaskTitle(path13.basename(input.projectRoot)) ?? "Repository";
+  const project = safeTaskTitle(path14.basename(input.projectRoot)) ?? "Repository";
   const title = safeTaskTitle(input.taskTitle) ?? safeTaskTitle(input.taskId) ?? "Unknown task";
   const milestone = safeTaskTitle(input.milestone);
   const short_id = input.intentId.replace(/^(?:intent|merge)-(?=[a-f0-9]{8}-)/i, "").slice(0, 8);
@@ -2556,16 +2711,16 @@ var intentBranchDisambiguator, isNamedIntentBranch;
 var init_intent_display = __esm({
   "src/intent-display.ts"() {
     "use strict";
-    intentBranchDisambiguator = (intentId) => createHash11("sha256").update(intentId).digest("hex").slice(0, 12);
+    intentBranchDisambiguator = (intentId) => createHash12("sha256").update(intentId).digest("hex").slice(0, 12);
     isNamedIntentBranch = (branch, reserved2) => branch === reserved2 || branch.startsWith(reserved2) && /^-(?:[2-9]|[1-9][0-9])$/.test(branch.slice(reserved2.length));
   }
 });
 
 // src/dependency-preparation.ts
 import { execFile as execFile3 } from "node:child_process";
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 import { lstat as lstat6, readFile as readFile7, realpath as realpath6 } from "node:fs/promises";
-import path14 from "node:path";
+import path15 from "node:path";
 import { promisify as promisify3 } from "node:util";
 function npmPackageRoot(value) {
   if (value === ".") return value;
@@ -2575,9 +2730,9 @@ function npmPackageRoot(value) {
   return value;
 }
 async function assertRegularPath(root, relative2, file) {
-  const target = path14.resolve(root, relative2);
+  const target = path15.resolve(root, relative2);
   const info = await lstat6(target);
-  if (info.isSymbolicLink() || (file ? !info.isFile() : !info.isDirectory()) || pathKey4(await realpath6(target)) !== pathKey4(target)) {
+  if (info.isSymbolicLink() || (file ? !info.isFile() : !info.isDirectory()) || pathKey5(await realpath6(target)) !== pathKey5(target)) {
     throw new Error("Dependency preparation path must be a regular file or directory within the owned worktree");
   }
   return target;
@@ -2626,7 +2781,7 @@ async function dependencyPreparationInput(run, selection) {
   const directory2 = await assertRegularPath(run.worktreePath, packageRoot, false);
   for (const name2 of ["npm-shrinkwrap.json", ".npmrc"]) {
     try {
-      await lstat6(path14.join(directory2, name2));
+      await lstat6(path15.join(directory2, name2));
     } catch (error2) {
       if (missing2(error2)) continue;
       throw error2;
@@ -2662,13 +2817,13 @@ async function dependencyPreparationInput(run, selection) {
   };
 }
 async function findNpm() {
-  const node = path14.dirname(await realpath6(process.execPath));
+  const node = path15.dirname(await realpath6(process.execPath));
   for (const relative2 of [
     "node_modules/npm/bin/npm-cli.js",
     "../lib/node_modules/npm/bin/npm-cli.js",
     "../share/nodejs/npm/bin/npm-cli.js"
   ]) {
-    const file = path14.resolve(node, relative2);
+    const file = path15.resolve(node, relative2);
     try {
       if ((await lstat6(file)).isFile()) return file;
     } catch (error2) {
@@ -2696,7 +2851,7 @@ function matchesDependencyInput(receipt, input) {
 }
 async function verifyPreparedDependencies(input) {
   try {
-    const lock = await readFile7(path14.join(input.directory, "package-lock.json"), "utf8");
+    const lock = await readFile7(path15.join(input.directory, "package-lock.json"), "utf8");
     if (digest5(normalizeEol(lock)) !== input.lockfile_sha256) throw new Error("Lockfile changed");
     const packages = JSON.parse(lock).packages;
     for (const location of Object.keys(packages)) {
@@ -2706,8 +2861,8 @@ async function verifyPreparedDependencies(input) {
       let installed;
       try {
         if (entry2.link) {
-          const target = await realpath6(path14.join(input.directory, location));
-          if (pathKey4(target) !== pathKey4(path14.join(input.directory, entry2.resolved))) throw new Error("Unexpected link");
+          const target = await realpath6(path15.join(input.directory, location));
+          if (pathKey5(target) !== pathKey5(path15.join(input.directory, entry2.resolved))) throw new Error("Unexpected link");
           installed = await assertRegularPath(target, "package.json", true);
         } else {
           installed = await assertRegularPath(input.directory, location + "/package.json", true);
@@ -2764,30 +2919,30 @@ async function prepareLockedDependencies(run, input) {
     cache: cache2
   };
 }
-var invoke, digest5, missing2, normalizeEol, pathKey4;
+var invoke, digest5, missing2, normalizeEol, pathKey5;
 var init_dependency_preparation = __esm({
   "src/dependency-preparation.ts"() {
     "use strict";
     init_workspace();
     invoke = promisify3(execFile3);
-    digest5 = (bytes) => createHash12("sha256").update(bytes).digest("hex");
+    digest5 = (bytes) => createHash13("sha256").update(bytes).digest("hex");
     missing2 = (error2) => error2?.code === "ENOENT";
     normalizeEol = (text3) => text3.replace(/\r\n/g, "\n");
-    pathKey4 = (file) => process.platform === "win32" ? path14.resolve(file).toLowerCase() : path14.resolve(file);
+    pathKey5 = (file) => process.platform === "win32" ? path15.resolve(file).toLowerCase() : path15.resolve(file);
   }
 });
 
 // src/lifecycle.ts
-import { createHash as createHash13, randomUUID } from "node:crypto";
-import { lstat as lstat7, readFile as readFile8, readdir as readdir8, writeFile as writeFile3 } from "node:fs/promises";
+import { createHash as createHash14, randomUUID } from "node:crypto";
+import { lstat as lstat7, readFile as readFile8, readdir as readdir9, writeFile as writeFile3 } from "node:fs/promises";
 import { hostname } from "node:os";
-import path15 from "node:path";
+import path16 from "node:path";
 function deterministicIntentId(binding3) {
   const scope = digest6(JSON.stringify(binding3));
   return `intent-${scope.slice(0, 8)}-${scope.slice(8, 12)}-${scope.slice(12, 16)}-${scope.slice(16, 20)}-${scope.slice(20, 32)}`;
 }
 function scopedTaskIntentId(commonGitDir, taskId, targetBranch) {
-  const repository = path15.resolve(commonGitDir);
+  const repository = path16.resolve(commonGitDir);
   return deterministicIntentId([process.platform === "win32" ? repository.toLowerCase() : repository, taskId, targetBranch ?? null]);
 }
 function approvedPlanDigest(content) {
@@ -2914,24 +3069,24 @@ function preparedRequest(prepared) {
   return { paths, subject, taskOutcome, final, ...breakingDescription !== void 0 ? { breakingDescription } : {} };
 }
 async function safeArtifact(root, relative2) {
-  if (path15.isAbsolute(relative2)) throw new Error("artifact must be relative");
-  const full = path15.resolve(root, relative2), prefix = path15.resolve(root) + path15.sep;
+  if (path16.isAbsolute(relative2)) throw new Error("artifact must be relative");
+  const full = path16.resolve(root, relative2), prefix = path16.resolve(root) + path16.sep;
   if (!full.startsWith(prefix)) throw new Error("artifact escapes worktree");
-  for (let cursor = full; cursor.startsWith(path15.resolve(root)); cursor = path15.dirname(cursor)) {
+  for (let cursor = full; cursor.startsWith(path16.resolve(root)); cursor = path16.dirname(cursor)) {
     const info = await lstat7(cursor);
     if (info.isSymbolicLink()) throw new Error("artifact crosses a reparse point");
-    if (cursor === path15.resolve(root)) break;
+    if (cursor === path16.resolve(root)) break;
   }
   return full;
 }
 async function hashPath(target) {
   const info = await lstat7(target);
   if (info.isSymbolicLink()) throw new Error("artifact tree contains a reparse point");
-  if (info.isFile()) return createHash13("sha256").update(await readFile8(target)).digest("hex");
-  const entries3 = await readdir8(target, { withFileTypes: true });
+  if (info.isFile()) return createHash14("sha256").update(await readFile8(target)).digest("hex");
+  const entries3 = await readdir9(target, { withFileTypes: true });
   const lines2 = [];
   for (const entry2 of entries3.sort((a, b) => a.name.localeCompare(b.name))) {
-    const child = path15.join(target, entry2.name);
+    const child = path16.join(target, entry2.name);
     lines2.push(`${entry2.name}:${await hashPath(child)}`);
   }
   return digest6(lines2.join("\n"));
@@ -3073,7 +3228,7 @@ var init_lifecycle = __esm({
           if (current2.runId !== run.runId || current2.revision !== run.revision) throw new Error("The retained worktree owner changed during storage activity.");
           const branch = await readAuthorizedLeaseSnapshotReadOnly(
             this.dataRoot,
-            digest6(`${path15.resolve(run.commonGitDir)}\0refs/heads/${run.branch}`.toLowerCase())
+            digest6(`${path16.resolve(run.commonGitDir)}\0refs/heads/${run.branch}`.toLowerCase())
           );
           if (branch?.state === "held" && branch.payload.intentId !== run.intentId) {
             throw new Error("The retained worktree branch has another active integration or task owner.");
@@ -3091,11 +3246,11 @@ var init_lifecycle = __esm({
         const leaseId2 = digest6(`worktree-mutation\0${run.runId}`);
         const existing = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
         if (existing?.state === "held" && !await this.releaseSettledProofProducer(run, leaseId2)) {
-          const prior = existing.payload;
-          if (prior.operation !== "retained-compaction" || prior.intentId !== run.intentId || prior.runId !== run.runId || prior.ownerHost !== hostname() || typeof prior.ownerPid !== "number" || !Number.isSafeInteger(prior.ownerPid) || prior.ownerPid <= 0 || existing.legacy || existing.revision === null) throw new Error("The retained worktree is leased by an active or unverified mutation or producer.");
+          const prior2 = existing.payload;
+          if (prior2.operation !== "retained-compaction" || prior2.intentId !== run.intentId || prior2.runId !== run.runId || prior2.ownerHost !== hostname() || typeof prior2.ownerPid !== "number" || !Number.isSafeInteger(prior2.ownerPid) || prior2.ownerPid <= 0 || existing.legacy || existing.revision === null) throw new Error("The retained worktree is leased by an active or unverified mutation or producer.");
           let stopped3 = false;
           try {
-            process.kill(prior.ownerPid, 0);
+            process.kill(prior2.ownerPid, 0);
           } catch (error2) {
             stopped3 = error2.code === "ESRCH";
           }
@@ -3104,9 +3259,9 @@ var init_lifecycle = __esm({
             this.dataRoot,
             leaseId2,
             run.intentId,
-            prior.leaseToken,
+            prior2.leaseToken,
             existing.revision,
-            digest6(JSON.stringify({ leaseId: leaseId2, revision: existing.revision, state: "held", payload: prior }))
+            digest6(JSON.stringify({ leaseId: leaseId2, revision: existing.revision, state: "held", payload: prior2 }))
           );
         }
         const leaseToken = randomUUID();
@@ -3227,7 +3382,7 @@ var init_lifecycle = __esm({
         return stopped3;
       }
       async withSerializedBeginAttempt(intentId, action3) {
-        const resolvedRoot = path15.resolve(this.dataRoot);
+        const resolvedRoot = path16.resolve(this.dataRoot);
         const rootKey = process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
         const key8 = rootKey + "\0" + intentId;
         const previous = beginAttemptQueues.get(key8) ?? Promise.resolve();
@@ -3259,7 +3414,7 @@ var init_lifecycle = __esm({
         return { ...diagnosis, user_request: await this.userRequests({ projectRoot: args.project_root, intentId: args.intent_id, sessionId: args.session_id }) };
       }
       async beginCancellationFor(intentId) {
-        await readFile8(path15.join(this.dataRoot, "authority.key"), "utf8");
+        await readFile8(path16.join(this.dataRoot, "authority.key"), "utf8");
         try {
           return await readAuthorizedReadOnly(this.dataRoot, "begin-cancellations", safeId2(intentId));
         } catch (error2) {
@@ -3309,7 +3464,7 @@ var init_lifecycle = __esm({
             try {
               priorRun = await this.interruptionRunReadOnly(owner.intentId);
             } catch (error2) {
-              const absentLegacyChain = error2.code === "ENOENT" && typeof error2.path === "string" && samePath5(error2.path, path15.join(this.dataRoot, "run-revisions")) || error2.message === "legacy run has no authenticated revision chain for interruption recovery";
+              const absentLegacyChain = error2.code === "ENOENT" && typeof error2.path === "string" && samePath5(error2.path, path16.join(this.dataRoot, "run-revisions")) || error2.message === "legacy run has no authenticated revision chain for interruption recovery";
               if (!absentLegacyChain) throw error2;
             }
             let pausedRun = priorRun;
@@ -3385,7 +3540,7 @@ var init_lifecycle = __esm({
         if (previous && !await cancelled(verify(previous))) return previous;
         let names2 = [];
         try {
-          names2 = await readdir8(path15.join(this.dataRoot, "intents"));
+          names2 = await readdir9(path16.join(this.dataRoot, "intents"));
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
         }
@@ -3419,7 +3574,7 @@ var init_lifecycle = __esm({
         }
       }
       async issueIdempotentIntent(request2, factory) {
-        const normalized3 = JSON.parse(JSON.stringify({ ...request2, projectRoot: path15.resolve(request2.projectRoot) }));
+        const normalized3 = JSON.parse(JSON.stringify({ ...request2, projectRoot: path16.resolve(request2.projectRoot) }));
         const id6 = digest6(JSON.stringify([normalized3.projectRoot, request2.sessionId, request2.turnId]));
         let receipt;
         try {
@@ -3474,7 +3629,7 @@ var init_lifecycle = __esm({
         await this.assertBeginNotCancelled(intentId);
         const intent = await this.load("intents", intentId);
         if (intent.consumed || intent.resumeOf) throw new Error("implementation intent is invalid or consumed");
-        if (path15.resolve(intent.projectRoot) !== path15.resolve(projectRoot)) throw new Error("intent project root mismatch");
+        if (path16.resolve(intent.projectRoot) !== path16.resolve(projectRoot)) throw new Error("intent project root mismatch");
         return intent;
       }
       async intentRecord(intentId) {
@@ -3528,11 +3683,11 @@ var init_lifecycle = __esm({
         input = { ...input, taskId: intent.taskId ?? input.taskId };
         await putAuthorizedOnceExact(
           this.dataRoot,
-          path15.join("begin-by-session", digest6(`session-active\0${intent.sessionId}`)),
+          path16.join("begin-by-session", digest6(`session-active\0${intent.sessionId}`)),
           safeId2(intent.intentId),
           { schemaVersion: 1, sessionId: intent.sessionId, intentId: intent.intentId }
         );
-        const candidate = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: (/* @__PURE__ */ new Date()).toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path15.resolve(intent.projectRoot), objective: input.objective, ...input.taskId ? { taskId: input.taskId } : {}, ...intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}, ...intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : intent.hostedRef ? { targetOid: intent.targetOid } : {} };
+        const candidate = { schemaVersion: 1, intentId: intent.intentId, operationToken: randomUUID(), leaseToken: input.leaseToken ?? randomUUID(), runId: `codex-${randomUUID()}`, startedAt: (/* @__PURE__ */ new Date()).toISOString(), sessionId: intent.sessionId, turnId: intent.turnId, projectRoot: path16.resolve(intent.projectRoot), objective: input.objective, ...input.taskId ? { taskId: input.taskId } : {}, ...intent.generatedBranch ? { generatedBranch: intent.generatedBranch } : {}, ...intent.targetBranch ? { targetBranch: intent.targetBranch, targetOid: intent.targetOid } : intent.hostedRef ? { targetOid: intent.targetOid } : {} };
         let operation4;
         try {
           operation4 = await putAuthorizedOnceExact(this.dataRoot, "begin-operations", safeId2(input.intentId), candidate);
@@ -3549,27 +3704,27 @@ var init_lifecycle = __esm({
       }
       async checkpointBeginRepository(operation4, repository, policy) {
         await this.assertBeginOperation(operation4);
-        const value = { schemaVersion: 1, operationToken: operation4.operationToken, projectRoot: path15.resolve(repository.projectRoot), baseHead: repository.baseHead, commonGitDir: path15.resolve(repository.commonGitDir), policySha256: digest6(JSON.stringify(policy)) };
+        const value = { schemaVersion: 1, operationToken: operation4.operationToken, projectRoot: path16.resolve(repository.projectRoot), baseHead: repository.baseHead, commonGitDir: path16.resolve(repository.commonGitDir), policySha256: digest6(JSON.stringify(policy)) };
         if (!samePath5(value.projectRoot, operation4.projectRoot) || !/^[0-9a-f]{40,64}$/i.test(value.baseHead) || operation4.targetOid && operation4.targetOid !== value.baseHead) throw new Error("repository checkpoint does not match the signed begin reservation");
         return putAuthorizedOnceExact(this.dataRoot, "begin-repositories", operation4.operationToken, value);
       }
       async ensureBeginTargetLease(operation4, repository) {
         await this.assertBeginOperation(operation4);
         if (!operation4.targetBranch || !operation4.targetOid) return void 0;
-        const leaseId2 = digest6(`${path15.resolve(repository.commonGitDir)}\0refs/heads/${operation4.targetBranch}`.toLowerCase()), payload = { intentId: operation4.intentId, leaseToken: operation4.leaseToken, operationToken: operation4.operationToken, commonGitDir: path15.resolve(repository.commonGitDir), targetBranch: operation4.targetBranch, targetOid: operation4.targetOid };
+        const leaseId2 = digest6(`${path16.resolve(repository.commonGitDir)}\0refs/heads/${operation4.targetBranch}`.toLowerCase()), payload = { intentId: operation4.intentId, leaseToken: operation4.leaseToken, operationToken: operation4.operationToken, commonGitDir: path16.resolve(repository.commonGitDir), targetBranch: operation4.targetBranch, targetOid: operation4.targetOid };
         try {
           await ensureAuthorizedLease(this.dataRoot, leaseId2, payload);
         } catch (error2) {
           if (!String(error2.message).includes("already leased")) throw error2;
           const priorLease = await readAuthorizedLease(this.dataRoot, leaseId2);
-          let prior;
+          let prior2;
           try {
-            prior = await this.run(priorLease.intentId);
+            prior2 = await this.run(priorLease.intentId);
           } catch {
             throw error2;
           }
-          if (prior.phase !== "complete" || prior.status !== "green" || prior.leaseId !== leaseId2 || prior.leaseToken !== priorLease.leaseToken) throw error2;
-          await releaseAuthorizedLease(this.dataRoot, leaseId2, prior.intentId, priorLease.leaseToken);
+          if (prior2.phase !== "complete" || prior2.status !== "green" || prior2.leaseId !== leaseId2 || prior2.leaseToken !== priorLease.leaseToken) throw error2;
+          await releaseAuthorizedLease(this.dataRoot, leaseId2, prior2.intentId, priorLease.leaseToken);
           await ensureAuthorizedLease(this.dataRoot, leaseId2, payload);
         }
         const snapshot3 = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, leaseId2);
@@ -3600,11 +3755,11 @@ var init_lifecycle = __esm({
       async checkpointBeginWorkspace(operation4, workspace) {
         await this.assertBeginOperation(operation4);
         const { primaryProjectRoot, ...ownedWorkspace } = workspace;
-        const value = { schemaVersion: 1, operationToken: operation4.operationToken, ...ownedWorkspace, projectRoot: path15.resolve(workspace.projectRoot), worktreePath: path15.resolve(workspace.worktreePath), commonGitDir: path15.resolve(workspace.commonGitDir), gitDir: path15.resolve(workspace.gitDir) };
+        const value = { schemaVersion: 1, operationToken: operation4.operationToken, ...ownedWorkspace, projectRoot: path16.resolve(workspace.projectRoot), worktreePath: path16.resolve(workspace.worktreePath), commonGitDir: path16.resolve(workspace.commonGitDir), gitDir: path16.resolve(workspace.gitDir) };
         const primary = primaryProjectRoot === void 0 ? operation4.projectRoot : await (await Promise.resolve().then(() => (init_workspace(), workspace_exports))).primaryRepositoryRoot(operation4.projectRoot, value.commonGitDir);
         if (primaryProjectRoot !== void 0 && !samePath5(primary, primaryProjectRoot)) throw new Error("workspace primary root differs from the registered Git repository");
-        const canonical = path15.join(primary, ".captain-sdlc", "worktrees");
-        if (!samePath5(path15.dirname(value.worktreePath), canonical) || !samePath5(value.projectRoot, operation4.projectRoot) || value.targetBranch !== operation4.targetBranch || operation4.targetBranch && value.branch !== operation4.targetBranch) throw new Error("workspace checkpoint does not match the signed begin reservation");
+        const canonical = path16.join(primary, ".captain-sdlc", "worktrees");
+        if (!samePath5(path16.dirname(value.worktreePath), canonical) || !samePath5(value.projectRoot, operation4.projectRoot) || value.targetBranch !== operation4.targetBranch || operation4.targetBranch && value.branch !== operation4.targetBranch) throw new Error("workspace checkpoint does not match the signed begin reservation");
         return putAuthorizedOnceExact(this.dataRoot, "begin-workspaces", operation4.operationToken, value);
       }
       async checkpointBeginRun(operation4, policy) {
@@ -3660,9 +3815,9 @@ var init_lifecycle = __esm({
           await ensureAuthorizedLease(this.dataRoot, sessionLeaseId, payload);
         } catch (error2) {
           if (!String(error2.message).includes("already leased")) throw error2;
-          const priorLease = await readAuthorizedLease(this.dataRoot, sessionLeaseId), prior = await this.run(priorLease.intentId);
-          if (prior.phase !== "complete" || prior.status !== "green" || prior.sessionLeaseId !== sessionLeaseId || prior.sessionLeaseToken !== priorLease.leaseToken) throw error2;
-          await releaseAuthorizedLease(this.dataRoot, sessionLeaseId, prior.intentId, priorLease.leaseToken);
+          const priorLease = await readAuthorizedLease(this.dataRoot, sessionLeaseId), prior2 = await this.run(priorLease.intentId);
+          if (prior2.phase !== "complete" || prior2.status !== "green" || prior2.sessionLeaseId !== sessionLeaseId || prior2.sessionLeaseToken !== priorLease.leaseToken) throw error2;
+          await releaseAuthorizedLease(this.dataRoot, sessionLeaseId, prior2.intentId, priorLease.leaseToken);
           await ensureAuthorizedLease(this.dataRoot, sessionLeaseId, payload);
         }
         run = await this.run(operation4.intentId);
@@ -3938,7 +4093,7 @@ var init_lifecycle = __esm({
       async handoffs() {
         let names2 = [];
         try {
-          names2 = await readdir8(path15.join(this.dataRoot, "pause-handoffs"));
+          names2 = await readdir9(path16.join(this.dataRoot, "pause-handoffs"));
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
         }
@@ -3987,7 +4142,7 @@ var init_lifecycle = __esm({
       // Null denotes a legacy projection only. Any history, including an orphaned
       // watermark, requires a complete authenticated chain instead.
       async ownershipHeads() {
-        const names2 = async (bucket6) => readdir8(path15.join(this.dataRoot, bucket6)).catch((error2) => {
+        const names2 = async (bucket6) => readdir9(path16.join(this.dataRoot, bucket6)).catch((error2) => {
           if (error2.code === "ENOENT") return [];
           throw error2;
         });
@@ -4062,7 +4217,7 @@ var init_lifecycle = __esm({
         for (const relative2 of planPaths) {
           const normalized3 = this.safePlanPath(run, relative2);
           if (this.isFrozenPlan(run, normalized3)) throw new Error(`frozen approved plan cannot receive progress edits: ${relative2}; use the signed handoff or a separate closure record`);
-          const file = path15.resolve(run.worktreePath, normalized3);
+          const file = path16.resolve(run.worktreePath, normalized3);
           const original = await readFile8(file, "utf8");
           if (/<!-- captain:work-state\r?\n[\s\S]*?-->/.test(original)) continue;
           const heading = /^# .+\r?\n/.exec(original);
@@ -4489,8 +4644,8 @@ ${result.stderr}`;
         const parents = (await git4(["rev-list", "--parents", "-n", "1", prepared.candidate], run.worktreePath)).split(" ");
         if (parents.length !== 3 || parents[1] !== pending.preMergeHead || parents[2] !== pending.targetOid || await git4(["show", "-s", "--format=%s", prepared.candidate], run.worktreePath) !== request2.subject)
           throw new Error("signed integration candidate parent vector or subject diverged");
-        const prior = run.evidence.find((value) => value.kind === "merge_integration_commit" && value.mergeId === mergeId && value.candidate === prepared.candidate);
-        if (prior) {
+        const prior2 = run.evidence.find((value) => value.kind === "merge_integration_commit" && value.mergeId === mergeId && value.candidate === prepared.candidate);
+        if (prior2) {
           if (run.committedState?.head !== prepared.candidate || current2.tree !== run.committedState.tree)
             throw new Error("recorded integration no longer matches the implementation phase");
           return run;
@@ -4707,11 +4862,11 @@ ${result.stderr}`;
           const before = await verifySource();
           const inputArtifacts = await this.proofInputs(run, scope);
           const latestScope = run.evidence.filter((item) => item.kind === "checkpoint_verification" && item.checkpointKind === checkpoint.kind && item.head === expectedHead && item.tree === checkpoint.tree && item.scope === scope && item.commandSha256 === commandSha256).at(-1);
-          const prior = latestScope && trustedCheckpointReceipt(run, latestScope) ? latestScope : void 0;
+          const prior2 = latestScope && trustedCheckpointReceipt(run, latestScope) ? latestScope : void 0;
           const role = proofArtifactRole(scope);
           const relative2 = role && run.policy.artifactPaths?.[role];
           const priorSha256 = relative2 ? await optionalHash(run.worktreePath, relative2) : null;
-          if (prior?.exitCode === 0 && prior.sourceManifest === before.manifest && (prior.productManifest === void 0 || prior.productManifest === before.productManifest) && await this.proofInputsMatch(run, scope, inputArtifacts, prior.inputArtifacts, true) && (!relative2 || priorSha256 && prior.artifact?.path === relative2 && prior.artifact.sha256 === priorSha256)) {
+          if (prior2?.exitCode === 0 && prior2.sourceManifest === before.manifest && (prior2.productManifest === void 0 || prior2.productManifest === before.productManifest) && await this.proofInputsMatch(run, scope, inputArtifacts, prior2.inputArtifacts, true) && (!relative2 || priorSha256 && prior2.artifact?.path === relative2 && prior2.artifact.sha256 === priorSha256)) {
             await assertOwner();
             return { verified: run, source: before };
           }
@@ -5158,8 +5313,8 @@ ${result.stderr}`;
         const recordedSource = await this.probe(run.worktreePath, run.policy);
         this.assertWorktreeBinding(run, recordedSource, this.expectedHead(run));
         const normalized3 = { decision: input.decision, humanFeedback: input.humanFeedback.trim(), checkIds: [...input.checkIds].sort(), evidenceReferences: input.evidenceReferences.map((value) => value.trim()), ...input.reviewedRevision ? { reviewedRevision: input.reviewedRevision } : {} };
-        const prior = run.evidence.filter((item) => item.kind === "hitl_feedback").at(-1);
-        if (prior && JSON.stringify({ decision: prior.decision, humanFeedback: prior.humanFeedback, checkIds: prior.checkIds, evidenceReferences: prior.evidenceReferences, ...prior.reviewedRevision ? { reviewedRevision: prior.reviewedRevision } : {} }) === JSON.stringify(normalized3)) return run;
+        const prior2 = run.evidence.filter((item) => item.kind === "hitl_feedback").at(-1);
+        if (prior2 && JSON.stringify({ decision: prior2.decision, humanFeedback: prior2.humanFeedback, checkIds: prior2.checkIds, evidenceReferences: prior2.evidenceReferences, ...prior2.reviewedRevision ? { reviewedRevision: prior2.reviewedRevision } : {} }) === JSON.stringify(normalized3)) return run;
         const review2 = { ...normalized3, kind: "hitl_feedback", recordedAt: (/* @__PURE__ */ new Date()).toISOString(), recordedSource };
         return this.update({ ...run, evidence: [...run.evidence, review2] });
       }
@@ -5190,20 +5345,20 @@ ${result.stderr}`;
         return { ...run, user_request: await this.userRequests({ projectRoot: lookupRoot, intentId: run.intentId }) };
       }
       async acquireTargetLease(intentId, commonGitDir, targetBranch, targetOid) {
-        const leaseId2 = digest6(`${path15.resolve(commonGitDir)}\0refs/heads/${targetBranch}`.toLowerCase()), leaseToken = randomUUID(), payload = { intentId, leaseToken, commonGitDir: path15.resolve(commonGitDir), targetBranch, targetOid };
+        const leaseId2 = digest6(`${path16.resolve(commonGitDir)}\0refs/heads/${targetBranch}`.toLowerCase()), leaseToken = randomUUID(), payload = { intentId, leaseToken, commonGitDir: path16.resolve(commonGitDir), targetBranch, targetOid };
         try {
           await acquireAuthorizedLease(this.dataRoot, leaseId2, payload);
           return { leaseId: leaseId2, leaseToken };
         } catch (error2) {
           if (!String(error2.message).includes("already leased")) throw error2;
           const lease = await readAuthorizedLease(this.dataRoot, leaseId2);
-          let prior;
+          let prior2;
           try {
-            prior = await this.run(lease.intentId);
+            prior2 = await this.run(lease.intentId);
           } catch {
             throw error2;
           }
-          if (prior.phase !== "complete" || prior.status !== "green") throw error2;
+          if (prior2.phase !== "complete" || prior2.status !== "green") throw error2;
           await this.releaseTargetLease(leaseId2, lease.intentId, lease.leaseToken);
           await acquireAuthorizedLease(this.dataRoot, leaseId2, payload);
           return { leaseId: leaseId2, leaseToken };
@@ -5212,13 +5367,13 @@ ${result.stderr}`;
       safePlanPath(run, relative2) {
         const normalized3 = relative2.replaceAll("\\", "/");
         if (!normalized3.endsWith(".md") || normalized3.startsWith("/") || normalized3.split("/").some((part) => !part || part === "." || part === "..")) throw new Error(`unsafe plan path: ${relative2}`);
-        const file = path15.resolve(run.worktreePath, normalized3), inside5 = path15.relative(run.worktreePath, file);
-        if (inside5.startsWith("..") || path15.isAbsolute(inside5)) throw new Error(`plan path escapes owned worktree: ${relative2}`);
+        const file = path16.resolve(run.worktreePath, normalized3), inside5 = path16.relative(run.worktreePath, file);
+        if (inside5.startsWith("..") || path16.isAbsolute(inside5)) throw new Error(`plan path escapes owned worktree: ${relative2}`);
         return normalized3;
       }
       async projectPlanState(run, relative2, state) {
         if (this.isFrozenPlan(run, relative2)) return false;
-        const normalized3 = this.safePlanPath(run, relative2), file = path15.resolve(run.worktreePath, normalized3), original = await readFile8(file, "utf8"), match = /<!-- captain:work-state(\r?\n)[\s\S]*?-->/.exec(original);
+        const normalized3 = this.safePlanPath(run, relative2), file = path16.resolve(run.worktreePath, normalized3), original = await readFile8(file, "utf8"), match = /<!-- captain:work-state(\r?\n)[\s\S]*?-->/.exec(original);
         if (!match) return false;
         const line = match[1], single = (value) => value.replace(/[\r\n]+/g, " ").trim(), block = `<!-- captain:work-state${line}status: ${state.status}${line}phase: ${single(state.phase)}${line}updated: ${(/* @__PURE__ */ new Date()).toISOString()}${line}handoff: ${single(state.handoff)}${line}blocker: ${single(state.blocker)}${line}next: ${JSON.stringify(state.next.map(single))}${line}-->`;
         await writeFile3(file, `${original.slice(0, match.index)}${block}${original.slice(match.index + match[0].length)}`, "utf8");
@@ -5247,7 +5402,7 @@ ${result.stderr}`;
         const safe2 = safeId2(id6), prefix = `${safe2}-`;
         let names2 = [];
         try {
-          names2 = await readdir8(path15.join(this.dataRoot, "run-revisions"));
+          names2 = await readdir9(path16.join(this.dataRoot, "run-revisions"));
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
         }
@@ -5270,7 +5425,7 @@ ${result.stderr}`;
         }
         let watermarkNames = [];
         try {
-          watermarkNames = await readdir8(path15.join(this.dataRoot, "run-watermarks"));
+          watermarkNames = await readdir9(path16.join(this.dataRoot, "run-watermarks"));
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
         }
@@ -5478,7 +5633,7 @@ ${result.stderr}`;
       async interruptionRunReadOnly(intentId, allowLegacy = false, mode = "execution") {
         const validate2 = mode === "ownership" ? assertHistoricalOwnershipRunRevisionTransition : assertRunRevisionTransition;
         const id6 = safeId2(intentId), prefix = `${id6}-`;
-        const list2 = (bucket6) => readdir8(path15.join(this.dataRoot, bucket6)).catch((error2) => {
+        const list2 = (bucket6) => readdir9(path16.join(this.dataRoot, bucket6)).catch((error2) => {
           if (allowLegacy && error2.code === "ENOENT") return [];
           throw error2;
         });
@@ -5506,7 +5661,7 @@ ${result.stderr}`;
             throw new Error("signed run interruption revision binding is invalid");
           previous = current2;
         }
-        const watermarks2 = await readdir8(path15.join(this.dataRoot, "run-watermarks"));
+        const watermarks2 = await readdir9(path16.join(this.dataRoot, "run-watermarks"));
         if (watermarks2.some((name2) => name2.startsWith(prefix) && /^(\d+)\.json$/.test(name2.slice(prefix.length)) && Number(name2.slice(prefix.length, -5)) > previous.revision)) throw new Error("signed run revision tail regressed behind its watermark");
         if (mode === "ownership") assertOwnershipRunTail(previous);
         return previous;
@@ -5566,7 +5721,7 @@ ${result.stderr}`;
         return executionHead(run);
       }
       assertWorktreeBinding(run, current2, expectedHead) {
-        const same5 = (left, right) => Boolean(left && right && path15.resolve(left).toLowerCase() === path15.resolve(right).toLowerCase());
+        const same5 = (left, right) => Boolean(left && right && path16.resolve(left).toLowerCase() === path16.resolve(right).toLowerCase());
         if (current2.branch !== run.branch || current2.branchHead !== current2.head || !same5(current2.commonGitDir, run.commonGitDir) || !same5(current2.topLevel, run.worktreePath) || !same5(current2.gitDir, run.gitDir) || expectedHead && current2.head !== expectedHead) throw new Error("worktree branch binding diverged from the signed Captain run");
       }
       async load(bucket6, id6) {
@@ -5580,17 +5735,17 @@ ${result.stderr}`;
       if (!/^[a-zA-Z0-9_-]+$/.test(id6)) throw new Error("unsafe id");
       return id6;
     };
-    samePath5 = (left, right) => path15.resolve(left).toLowerCase() === path15.resolve(right).toLowerCase();
-    digest6 = (text3) => createHash13("sha256").update(text3).digest("hex");
+    samePath5 = (left, right) => path16.resolve(left).toLowerCase() === path16.resolve(right).toLowerCase();
+    digest6 = (text3) => createHash14("sha256").update(text3).digest("hex");
     commitRequestSha256 = (request2) => digest6(JSON.stringify({ paths: request2.paths, subject: request2.subject, taskOutcome: request2.taskOutcome ?? null, final: request2.final, ...request2.breakingDescription !== void 0 ? { breakingDescription: request2.breakingDescription } : {} }));
   }
 });
 
 // src/lfs.ts
-import { createHash as createHash14, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash15, randomUUID as randomUUID2 } from "node:crypto";
 import { constants } from "node:fs";
 import { link as link2, lstat as lstat8, mkdir as mkdir3, open, readFile as readFile9, rename as rename2, unlink as unlink2 } from "node:fs/promises";
-import path16 from "node:path";
+import path17 from "node:path";
 function checkedPointer(value) {
   if (!value || !/^[0-9a-f]{64}$/.test(value.oid) || !Number.isSafeInteger(value.size) || value.size < 0) throw new Error("invalid Git LFS object pointer");
   if (value.size === 0 && value.oid !== emptyOid) throw new Error("invalid Git LFS empty object hash");
@@ -5620,15 +5775,15 @@ size ${pointer.size}
 `, "utf8");
 }
 function parts(value) {
-  const absolute4 = path16.resolve(value), root = path16.parse(absolute4).root;
-  const relative2 = path16.relative(root, absolute4);
-  return { absolute: absolute4, root, parts: relative2 ? relative2.split(path16.sep).filter(Boolean) : [] };
+  const absolute4 = path17.resolve(value), root = path17.parse(absolute4).root;
+  const relative2 = path17.relative(root, absolute4);
+  return { absolute: absolute4, root, parts: relative2 ? relative2.split(path17.sep).filter(Boolean) : [] };
 }
 async function safeDirectory(value, create) {
   const parsed = parts(value);
   let current2 = parsed.root;
   for (const component of parsed.parts) {
-    current2 = path16.join(current2, component);
+    current2 = path17.join(current2, component);
     try {
       let entry2;
       try {
@@ -5655,8 +5810,8 @@ function sameFile(a, b) {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 async function checkedFile(value) {
-  const file = path16.resolve(value);
-  await safeDirectory(path16.dirname(file), false);
+  const file = path17.resolve(value);
+  await safeDirectory(path17.dirname(file), false);
   const info = await lstat8(file, { bigint: true });
   if (info.isSymbolicLink() || !info.isFile()) throw new Error(`Git LFS file must be regular and cannot be a symlink: ${file}`);
   return { file, info };
@@ -5675,7 +5830,7 @@ async function streamLfsFile(value, chunk) {
   try {
     const start = await handle.stat({ bigint: true });
     if (!start.isFile() || !sameFile(info, start)) throw new LfsFileChangedError("Git LFS file changed before reading");
-    const digest35 = createHash14("sha256");
+    const digest35 = createHash15("sha256");
     let size = 0;
     for await (const value2 of handle.createReadStream({ autoClose: false })) {
       const buffer = Buffer.isBuffer(value2) ? value2 : Buffer.from(value2);
@@ -5697,11 +5852,11 @@ async function hashLfsFile(file) {
 }
 function objectPath(objectsRoot, value) {
   const pointer = checkedPointer(value);
-  return path16.join(path16.resolve(objectsRoot), pointer.oid.slice(0, 2), pointer.oid.slice(2, 4), pointer.oid);
+  return path17.join(path17.resolve(objectsRoot), pointer.oid.slice(0, 2), pointer.oid.slice(2, 4), pointer.oid);
 }
 async function verifyLfsObject(objectsRoot, value) {
   const pointer = checkedPointer(value), file = objectPath(objectsRoot, pointer);
-  await safeDirectory(path16.dirname(file), false);
+  await safeDirectory(path17.dirname(file), false);
   let actual;
   try {
     actual = await streamLfsFile(file);
@@ -5732,7 +5887,7 @@ async function removeOwnedTemporary(file, identity3) {
 }
 async function persistLfsObject(objectsRoot, sourceFile) {
   const root = await safeDirectory(objectsRoot, true);
-  const temp = path16.join(root, `.captain-lfs-${randomUUID2()}.tmp`);
+  const temp = path17.join(root, `.captain-lfs-${randomUUID2()}.tmp`);
   let output;
   let identity3;
   let tempPending = false;
@@ -5745,7 +5900,7 @@ async function persistLfsObject(objectsRoot, sourceFile) {
     await output.close();
     output = void 0;
     const destination = objectPath(root, pointer);
-    await safeDirectory(path16.dirname(destination), true);
+    await safeDirectory(path17.dirname(destination), true);
     await safeDirectory(root, false);
     await verifyOwnedTemporary(temp, identity3, pointer);
     try {
@@ -5778,7 +5933,7 @@ async function hydrateLfsObject(objectsRoot, value, destinationFile) {
   const original = await readFile9(destination.file), existing = parseLfsPointer(original);
   if (!existing || existing.oid !== pointer.oid || existing.size !== pointer.size) throw new Error("Git LFS hydration destination no longer matches the pointer");
   const source = await verifyLfsObject(objectsRoot, pointer);
-  const temp = path16.join(path16.dirname(destination.file), `.captain-lfs-${randomUUID2()}.tmp`);
+  const temp = path17.join(path17.dirname(destination.file), `.captain-lfs-${randomUUID2()}.tmp`);
   let output;
   let identity3;
   let tempPending = false;
@@ -5794,7 +5949,7 @@ async function hydrateLfsObject(objectsRoot, value, destinationFile) {
     output = void 0;
     const current2 = await checkedFile(destination.file);
     if (!sameFile(destination.info, current2.info) || !(await readFile9(destination.file)).equals(original)) throw new Error("Git LFS hydration destination changed during copy");
-    await safeDirectory(path16.dirname(destination.file), false);
+    await safeDirectory(path17.dirname(destination.file), false);
     await verifyOwnedTemporary(temp, identity3, pointer);
     const finalDestination = await checkedFile(destination.file);
     if (!sameFile(destination.info, finalDestination.info) || !(await readFile9(destination.file)).equals(original)) throw new Error("Git LFS hydration destination changed during verification");
@@ -5815,7 +5970,7 @@ var init_lfs = __esm({
     currentVersion = "https://git-lfs.github.com/spec/v1";
     legacyVersion = "https://hawser.github.com/spec/v1";
     alphaVersion = "http://git-media.io/v/2";
-    emptyOid = createHash14("sha256").update(Buffer.alloc(0)).digest("hex");
+    emptyOid = createHash15("sha256").update(Buffer.alloc(0)).digest("hex");
     pointerLimit = 1024;
     LfsFileChangedError = class extends Error {
     };
@@ -5825,11 +5980,11 @@ var init_lfs = __esm({
 
 // src/git-safe-status.ts
 import { spawn } from "node:child_process";
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { lstat as lstat9, mkdir as mkdir4, mkdtemp as mkdtemp2, open as open2, readFile as readFile10, readdir as readdir9, realpath as realpath7, rename as rename3, rm as rm2, unlink as unlink3, utimes, writeFile as writeFile4 } from "node:fs/promises";
+import { lstat as lstat9, mkdir as mkdir4, mkdtemp as mkdtemp2, open as open2, readFile as readFile10, readdir as readdir10, realpath as realpath7, rename as rename3, rm as rm2, unlink as unlink3, utimes, writeFile as writeFile4 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import path17 from "node:path";
+import path18 from "node:path";
 function assertMergeTreeGitVersion(value) {
   const match = /^git version (\d+)\.(\d+)\.(\d+)(?:\.[^\s]+)?\s*$/.exec(value);
   if (!match) throw new Error("cannot verify Git version; isolated LFS merge requires Git 2.43 or newer");
@@ -5882,7 +6037,7 @@ async function invoke2(args, cwd, env, input) {
 }
 function binaryAttributeRule(relative2) {
   const parts2 = relative2.split("/");
-  if (!relative2 || /[\x00-\x1f\x7f\\]/.test(relative2) || relative2.includes("\uFFFD") || path17.isAbsolute(relative2) || parts2.some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) throw new Error("unsafe LFS merge path");
+  if (!relative2 || /[\x00-\x1f\x7f\\]/.test(relative2) || relative2.includes("\uFFFD") || path18.isAbsolute(relative2) || parts2.some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) throw new Error("unsafe LFS merge path");
   const literal2 = relative2.replace(/[\*?\[\]]/g, (value) => `\\${value}`).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   return `"/${literal2}" -merge
 `;
@@ -5907,10 +6062,10 @@ async function metadata(file) {
   }
 }
 async function safeTempCleanup(root) {
-  if (!samePath6(path17.dirname(root), tmpdir2()) || !path17.basename(root).startsWith("captain-shadow-git-") || !samePath6(await realpath7(root), root)) throw new Error("refusing unsafe isolated Git cleanup");
+  if (!samePath6(path18.dirname(root), tmpdir2()) || !path18.basename(root).startsWith("captain-shadow-git-") || !samePath6(await realpath7(root), root)) throw new Error("refusing unsafe isolated Git cleanup");
   async function inspect(dir) {
-    for (const entry2 of await readdir9(dir, { withFileTypes: true })) {
-      const child = path17.join(dir, entry2.name), info = await lstat9(child);
+    for (const entry2 of await readdir10(dir, { withFileTypes: true })) {
+      const child = path18.join(dir, entry2.name), info = await lstat9(child);
       if (info.isSymbolicLink()) throw new Error("refusing isolated Git cleanup containing a reparse point");
       if (info.isDirectory()) await inspect(child);
     }
@@ -5963,13 +6118,13 @@ function shadowConfig(raw) {
 ${values.join("")}`).join(""), fileMode };
 }
 async function withShadowGit(worktree, git4, operation4) {
-  const root = path17.resolve(worktree), head = await git4(["rev-parse", "--verify", "HEAD^{commit}"], root);
+  const root = path18.resolve(worktree), head = await git4(["rev-parse", "--verify", "HEAD^{commit}"], root);
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) throw new Error("invalid Git HEAD for isolated status");
   const locations = (await git4(["rev-parse", "--path-format=absolute", "--show-object-format", "--git-path", "index", "--git-path", "objects", "--git-path", "info/exclude", "--git-path", "info/attributes", "--shared-index-path"], root)).split(/\r?\n/);
-  if (locations.length < 5 || locations.length > 6 || locations.slice(1).some((value) => !path17.isAbsolute(value))) throw new Error("invalid Git metadata paths for isolated status");
+  if (locations.length < 5 || locations.length > 6 || locations.slice(1).some((value) => !path18.isAbsolute(value))) throw new Error("invalid Git metadata paths for isolated status");
   const [objectFormat, indexValue, objectsValue, excludeValue, attributesValue, sharedPathValue] = locations;
   if (objectFormat !== "sha1" && objectFormat !== "sha256") throw new Error("unsupported Git object format");
-  const indexPath = path17.resolve(indexValue), objectDir = path17.resolve(objectsValue);
+  const indexPath = path18.resolve(indexValue), objectDir = path18.resolve(objectsValue);
   const objectInfo = await lstat9(objectDir, { bigint: true });
   if (objectInfo.isSymbolicLink() || !objectInfo.isDirectory() || !objectInfo.ino || !samePath6(await realpath7(objectDir), objectDir)) throw new Error("Git object store resolves through a reparse point or has no stable identity");
   const assertObjectStore = async () => {
@@ -5982,35 +6137,35 @@ async function withShadowGit(worktree, git4, operation4) {
   };
   const originalIndex = await metadata(indexPath);
   if (!originalIndex) throw new Error("Git index is missing; prepare an index before isolated status");
-  const sharedPath = sharedPathValue ? path17.resolve(sharedPathValue) : void 0;
-  if (sharedPath && !/^sharedindex\.[a-f0-9]{40,64}$/.test(path17.basename(sharedPath))) throw new Error("unsafe Git shared-index path");
+  const sharedPath = sharedPathValue ? path18.resolve(sharedPathValue) : void 0;
+  if (sharedPath && !/^sharedindex\.[a-f0-9]{40,64}$/.test(path18.basename(sharedPath))) throw new Error("unsafe Git shared-index path");
   const shared = sharedPath ? await metadata(sharedPath) : void 0;
   if (sharedPath && !shared) throw new Error("Git shared index is missing");
-  const excludePath = path17.resolve(excludeValue);
+  const excludePath = path18.resolve(excludeValue);
   const exclude = await metadata(excludePath);
-  const attributesPath = path17.resolve(attributesValue);
+  const attributesPath = path18.resolve(attributesValue);
   const infoAttributes = await metadata(attributesPath);
   if ((exclude?.length ?? 0) > 1024 * 1024 || (infoAttributes?.length ?? 0) > 1024 * 1024) throw new Error("Git info metadata exceeds its bounded limit");
   const blockedAttributes = Buffer.concat([infoAttributes ?? Buffer.alloc(0), Buffer.from("\n* -filter -merge\n")]);
   const { config: config2, fileMode } = shadowConfig(await git4(["config", "--null", "--list"], root));
-  const temp = await mkdtemp2(path17.join(tmpdir2(), "captain-shadow-git-")), dir = path17.join(temp, "git");
+  const temp = await mkdtemp2(path18.join(tmpdir2(), "captain-shadow-git-")), dir = path18.join(temp, "git");
   const env = safeEnvironment();
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objectDir.replaceAll("\\", "/"));
   try {
     await invoke2(["init", "--bare", "-q", `--object-format=${objectFormat}`, dir], temp, env);
-    if (config2) await writeFile4(path17.join(dir, "config"), config2, { flag: "a" });
-    await writeFile4(path17.join(dir, "HEAD"), `${head}
+    if (config2) await writeFile4(path18.join(dir, "config"), config2, { flag: "a" });
+    await writeFile4(path18.join(dir, "HEAD"), `${head}
 `);
-    await writeFile4(path17.join(dir, "index"), originalIndex);
-    if (shared && sharedPath) await writeFile4(path17.join(dir, path17.basename(sharedPath)), shared);
-    if (exclude) await writeFile4(path17.join(dir, "info", "exclude"), exclude);
-    await writeFile4(path17.join(dir, "info", "attributes"), blockedAttributes);
-    const run = (args, input) => invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path17.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
-    await mkdir4(path17.join(temp, "hooks"));
+    await writeFile4(path18.join(dir, "index"), originalIndex);
+    if (shared && sharedPath) await writeFile4(path18.join(dir, path18.basename(sharedPath)), shared);
+    if (exclude) await writeFile4(path18.join(dir, "info", "exclude"), exclude);
+    await writeFile4(path18.join(dir, "info", "attributes"), blockedAttributes);
+    const run = (args, input) => invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path18.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", ...args], root, env, input);
+    await mkdir4(path18.join(temp, "hooks"));
     let expectedIndex = originalIndex;
     const checkAttributes = async (paths, attributes, cached2 = false) => {
       if (!attributes.length || attributes.some((name2) => !/^[a-zA-Z][a-zA-Z0-9._-]*$/.test(name2))) throw new Error("invalid Git attribute names");
-      const found = [], attrsPath = path17.join(dir, "info", "attributes");
+      const found = [], attrsPath = path18.join(dir, "info", "attributes");
       try {
         await writeFile4(attrsPath, infoAttributes ?? Buffer.alloc(0));
         for (const batch of paths.length ? [paths] : []) {
@@ -6039,7 +6194,7 @@ async function withShadowGit(worktree, git4, operation4) {
       const writeEnv = { ...env, GIT_OBJECT_DIRECTORY: objectDir };
       delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
       const actual = (await invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "hash-object", "-w", "--stdin"], root, writeEnv, value)).toString("ascii").trim();
-      const expected = createHash15(objectFormat).update(`blob ${value.length}\0`).update(value).digest("hex");
+      const expected = createHash16(objectFormat).update(`blob ${value.length}\0`).update(value).digest("hex");
       await assertObjectStore();
       if (actual !== expected) throw new Error("Git object write diverged");
       return actual;
@@ -6062,7 +6217,7 @@ Private merge preparation
       const writeEnv = { ...env, GIT_OBJECT_DIRECTORY: objectDir };
       delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
       const actual = (await invoke2([`--git-dir=${dir}`, `--work-tree=${root}`, "hash-object", "-t", "commit", "-w", "--stdin"], root, writeEnv, value)).toString("ascii").trim();
-      const expected = createHash15(objectFormat).update(`commit ${value.length}\0`).update(value).digest("hex");
+      const expected = createHash16(objectFormat).update(`commit ${value.length}\0`).update(value).digest("hex");
       await assertObjectStore();
       if (actual !== expected) throw new Error("isolated merge commit object write diverged");
       return actual;
@@ -6072,8 +6227,8 @@ Private merge preparation
       delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
       for (const batch of batches(paths, (value) => value)) {
         await assertObjectStore();
-        await utimes(path17.join(dir, "index"), /* @__PURE__ */ new Date(1e3), /* @__PURE__ */ new Date(1e3));
-        await invoke2(["--literal-pathspecs", `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path17.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "add", "--", ...batch], root, writeEnv);
+        await utimes(path18.join(dir, "index"), /* @__PURE__ */ new Date(1e3), /* @__PURE__ */ new Date(1e3));
+        await invoke2(["--literal-pathspecs", `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path18.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "add", "--", ...batch], root, writeEnv);
         await assertObjectStore();
       }
     };
@@ -6086,7 +6241,7 @@ Private merge preparation
         const current2 = await metadata(indexPath);
         if (!current2 || !current2.equals(expectedIndex) || await git4(["rev-parse", "--verify", "HEAD^{commit}"], root) !== head) throw new Error("Git HEAD or index changed before index publication");
         await run(["update-index", "--no-split-index"]);
-        const replacement = await metadata(path17.join(dir, "index"));
+        const replacement = await metadata(path18.join(dir, "index"));
         if (!replacement) throw new Error("isolated Git index is missing");
         await lock.writeFile(replacement);
         await lock.sync();
@@ -6140,7 +6295,7 @@ Private merge preparation
         folded.add(key8);
       }
       await run(["read-tree", "--no-sparse-checkout", ours]);
-      const attrsPath = path17.join(dir, "info", "attributes"), rules = Buffer.concat([infoAttributes ?? Buffer.alloc(0), Buffer.from(`
+      const attrsPath = path18.join(dir, "info", "attributes"), rules = Buffer.concat([infoAttributes ?? Buffer.alloc(0), Buffer.from(`
 * -filter
 ${binaryPaths.map(binaryAttributeRule).join("")}`)]);
       if (rules.length > maxOutput) throw new Error("LFS merge attribute rules exceed the bounded limit");
@@ -6159,7 +6314,7 @@ ${binaryPaths.map(binaryAttributeRule).join("")}`)]);
         await assertObjectStore();
         const writeEnv = { ...env, GIT_OBJECT_DIRECTORY: objectDir };
         delete writeEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES;
-        const result2 = await invokeResult([`--attr-source=${ours}`, `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path17.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", "merge-tree", "--write-tree", "-z", ours, theirs], root, writeEnv);
+        const result2 = await invokeResult([`--attr-source=${ours}`, `--git-dir=${dir}`, `--work-tree=${root}`, "-c", `core.hooksPath=${path18.join(temp, "hooks")}`, "-c", "core.fsmonitor=false", "-c", "merge.default=text", "merge-tree", "--write-tree", "-z", ours, theirs], root, writeEnv);
         await assertObjectStore();
         if (result2.status !== 0 && result2.status !== 1) throw new Error(`isolated Git merge-tree failed: ${result2.error}`);
         return { status: result2.status === 0 ? "clean" : "conflicts", output: result2.output, binaryPaths };
@@ -6167,7 +6322,7 @@ ${binaryPaths.map(binaryAttributeRule).join("")}`)]);
         await writeFile4(attrsPath, blockedAttributes);
       }
     };
-    shadow = { dir, root, indexFile: path17.join(dir, "index"), fileMode, run, mergeTree, checkAttributes, writeObject, writeMergeCommit, stageFiles, publishIndex };
+    shadow = { dir, root, indexFile: path18.join(dir, "index"), fileMode, run, mergeTree, checkAttributes, writeObject, writeMergeCommit, stageFiles, publishIndex };
     const result = await operation4(shadow);
     await assertObjectStore();
     const finalIndex = await metadata(indexPath), finalShared = sharedPath ? await metadata(sharedPath) : void 0, finalExclude = await metadata(excludePath), finalAttributes = await metadata(attributesPath);
@@ -6184,7 +6339,7 @@ function entries2(data, allowUnmerged = false) {
     if (!match) throw new Error("invalid Git index entry");
     if (match[4] !== "0" && !allowUnmerged) throw new Error("unmerged Git index requires explicit conflict resolution");
     const relative2 = match[5];
-    if (path17.isAbsolute(relative2) || relative2.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("unsafe Git index path");
+    if (path18.isAbsolute(relative2) || relative2.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("unsafe Git index path");
     result.push({ path: relative2, oid: match[3], mode: match[2], flag: match[1], stage: match[4] });
   }
   return result;
@@ -6208,15 +6363,15 @@ function batches(items, render) {
 }
 function parsePointer(pointer, indexOid) {
   const algorithm = indexOid.length === 40 ? "sha1" : "sha256";
-  if (createHash15(algorithm).update(`blob ${pointer.length}\0`).update(pointer).digest("hex") !== indexOid) throw new Error("LFS pointer Git object hash mismatch");
-  if (pointer.length === 0) return { oid: createHash15("sha256").update(pointer).digest("hex"), size: 0 };
+  if (createHash16(algorithm).update(`blob ${pointer.length}\0`).update(pointer).digest("hex") !== indexOid) throw new Error("LFS pointer Git object hash mismatch");
+  if (pointer.length === 0) return { oid: createHash16("sha256").update(pointer).digest("hex"), size: 0 };
   const value = parseLfsPointer(pointer);
   if (!value || value.size <= 0) throw new Error("LFS index contains an invalid pointer or unsupported extension");
   return value;
 }
 async function indexedLfs(shadow, allowUnmerged) {
   const all = entries2(await shadow.run(["ls-files", "--stage", "-v", "-z"]), allowUnmerged);
-  if (all.some((item) => item.stage !== "0" && path17.posix.basename(item.path).toLowerCase() === ".gitattributes")) throw new Error("unmerged Git attributes require explicit conflict resolution");
+  if (all.some((item) => item.stage !== "0" && path18.posix.basename(item.path).toLowerCase() === ".gitattributes")) throw new Error("unmerged Git attributes require explicit conflict resolution");
   const indexed2 = all.filter((item) => item.stage === "0");
   const selected = [], attributes = await shadow.checkAttributes(indexed2.map((item) => item.path), ["filter"], true);
   for (let i = 0; i < indexed2.length; i++) {
@@ -6256,8 +6411,8 @@ async function indexedLfs(shadow, allowUnmerged) {
   });
 }
 async function hydrated(root, item) {
-  const file = path17.resolve(root, ...item.path.split("/")), relative2 = path17.relative(root, file);
-  if (!relative2 || relative2.startsWith(".." + path17.sep) || path17.isAbsolute(relative2)) throw new Error("LFS path escapes its worktree");
+  const file = path18.resolve(root, ...item.path.split("/")), relative2 = path18.relative(root, file);
+  if (!relative2 || relative2.startsWith(".." + path18.sep) || path18.isAbsolute(relative2)) throw new Error("LFS path escapes its worktree");
   let info;
   try {
     info = await lstat9(file, { bigint: true });
@@ -6276,7 +6431,7 @@ async function hydrated(root, item) {
   try {
     const before = await handle.stat({ bigint: true });
     if (before.dev !== info.dev || before.ino !== info.ino || before.size !== info.size) throw new Error(`LFS input changed while opening: ${item.path}`);
-    const hash13 = createHash15("sha256");
+    const hash13 = createHash16("sha256");
     for await (const chunk of handle.createReadStream({ autoClose: false })) hash13.update(chunk);
     const after = await handle.stat({ bigint: true }), current2 = await lstat9(file, { bigint: true });
     if (!current2.isFile() || current2.isSymbolicLink() || after.size !== before.size || after.mode !== before.mode || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs || current2.ino !== before.ino || current2.dev !== before.dev || current2.size !== after.size || current2.mode !== after.mode || current2.mtimeNs !== after.mtimeNs || current2.ctimeNs !== after.ctimeNs) throw new Error(`LFS input changed while hashing: ${item.path}`);
@@ -6346,7 +6501,7 @@ var init_git_safe_status = __esm({
     init_lfs();
     maxOutput = 32 * 1024 * 1024;
     maxMetadata = 32 * 1024 * 1024;
-    samePath6 = (a, b) => process.platform === "win32" ? path17.resolve(a).toLowerCase() === path17.resolve(b).toLowerCase() : path17.resolve(a) === path17.resolve(b);
+    samePath6 = (a, b) => process.platform === "win32" ? path18.resolve(a).toLowerCase() === path18.resolve(b).toLowerCase() : path18.resolve(a) === path18.resolve(b);
     listShadowIndexedLfs = (shadow) => indexedLfs(shadow, false);
     listIndexedLfs = (worktree, git4) => withShadowGit(worktree, git4, listShadowIndexedLfs);
     safeGitStatus = async (worktree, git4) => (await safeWorktreeQuery(worktree, git4, ["status", "--porcelain", "--untracked-files=normal"])).toString("utf8").trim();
@@ -6357,13 +6512,13 @@ var init_git_safe_status = __esm({
 });
 
 // src/git-lfs-checkout.ts
-import { lstat as lstat10, readdir as readdir10, writeFile as writeFile5 } from "node:fs/promises";
-import path18 from "node:path";
+import { lstat as lstat10, readdir as readdir11, writeFile as writeFile5 } from "node:fs/promises";
+import path19 from "node:path";
 async function requireRealDirectory(value) {
-  const absolute4 = path18.resolve(value), root = path18.parse(absolute4).root;
+  const absolute4 = path19.resolve(value), root = path19.parse(absolute4).root;
   let cursor = root;
-  for (const component of path18.relative(root, absolute4).split(path18.sep).filter(Boolean)) {
-    cursor = path18.join(cursor, component);
+  for (const component of path19.relative(root, absolute4).split(path19.sep).filter(Boolean)) {
+    cursor = path19.join(cursor, component);
     const info = await lstat10(cursor);
     if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`Git LFS checkout path crosses a reparse point or non-directory: ${cursor}`);
   }
@@ -6400,14 +6555,14 @@ function validateIndex(index, files) {
   if (seen.size !== files.size) throw new Error("Git LFS checkout index and pinned tree diverged");
 }
 async function populateLfsWorktree(sourceRoot, targetRoot, baseHead, git4) {
-  const source = path18.resolve(sourceRoot), target = path18.resolve(targetRoot);
+  const source = path19.resolve(sourceRoot), target = path19.resolve(targetRoot);
   if (samePath7(source, target) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(baseHead)) throw new Error("invalid Git LFS checkout source, target, or pinned commit");
   await requireRealDirectory(source);
   await requireRealDirectory(target);
-  const sourceCommon = path18.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-common-dir"], source));
-  const targetCommon = path18.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-common-dir"], target));
-  const targetGit = path18.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-dir"], target));
-  if (!samePath7(sourceCommon, targetCommon) || !samePath7(path18.dirname(targetGit), path18.join(sourceCommon, "worktrees"))) throw new Error("Git LFS checkout worktree binding diverged");
+  const sourceCommon = path19.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-common-dir"], source));
+  const targetCommon = path19.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-common-dir"], target));
+  const targetGit = path19.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-dir"], target));
+  if (!samePath7(sourceCommon, targetCommon) || !samePath7(path19.dirname(targetGit), path19.join(sourceCommon, "worktrees"))) throw new Error("Git LFS checkout worktree binding diverged");
   await requireRealDirectory(sourceCommon);
   await requireRealDirectory(targetGit);
   for (const root of [source, target]) {
@@ -6420,11 +6575,11 @@ async function populateLfsWorktree(sourceRoot, targetRoot, baseHead, git4) {
     if (storage !== void 0) throw new Error("explicit lfs.storage is not supported");
   }
   if (await git4(["rev-parse", "--verify", "HEAD^{commit}"], target) !== baseHead || await git4(["rev-parse", "--verify", `${baseHead}^{commit}`], source) !== baseHead) throw new Error("Git LFS checkout commit binding diverged");
-  const present2 = await readdir10(target);
+  const present2 = await readdir11(target);
   if (present2.length !== 1 || present2[0] !== ".git") throw new Error("Git LFS checkout requires an empty newly linked worktree");
-  const marker2 = await lstat10(path18.join(target, ".git"));
+  const marker2 = await lstat10(path19.join(target, ".git"));
   if (marker2.isSymbolicLink() || !marker2.isFile()) throw new Error("Git LFS checkout worktree metadata is not a regular file");
-  const index = path18.join(targetGit, "index");
+  const index = path19.join(targetGit, "index");
   try {
     await lstat10(index);
     throw new Error("Git LFS checkout target index already exists");
@@ -6436,10 +6591,10 @@ async function populateLfsWorktree(sourceRoot, targetRoot, baseHead, git4) {
   const indexInfo = await lstat10(index);
   if (indexInfo.isSymbolicLink() || !indexInfo.isFile()) throw new Error("Git LFS checkout index is not a regular file");
   validateIndex(await git4(["ls-files", "--stage", "-z"], target), files);
-  const selected = await listIndexedLfs(target, git4), objectsRoot = path18.join(sourceCommon, "lfs", "objects"), checked = /* @__PURE__ */ new Set();
+  const selected = await listIndexedLfs(target, git4), objectsRoot = path19.join(sourceCommon, "lfs", "objects"), checked = /* @__PURE__ */ new Set();
   for (const item of selected) {
     if (!files.has(item.path) || files.get(item.path).oid !== item.indexOid) throw new Error("Git LFS checkout index and pinned tree diverged");
-    if (path18.posix.basename(item.path).toLowerCase() === ".gitattributes") throw new Error("Git LFS cannot track its own attributes file");
+    if (path19.posix.basename(item.path).toLowerCase() === ".gitattributes") throw new Error("Git LFS cannot track its own attributes file");
     if (item.pointer.length === 0) {
       if (item.size !== 0) throw new Error("invalid empty Git LFS checkout pointer");
       continue;
@@ -6454,7 +6609,7 @@ async function populateLfsWorktree(sourceRoot, targetRoot, baseHead, git4) {
   const selectedPaths2 = new Set(selected.map((item) => item.path));
   const ordinary = [...files.keys()].filter((relative2) => !selectedPaths2.has(relative2));
   ordinary.sort((a, b) => {
-    const aAttr = path18.posix.basename(a).toLowerCase() === ".gitattributes", bAttr = path18.posix.basename(b).toLowerCase() === ".gitattributes";
+    const aAttr = path19.posix.basename(a).toLowerCase() === ".gitattributes", bAttr = path19.posix.basename(b).toLowerCase() === ".gitattributes";
     return aAttr === bAttr ? a.localeCompare(b) : aAttr ? -1 : 1;
   });
   await withShadowGit(target, git4, async (shadow) => {
@@ -6463,13 +6618,13 @@ async function populateLfsWorktree(sourceRoot, targetRoot, baseHead, git4) {
       if (paths.length) await shadow.run(["checkout-index", "-z", "--stdin"], Buffer.from(paths.join("\0") + "\0"));
     };
     await checkout(ordinary);
-    await writeFile5(path18.join(shadow.dir, "info", "attributes"), "* -filter -merge -text -ident !working-tree-encoding !eol\n");
+    await writeFile5(path19.join(shadow.dir, "info", "attributes"), "* -filter -merge -text -ident !working-tree-encoding !eol\n");
     await checkout(selected.map((item) => item.path));
   });
   for (const item of selected) {
     if (item.pointer.length === 0) continue;
     const pointer = parseLfsPointer(item.pointer);
-    await hydrateLfsObject(objectsRoot, pointer, path18.join(target, ...item.path.split("/")));
+    await hydrateLfsObject(objectsRoot, pointer, path19.join(target, ...item.path.split("/")));
   }
 }
 var samePath7;
@@ -6478,24 +6633,24 @@ var init_git_lfs_checkout = __esm({
     "use strict";
     init_lfs();
     init_git_safe_status();
-    samePath7 = (a, b) => process.platform === "win32" ? path18.resolve(a).toLowerCase() === path18.resolve(b).toLowerCase() : path18.resolve(a) === path18.resolve(b);
+    samePath7 = (a, b) => process.platform === "win32" ? path19.resolve(a).toLowerCase() === path19.resolve(b).toLowerCase() : path19.resolve(a) === path19.resolve(b);
   }
 });
 
 // src/git-paths.ts
-import path19 from "node:path";
+import path20 from "node:path";
 async function readGitPaths(root, git4, selectors) {
   const command = ["rev-parse", "--path-format=absolute"];
   if (process.platform !== "win32") {
     const paths2 = [];
-    for (const selector of selectors) paths2.push(path19.resolve(await git4([...command, ...selector], root)));
+    for (const selector of selectors) paths2.push(path20.resolve(await git4([...command, ...selector], root)));
     return paths2;
   }
   const paths = (await git4([...command, ...selectors.flat()], root)).split(/\r?\n/);
-  if (paths.length !== selectors.length || !paths.every((value) => path19.isAbsolute(value))) {
+  if (paths.length !== selectors.length || !paths.every((value) => path20.isAbsolute(value))) {
     throw new Error("invalid Git metadata paths");
   }
-  return paths.map((value) => path19.resolve(value));
+  return paths.map((value) => path20.resolve(value));
 }
 var init_git_paths = __esm({
   "src/git-paths.ts"() {
@@ -6505,7 +6660,7 @@ var init_git_paths = __esm({
 
 // src/windows-filesystem.ts
 import { execFile as execFile4 } from "node:child_process";
-import path20 from "node:path";
+import path21 from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify as promisify4 } from "node:util";
 async function readWindowsAcl(file) {
@@ -6535,15 +6690,15 @@ var init_windows_filesystem = __esm({
     "use strict";
     exec2 = promisify4(execFile4);
     helper = fileURLToPath(new URL("../bin/captain-filesystem.exe", import.meta.url));
-    nativePath = (file) => path20.toNamespacedPath(path20.resolve(file));
+    nativePath = (file) => path21.toNamespacedPath(path21.resolve(file));
     options = { windowsHide: true, maxBuffer: 1024 * 1024 };
   }
 });
 
 // src/git-lfs-fastforward.ts
-import { createHash as createHash16, randomUUID as randomUUID3 } from "node:crypto";
-import { chmod, link as link3, lstat as lstat11, mkdir as mkdir5, mkdtemp as mkdtemp3, open as open3, readFile as readFile11, readdir as readdir11, realpath as realpath8, rename as rename4, unlink as unlink4, writeFile as writeFile6 } from "node:fs/promises";
-import path21 from "node:path";
+import { createHash as createHash17, randomUUID as randomUUID3 } from "node:crypto";
+import { chmod, link as link3, lstat as lstat11, mkdir as mkdir5, mkdtemp as mkdtemp3, open as open3, readFile as readFile11, readdir as readdir12, realpath as realpath8, rename as rename4, unlink as unlink4, writeFile as writeFile6 } from "node:fs/promises";
+import path22 from "node:path";
 async function directoryIdentity(value) {
   const info = await lstat11(value, { bigint: true });
   if (info.isSymbolicLink() || !info.isDirectory() || !info.ino) throw new Error("Git LFS directory has no safe stable identity");
@@ -6559,7 +6714,7 @@ async function capturePosixDirectories(root, changed2) {
     let relative2 = "";
     for (const component of name2.split("/").slice(0, -1)) {
       relative2 = relative2 ? `${relative2}/${component}` : component;
-      const target = path21.join(root, ...relative2.split("/"));
+      const target = path22.join(root, ...relative2.split("/"));
       let value;
       try {
         value = await directoryIdentity(target);
@@ -6594,7 +6749,7 @@ async function verifyPosixChangeParents(plan, name2, lookup2) {
   let relative2 = "";
   for (const component of name2.split("/").slice(0, -1)) {
     relative2 = relative2 ? `${relative2}/${component}` : component;
-    const expected = lookup2.get(relative2), target = path21.join(plan.root, ...relative2.split("/"));
+    const expected = lookup2.get(relative2), target = path22.join(plan.root, ...relative2.split("/"));
     if (!expected) throw new Error(`signed POSIX fast-forward plan lacks a destination parent: ${relative2}`);
     await safeDir(target);
     if (!sameDirectoryIdentity2(expected, await directoryIdentity(target))) throw new Error(`POSIX destination directory identity changed: ${relative2}`);
@@ -6602,7 +6757,7 @@ async function verifyPosixChangeParents(plan, name2, lookup2) {
 }
 function safeRelative(value) {
   const parts2 = value.split("/");
-  if (!value || /[\x00-\x1f\x7f\\]/.test(value) || value.includes("\uFFFD") || path21.isAbsolute(value) || parts2.some((p) => !p || p === "." || p === ".." || p.toLowerCase() === ".git")) throw new Error("unsafe Git LFS fast-forward path");
+  if (!value || /[\x00-\x1f\x7f\\]/.test(value) || value.includes("\uFFFD") || path22.isAbsolute(value) || parts2.some((p) => !p || p === "." || p === ".." || p.toLowerCase() === ".git")) throw new Error("unsafe Git LFS fast-forward path");
   if (process.platform === "win32" && parts2.some((p) => /[<>:"|?*]/.test(p) || /[. ]$/.test(p) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(p))) throw new Error("unsafe Windows Git LFS fast-forward path");
   return value;
 }
@@ -6644,10 +6799,10 @@ function tree(data) {
   return map;
 }
 async function safeDir(value, create = false) {
-  const absolute4 = path21.resolve(value), base = path21.parse(absolute4).root;
+  const absolute4 = path22.resolve(value), base = path22.parse(absolute4).root;
   let current2 = base;
-  for (const part of path21.relative(base, absolute4).split(path21.sep).filter(Boolean)) {
-    current2 = path21.join(current2, part);
+  for (const part of path22.relative(base, absolute4).split(path22.sep).filter(Boolean)) {
+    current2 = path22.join(current2, part);
     let info;
     try {
       info = await lstat11(current2);
@@ -6665,7 +6820,7 @@ async function safeDir(value, create = false) {
 }
 async function fingerprint(file) {
   try {
-    await safeDir(path21.dirname(file));
+    await safeDir(path22.dirname(file));
     const info = await lstat11(file, { bigint: true });
     if (info.isSymbolicLink() || !info.isFile() || !info.ino) throw new Error(`Git LFS fast-forward requires a regular file with a stable ID: ${file}`);
     const value = await hashLfsFile(file), after = await lstat11(file, { bigint: true });
@@ -6690,7 +6845,7 @@ async function writeDurable(file, bytes) {
 }
 async function inheritedWindowsFileAcl(parent) {
   await safeDir(parent);
-  const file = path21.join(parent, `captain-acl-probe-${randomUUID3()}`), handle = await open3(file, "wx");
+  const file = path22.join(parent, `captain-acl-probe-${randomUUID3()}`), handle = await open3(file, "wx");
   const owned = await handle.stat({ bigint: true });
   await handle.close();
   try {
@@ -6705,7 +6860,7 @@ async function inheritedWindowsFileAcl(parent) {
 async function prepareWindowsDirectories(root, txn, changed2, next) {
   const roots = [], byPath = /* @__PURE__ */ new Map();
   if (process.platform !== "win32") return { roots, byPath };
-  const stagingParent = path21.join(txn, "directories");
+  const stagingParent = path22.join(txn, "directories");
   await mkdir5(stagingParent);
   const stagingAcl = await readWindowsAcl(stagingParent);
   for (const name2 of changed2) {
@@ -6718,14 +6873,14 @@ async function prepareWindowsDirectories(root, txn, changed2, next) {
       if (byPath.has(key8)) continue;
       const parentPlan = previous ? byPath.get(previous.toLowerCase()) : void 0;
       if (parentPlan) {
-        const staged2 = path21.join(parentPlan.staged, part);
+        const staged2 = path22.join(parentPlan.staged, part);
         await mkdir5(staged2);
         const node2 = { path: relative2, id: await directoryIdentity(staged2), acl: await readWindowsAcl(staged2) };
         parentPlan.root.nodes.push(node2);
         byPath.set(key8, { root: parentPlan.root, staged: staged2, node: node2 });
         continue;
       }
-      const target = path21.join(root, ...relative2.split("/"));
+      const target = path22.join(root, ...relative2.split("/"));
       let info;
       try {
         info = await lstat11(target);
@@ -6737,11 +6892,11 @@ async function prepareWindowsDirectories(root, txn, changed2, next) {
         await safeDir(target);
         continue;
       }
-      const parent = path21.dirname(target);
+      const parent = path22.dirname(target);
       await safeDir(parent);
       const parentId = await directoryIdentity(parent), parentAcl = await readWindowsAcl(parent);
       if (parentAcl !== stagingAcl) throw new Error(`Windows inherited directory ACL cannot be verified: ${relative2}`);
-      const staged = path21.join(stagingParent, hashText(relative2));
+      const staged = path22.join(stagingParent, hashText(relative2));
       await mkdir5(staged);
       const node = { path: relative2, id: await directoryIdentity(staged), acl: await readWindowsAcl(staged) };
       const entry2 = { path: relative2, staged, parent_id: parentId, parent_acl: parentAcl, nodes: [node] };
@@ -6767,10 +6922,10 @@ async function verifyWindowsDirectories(plan) {
   const roots = plan.windows_directories ?? [], seen = /* @__PURE__ */ new Set();
   if (!Array.isArray(roots) || roots.length > 2e5) throw new Error("invalid Windows directory plan");
   for (const entry2 of roots) {
-    const rootPath = safeRelative(entry2.path), key8 = rootPath.toLowerCase(), target = path21.join(plan.root, ...rootPath.split("/"));
-    if (seen.has(key8) || roots.some((other) => other !== entry2 && (key8.startsWith(`${other.path.toLowerCase()}/`) || other.path.toLowerCase().startsWith(`${key8}/`))) || !samePath8(path21.dirname(entry2.staged), path21.join(plan.transaction_dir, "directories")) || path21.basename(entry2.staged) !== hashText(rootPath) || !Array.isArray(entry2.nodes) || !entry2.nodes.length) throw new Error("invalid Windows signed directory root");
+    const rootPath = safeRelative(entry2.path), key8 = rootPath.toLowerCase(), target = path22.join(plan.root, ...rootPath.split("/"));
+    if (seen.has(key8) || roots.some((other) => other !== entry2 && (key8.startsWith(`${other.path.toLowerCase()}/`) || other.path.toLowerCase().startsWith(`${key8}/`))) || !samePath8(path22.dirname(entry2.staged), path22.join(plan.transaction_dir, "directories")) || path22.basename(entry2.staged) !== hashText(rootPath) || !Array.isArray(entry2.nodes) || !entry2.nodes.length) throw new Error("invalid Windows signed directory root");
     seen.add(key8);
-    const parent = path21.dirname(target);
+    const parent = path22.dirname(target);
     await safeDir(parent);
     if (!sameDirectoryIdentity2(entry2.parent_id, await directoryIdentity(parent)) || entry2.parent_acl !== await readWindowsAcl(parent)) throw new Error(`Windows directory parent changed: ${rootPath}`);
     const staged = await optionalDirectory(entry2.staged), published = await optionalDirectory(target);
@@ -6780,32 +6935,32 @@ async function verifyWindowsDirectories(plan) {
       const name2 = safeRelative(node.path), nodeKey = name2.toLowerCase();
       if (nodeKeys.has(nodeKey) || !(nodeKey === key8 || nodeKey.startsWith(`${key8}/`))) throw new Error("invalid Windows signed directory node");
       nodeKeys.add(nodeKey);
-      const suffix = name2.slice(rootPath.length).replace(/^\//, ""), actual = suffix ? path21.join(active2, ...suffix.split("/")) : active2;
+      const suffix = name2.slice(rootPath.length).replace(/^\//, ""), actual = suffix ? path22.join(active2, ...suffix.split("/")) : active2;
       await safeDir(actual);
       if (!sameDirectoryIdentity2(node.id, await directoryIdentity(actual)) || node.acl !== await readWindowsAcl(actual)) throw new Error(`Windows directory identity or ACL changed: ${name2}`);
-      const allowed = new Set(entry2.nodes.filter((child) => path21.posix.dirname(child.path).toLowerCase() === nodeKey).map((child) => path21.posix.basename(child.path).toLowerCase()));
+      const allowed = new Set(entry2.nodes.filter((child) => path22.posix.dirname(child.path).toLowerCase() === nodeKey).map((child) => path22.posix.basename(child.path).toLowerCase()));
       if (!staged) {
-        for (const change of plan.changes) if (change.after && path21.posix.dirname(change.path).toLowerCase() === nodeKey) allowed.add(path21.posix.basename(change.path).toLowerCase());
+        for (const change of plan.changes) if (change.after && path22.posix.dirname(change.path).toLowerCase() === nodeKey) allowed.add(path22.posix.basename(change.path).toLowerCase());
       }
-      for (const name3 of await readdir11(actual)) if (!allowed.has(name3.toLowerCase())) throw new Error(`Windows directory contains foreign user data: ${node.path}/${name3}`);
+      for (const name3 of await readdir12(actual)) if (!allowed.has(name3.toLowerCase())) throw new Error(`Windows directory contains foreign user data: ${node.path}/${name3}`);
     }
     if (!nodeKeys.has(key8)) throw new Error("Windows signed directory root node is missing");
   }
 }
 async function windowsChangeParent(plan, name2) {
-  const relative2 = path21.posix.dirname(name2), key8 = relative2.toLowerCase();
+  const relative2 = path22.posix.dirname(name2), key8 = relative2.toLowerCase();
   for (const entry2 of plan.windows_directories ?? []) {
     if (!(key8 === entry2.path.toLowerCase() || key8.startsWith(`${entry2.path.toLowerCase()}/`))) continue;
-    const staged = await optionalDirectory(entry2.staged), target = path21.join(plan.root, ...entry2.path.split("/")), published = await optionalDirectory(target);
+    const staged = await optionalDirectory(entry2.staged), target = path22.join(plan.root, ...entry2.path.split("/")), published = await optionalDirectory(target);
     if (Boolean(staged) === Boolean(published)) throw new Error(`Windows directory conflicts with foreign state: ${entry2.path}`);
     const node = entry2.nodes.find((value) => value.path.toLowerCase() === key8);
     if (!node) throw new Error(`Windows directory plan is missing: ${relative2}`);
-    const suffix = relative2.slice(entry2.path.length).replace(/^\//, ""), actual = suffix ? path21.join(staged ? entry2.staged : target, ...suffix.split("/")) : staged ? entry2.staged : target;
+    const suffix = relative2.slice(entry2.path.length).replace(/^\//, ""), actual = suffix ? path22.join(staged ? entry2.staged : target, ...suffix.split("/")) : staged ? entry2.staged : target;
     await safeDir(actual);
     if (!sameDirectoryIdentity2(node.id, await directoryIdentity(actual)) || node.acl !== await readWindowsAcl(actual)) throw new Error(`Windows directory identity or ACL changed: ${relative2}`);
     return actual;
   }
-  return path21.dirname(path21.join(plan.root, ...name2.split("/")));
+  return path22.dirname(path22.join(plan.root, ...name2.split("/")));
 }
 function regular(entry2) {
   return !entry2 || entry2.mode === "100644" || entry2.mode === "100755";
@@ -6843,7 +6998,7 @@ async function assertVisibleFastForwardIndex(root, git4, operation4 = "Git LFS f
   }
 }
 async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
-  root = path21.resolve(root);
+  root = path22.resolve(root);
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(oldHead) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(newHead) || !branch || branch.startsWith("-") || branch.includes("\0")) throw new Error("invalid Git LFS fast-forward binding");
   await safeDir(root);
   await rejectAlternateStorage(root, git4);
@@ -6857,7 +7012,7 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
   const rootInfo = await lstat11(root, { bigint: true }), gitInfo = await lstat11(gitDir, { bigint: true });
   const rootId = await directoryIdentity(root), gitDirId = await directoryIdentity(gitDir), commonDirId = await directoryIdentity(common2);
   if (rootInfo.dev !== gitInfo.dev || !gitInfo.ino) throw new Error("Git LFS fast-forward requires a same-volume Git directory and stable file IDs");
-  const oldIndex = await fingerprint(path21.join(gitDir, "index"));
+  const oldIndex = await fingerprint(path22.join(gitDir, "index"));
   if (!oldIndex || oldIndex.size > maxIndexBytes) throw new Error("Git LFS fast-forward index is missing or exceeds the supported limit");
   return withShadowGit(root, git4, async (shadow) => {
     const indexTree = (await shadow.run(["write-tree"])).toString("ascii").trim();
@@ -6877,7 +7032,7 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
     const oldLfs = new Map((await listShadowIndexedLfs(shadow)).map((item) => [item.path, item]));
     const oldFiles = /* @__PURE__ */ new Map();
     for (const name2 of changed2) {
-      const original = path21.join(root, ...name2.split("/")), before = await fingerprint(original), oldEntry = previous.get(name2);
+      const original = path22.join(root, ...name2.split("/")), before = await fingerprint(original), oldEntry = previous.get(name2);
       if (!regular(oldEntry)) throw new Error(`Git LFS fast-forward refuses symlink, submodule, or type change: ${name2}`);
       if (oldEntry && !before) throw new Error(`Git LFS fast-forward target file is missing: ${name2}`);
       if (!oldEntry && before) throw new Error(`Git LFS fast-forward would overwrite an existing or ignored file: ${name2}`);
@@ -6897,15 +7052,15 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
     await rejectLockable();
     const next = indexed(await shadow.run(["ls-files", "--stage", "-z"]));
     for (const name2 of changed2) if (!regular(previous.get(name2)) || !regular(next.get(name2))) throw new Error(`Git LFS fast-forward refuses symlink, submodule, or type change: ${name2}`);
-    const txn = await mkdtemp3(path21.join(gitDir, "captain-lfs-ff-")), txnInfo = await lstat11(txn, { bigint: true });
+    const txn = await mkdtemp3(path22.join(gitDir, "captain-lfs-ff-")), txnInfo = await lstat11(txn, { bigint: true });
     if (!txnInfo.ino || txnInfo.dev !== gitInfo.dev) throw new Error("Git LFS fast-forward transaction has no stable identity");
-    const staging = path21.join(txn, "materialized"), prepared = path21.join(txn, "prepared"), backups = path21.join(txn, "backups");
+    const staging = path22.join(txn, "materialized"), prepared = path22.join(txn, "prepared"), backups = path22.join(txn, "backups");
     await mkdir5(staging);
     await mkdir5(prepared);
     await mkdir5(backups);
     const directories = await prepareWindowsDirectories(root, txn, changed2, next), inheritedFileAcls = /* @__PURE__ */ new Map();
     const lfs = await listShadowIndexedLfs(shadow), lfsByPath = new Map(lfs.map((item) => [item.path, item]));
-    const attrs = [...next.values()].filter((item) => path21.posix.basename(item.path).toLowerCase() === ".gitattributes").map((item) => item.path).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+    const attrs = [...next.values()].filter((item) => path22.posix.basename(item.path).toLowerCase() === ".gitattributes").map((item) => item.path).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
     if (attrs.some((name2) => lfsByPath.has(name2) || !regular(next.get(name2)))) throw new Error("Git LFS attributes must be regular files and cannot track themselves");
     const checkout = async (names2) => {
       if (names2.length) await shadow.run([`--work-tree=${staging}`, "checkout-index", "--force", "-z", "--stdin"], Buffer.from(names2.join("\0") + "\0"));
@@ -6913,10 +7068,10 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
     await checkout(attrs);
     const ordinary = changed2.filter((name2) => next.has(name2) && !lfsByPath.has(name2));
     await checkout(ordinary);
-    const objects = path21.join(common2, "lfs", "objects");
+    const objects = path22.join(common2, "lfs", "objects");
     for (const name2 of changed2.filter((name3) => lfsByPath.has(name3))) {
-      const item = lfsByPath.get(name2), file = path21.join(staging, ...name2.split("/"));
-      await safeDir(path21.dirname(file), true);
+      const item = lfsByPath.get(name2), file = path22.join(staging, ...name2.split("/"));
+      await safeDir(path22.dirname(file), true);
       await writeFile6(file, item.pointer, { flag: "wx" });
       if (item.pointer.length) {
         const pointer = parseLfsPointer(item.pointer);
@@ -6928,22 +7083,22 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
     }
     const changes3 = [];
     for (const name2 of changed2) {
-      const original = path21.join(root, ...name2.split("/")), before = oldFiles.get(name2), oldEntry = previous.get(name2), nextEntry = next.get(name2);
+      const original = path22.join(root, ...name2.split("/")), before = oldFiles.get(name2), oldEntry = previous.get(name2), nextEntry = next.get(name2);
       if (!matches(before, await fingerprint(original))) throw new Error(`Git LFS fast-forward target changed while preparing: ${name2}`);
       if (!oldEntry && !nextEntry) throw new Error("Git LFS fast-forward change is not bound to a tree");
-      const key8 = hashText(name2), backup = before ? path21.join(backups, key8) : void 0;
+      const key8 = hashText(name2), backup = before ? path22.join(backups, key8) : void 0;
       let after, staged;
       if (nextEntry) {
-        const materialized = path21.join(staging, ...name2.split("/"));
-        staged = path21.join(prepared, key8);
+        const materialized = path22.join(staging, ...name2.split("/"));
+        staged = path22.join(prepared, key8);
         await rename4(materialized, staged);
         after = await fingerprint(staged);
         if (!after) throw new Error(`Git LFS fast-forward did not prepare target file: ${name2}`);
       }
       let windows_acl;
       if (process.platform === "win32") {
-        const destinationParent = path21.dirname(original);
-        const stagedParent = directories.byPath.get(path21.posix.dirname(name2).toLowerCase())?.staged;
+        const destinationParent = path22.dirname(original);
+        const stagedParent = directories.byPath.get(path22.posix.dirname(name2).toLowerCase())?.staged;
         const aclParent = stagedParent ?? destinationParent;
         try {
           await safeDir(aclParent);
@@ -6953,7 +7108,7 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
         const parent = await readWindowsAcl(aclParent), beforeAcl = before ? await readWindowsAcl(original) : void 0, afterAcl = staged ? await readWindowsAcl(staged) : void 0;
         if (beforeAcl && afterAcl && beforeAcl !== afterAcl) throw new Error(`Windows ACL would change during Git LFS fast-forward: ${name2}`);
         if (!before && staged) {
-          const probeParent = stagedParent ?? path21.dirname(staged);
+          const probeParent = stagedParent ?? path22.dirname(staged);
           if (!stagedParent && parent !== await readWindowsAcl(probeParent)) throw new Error(`Windows ACL inheritance differs at the destination: ${name2}`);
           let expected = inheritedFileAcls.get(probeParent);
           if (!expected) {
@@ -6969,10 +7124,10 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
     await shadow.run(["update-index", "--no-split-index"]);
     const bytes = await readFile11(shadow.indexFile);
     if (bytes.length > maxIndexBytes) throw new Error("Git LFS prepared index exceeds the supported limit");
-    const preparedIndex = path21.join(txn, "index.prepared");
+    const preparedIndex = path22.join(txn, "index.prepared");
     await writeDurable(preparedIndex, bytes);
     const newIndex = await fingerprint(preparedIndex);
-    if (!newIndex || !matches(await fingerprint(path21.join(gitDir, "index")), oldIndex)) throw new Error("Git index changed during LFS fast-forward preparation");
+    if (!newIndex || !matches(await fingerprint(path22.join(gitDir, "index")), oldIndex)) throw new Error("Git index changed during LFS fast-forward preparation");
     await assertVisibleFastForwardIndex(root, git4);
     if (!sameMetadata(metadata2, await captureMetadata(root, git4))) throw new Error("Git metadata changed during LFS fast-forward preparation");
     const plan = {
@@ -7003,11 +7158,11 @@ async function prepareLfsFastForward(root, branch, oldHead, newHead, git4) {
   });
 }
 function inside2(parent, candidate) {
-  const part = path21.relative(path21.resolve(parent), path21.resolve(candidate));
-  return Boolean(part) && part !== ".." && !part.startsWith(`..${path21.sep}`) && !path21.isAbsolute(part);
+  const part = path22.relative(path22.resolve(parent), path22.resolve(candidate));
+  return Boolean(part) && part !== ".." && !part.startsWith(`..${path22.sep}`) && !path22.isAbsolute(part);
 }
 async function verifyPlan(plan, git4, allowAdvanced = false) {
-  if (plan.schema_version !== 1 || !samePath8(path21.dirname(plan.transaction_dir), plan.git_dir) || !path21.basename(plan.transaction_dir).startsWith("captain-lfs-ff-") || !inside2(plan.transaction_dir, plan.prepared_index)) throw new Error("invalid signed Git LFS fast-forward plan");
+  if (plan.schema_version !== 1 || !samePath8(path22.dirname(plan.transaction_dir), plan.git_dir) || !path22.basename(plan.transaction_dir).startsWith("captain-lfs-ff-") || !inside2(plan.transaction_dir, plan.prepared_index)) throw new Error("invalid signed Git LFS fast-forward plan");
   await safeDir(plan.root);
   await safeDir(plan.git_dir);
   await safeDir(plan.common_git_dir);
@@ -7037,7 +7192,7 @@ async function verifyPlan(plan, git4, allowAdvanced = false) {
 }
 async function validateChange(plan, item, posixDirectories) {
   await verifyPosixChangeParents(plan, item.path, posixDirectories);
-  const target = path21.join(plan.root, ...item.path.split("/")), current2 = await fingerprint(target);
+  const target = path22.join(plan.root, ...item.path.split("/")), current2 = await fingerprint(target);
   const backup = item.backup ? await fingerprint(item.backup) : void 0, staged = item.staged ? await fingerprint(item.staged) : void 0;
   if (item.before && !matches(backup, item.before) && !(matches(current2, item.before) && !backup)) throw new Error(`Git LFS fast-forward target or backup changed: ${item.path}`);
   if (!item.before && backup) throw new Error(`unexpected Git LFS fast-forward backup: ${item.path}`);
@@ -7055,7 +7210,7 @@ async function validateTransitionState(plan, head, validateInputs) {
   await verifyWindowsDirectories(plan);
   const posixDirectories = posixDirectoryLookup(plan);
   if (validateInputs) await validateInputs();
-  const index = path21.join(plan.git_dir, "index"), lock = `${index}.lock`;
+  const index = path22.join(plan.git_dir, "index"), lock = `${index}.lock`;
   const currentIndex = await fingerprint(index);
   const oldIndex = matches(currentIndex, plan.old_index), newIndex = matches(currentIndex, plan.new_index);
   if (!oldIndex && !newIndex) throw new Error("Git LFS fast-forward index diverged from its signed state");
@@ -7067,7 +7222,7 @@ async function validateTransitionState(plan, head, validateInputs) {
   }
   for (const change of plan.changes) {
     await validateChange(plan, change, posixDirectories);
-    if ((newIndex || existingLock) && !matches(await fingerprint(path21.join(plan.root, ...change.path.split("/"))), change.after)) {
+    if ((newIndex || existingLock) && !matches(await fingerprint(path22.join(plan.root, ...change.path.split("/"))), change.after)) {
       throw new Error(`Git LFS fast-forward index publication preceded its target file: ${change.path}`);
     }
   }
@@ -7077,7 +7232,7 @@ async function validateLfsFastForwardRecovery(plan, git4, validateInputs) {
   if (!/^[a-f0-9]{64}$/.test(plan.input_manifest ?? "")) throw new Error("signed LFS transition requires input validation");
   const head = await verifyPlan(plan, git4, true);
   if (head !== plan.old_head && head !== plan.new_head) {
-    if (await fingerprint(path21.join(plan.git_dir, "index.lock"))) throw new Error("Git LFS fast-forward found a foreign index lock");
+    if (await fingerprint(path22.join(plan.git_dir, "index.lock"))) throw new Error("Git LFS fast-forward found a foreign index lock");
     return { state: "advanced", head };
   }
   await validateTransitionState(plan, head, validateInputs);
@@ -7095,7 +7250,7 @@ async function applyLfsTransition(plan, git4, authorize, checkpoint, advanceRef,
     await verifyPlan(plan, git4);
     await verifyWindowsDirectories(plan);
     if (await optionalDirectory(directory2.staged)) {
-      const target = path21.join(plan.root, ...directory2.path.split("/"));
+      const target = path22.join(plan.root, ...directory2.path.split("/"));
       await moveWindowsDirectoryNoReplace(directory2.staged, target);
       await checkpoint("directory-moved");
       await verifyWindowsDirectories(plan);
@@ -7107,8 +7262,8 @@ async function applyLfsTransition(plan, git4, authorize, checkpoint, advanceRef,
     await verifyPlan(plan, git4);
     await verifyWindowsDirectories(plan);
     await validateChange(plan, change, posixDirectories);
-    const target = path21.join(plan.root, ...change.path.split("/"));
-    if (change.after) await safeDir(path21.dirname(target));
+    const target = path22.join(plan.root, ...change.path.split("/"));
+    if (change.after) await safeDir(path22.dirname(target));
     let current2 = await fingerprint(target);
     if (change.before && matches(current2, change.before) && !await fingerprint(change.backup)) {
       await rename4(target, change.backup);
@@ -7150,7 +7305,7 @@ async function applyLfsTransition(plan, git4, authorize, checkpoint, advanceRef,
   await verifyWindowsDirectories(plan);
   for (const change of plan.changes) {
     await validateChange(plan, change, posixDirectories);
-    const current2 = await fingerprint(path21.join(plan.root, ...change.path.split("/")));
+    const current2 = await fingerprint(path22.join(plan.root, ...change.path.split("/")));
     if (!matches(current2, change.after)) throw new Error(`Git LFS fast-forward file changed before ref publication: ${change.path}`);
   }
   head = await git4(["rev-parse", "--verify", "HEAD^{commit}"], plan.root);
@@ -7179,17 +7334,17 @@ var init_git_lfs_fastforward = __esm({
     init_windows_filesystem();
     init_windows_filesystem();
     maxIndexBytes = 32 * 1024 * 1024;
-    samePath8 = (a, b) => process.platform === "win32" ? path21.resolve(a).toLowerCase() === path21.resolve(b).toLowerCase() : path21.resolve(a) === path21.resolve(b);
-    hashText = (text3) => createHash16("sha256").update(text3).digest("hex");
+    samePath8 = (a, b) => process.platform === "win32" ? path22.resolve(a).toLowerCase() === path22.resolve(b).toLowerCase() : path22.resolve(a) === path22.resolve(b);
+    hashText = (text3) => createHash17("sha256").update(text3).digest("hex");
   }
 });
 
 // src/git-lfs-stage.ts
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 import { lstat as lstat12, readFile as readFile12, readlink } from "node:fs/promises";
-import path22 from "node:path";
+import path23 from "node:path";
 function safePath2(value) {
-  if (!value || value.includes("\0") || value.includes("\\") || path22.isAbsolute(value) || /^[A-Za-z]:/.test(value) || value.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git"))
+  if (!value || value.includes("\0") || value.includes("\\") || path23.isAbsolute(value) || /^[A-Za-z]:/.test(value) || value.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git"))
     throw new Error("Git staging selection must contain safe repository-relative paths");
   return value;
 }
@@ -7240,10 +7395,10 @@ async function rejectAlternateStorage2(worktree, git4) {
   throw new Error("configured lfs.storage is not yet supported by safe LFS staging");
 }
 async function safeDirectory2(value) {
-  const absolute4 = path22.resolve(value), base = path22.parse(absolute4).root;
+  const absolute4 = path23.resolve(value), base = path23.parse(absolute4).root;
   let current2 = base;
-  for (const component of path22.relative(base, absolute4).split(path22.sep).filter(Boolean)) {
-    current2 = path22.join(current2, component);
+  for (const component of path23.relative(base, absolute4).split(path23.sep).filter(Boolean)) {
+    current2 = path23.join(current2, component);
     let info;
     try {
       info = await lstat12(current2);
@@ -7256,9 +7411,9 @@ async function safeDirectory2(value) {
   return true;
 }
 async function snapshot(root, relative2, git4) {
-  const file = path22.resolve(root, ...relative2.split("/"));
-  if (!file.startsWith(path22.resolve(root) + path22.sep)) throw new Error("Git staging path escapes the worktree");
-  if (!await safeDirectory2(path22.dirname(file))) return void 0;
+  const file = path23.resolve(root, ...relative2.split("/"));
+  if (!file.startsWith(path23.resolve(root) + path23.sep)) throw new Error("Git staging path escapes the worktree");
+  if (!await safeDirectory2(path23.dirname(file))) return void 0;
   let info;
   try {
     info = await lstat12(file, { bigint: true });
@@ -7268,24 +7423,24 @@ async function snapshot(root, relative2, git4) {
   }
   if (info.isSymbolicLink()) {
     const target = await readlink(file, { encoding: "buffer" }), after = await lstat12(file, { bigint: true });
-    if (!after.isSymbolicLink() || identity(info) !== identity(after) || !await safeDirectory2(path22.dirname(file))) throw new Error(`Git symlink changed during staging: ${relative2}`);
+    if (!after.isSymbolicLink() || identity(info) !== identity(after) || !await safeDirectory2(path23.dirname(file))) throw new Error(`Git symlink changed during staging: ${relative2}`);
     return { path: relative2, kind: "symlink", target, mode: info.mode };
   }
   if (info.isFile()) return { path: relative2, kind: "file", pointer: await hashLfsFile(file), mode: info.mode };
   if (info.isDirectory()) {
-    const marker2 = path22.join(file, ".git"), markerInfo = await lstat12(marker2, { bigint: true }).catch((error2) => {
+    const marker2 = path23.join(file, ".git"), markerInfo = await lstat12(marker2, { bigint: true }).catch((error2) => {
       if (error2.code === "ENOENT") throw new Error(`Git submodule is not initialized: ${relative2}`);
       throw error2;
     });
     if (markerInfo.isSymbolicLink() || !markerInfo.isDirectory() && !markerInfo.isFile() || markerInfo.size > 1024n * 1024n) throw new Error(`unsafe Git submodule metadata: ${relative2}`);
     const markerBytes = markerInfo.isFile() ? await readFile12(marker2) : Buffer.alloc(0);
-    const top = await git4(["rev-parse", "--show-toplevel"], file), gitDir = path22.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-dir"], file));
+    const top = await git4(["rev-parse", "--show-toplevel"], file), gitDir = path23.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-dir"], file));
     if (!samePath9(top, file) || !await safeDirectory2(gitDir)) throw new Error(`Git submodule identity diverged: ${relative2}`);
     const gitInfo = await lstat12(gitDir, { bigint: true }), head = await git4(["rev-parse", "--verify", "HEAD^{commit}"], file);
     if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) throw new Error(`invalid Git submodule HEAD: ${relative2}`);
     const current2 = await lstat12(file, { bigint: true }), markerAfter = await lstat12(marker2, { bigint: true }), gitAfter = await lstat12(gitDir, { bigint: true });
-    if (!current2.isDirectory() || current2.isSymbolicLink() || identity(info) !== identity(current2) || identity(markerInfo) !== identity(markerAfter) || identity(gitInfo) !== identity(gitAfter) || markerInfo.isFile() && !markerBytes.equals(await readFile12(marker2)) || !await safeDirectory2(path22.dirname(file)) || !await safeDirectory2(gitDir)) throw new Error(`Git submodule changed during staging: ${relative2}`);
-    return { path: relative2, kind: "gitlink", head, identity: `${identity(info)}\0${identity(markerInfo)}\0${createHash17("sha256").update(markerBytes).digest("hex")}\0${gitDir}\0${identity(gitInfo)}` };
+    if (!current2.isDirectory() || current2.isSymbolicLink() || identity(info) !== identity(current2) || identity(markerInfo) !== identity(markerAfter) || identity(gitInfo) !== identity(gitAfter) || markerInfo.isFile() && !markerBytes.equals(await readFile12(marker2)) || !await safeDirectory2(path23.dirname(file)) || !await safeDirectory2(gitDir)) throw new Error(`Git submodule changed during staging: ${relative2}`);
+    return { path: relative2, kind: "gitlink", head, identity: `${identity(info)}\0${identity(markerInfo)}\0${createHash18("sha256").update(markerBytes).digest("hex")}\0${gitDir}\0${identity(gitInfo)}` };
   }
   throw new Error(`Git staging requires a regular file, symlink, or initialized submodule: ${relative2}`);
 }
@@ -7298,10 +7453,10 @@ function equalSnapshot(a, b) {
 }
 async function stageLfsSelection(worktree, selection, git4) {
   if (!selection.length) throw new Error("Git staging requires explicit selected paths");
-  const root = path22.resolve(worktree), selected = [...new Set(selection.map(safePath2))];
+  const root = path23.resolve(worktree), selected = [...new Set(selection.map(safePath2))];
   await rejectAlternateStorage2(root, git4);
-  const common2 = path22.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-common-dir"], root));
-  const objects = path22.join(common2, "lfs", "objects");
+  const common2 = path23.resolve(await git4(["rev-parse", "--path-format=absolute", "--git-common-dir"], root));
+  const objects = path23.join(common2, "lfs", "objects");
   await withShadowGit(root, git4, async (shadow) => {
     const conflicts = indexEntries(await shadow.run(["ls-files", "--stage", "-z"])).filter((item) => item.stage !== "0");
     for (const item of conflicts) {
@@ -7343,11 +7498,11 @@ async function stageLfsSelection(worktree, selection, git4) {
         continue;
       }
       if (current2.kind !== "file" || conflicts.some((item) => item.path === row.path && item.mode !== "100644" && item.mode !== "100755")) throw new Error(`Git LFS asset must be a regular file: ${row.path}`);
-      const pointer = await persistLfsObject(objects, path22.join(root, ...row.path.split("/")));
+      const pointer = await persistLfsObject(objects, path23.join(root, ...row.path.split("/")));
       if (pointer.oid !== current2.pointer.oid || pointer.size !== current2.pointer.size) throw new Error(`Git LFS file changed during staging: ${row.path}`);
       if (pointer.size > 0 && pointer.size < 1024) {
         const bytes = await readFile12(await verifyLfsObject(objects, pointer));
-        if (bytes.length !== pointer.size || createHash17("sha256").update(bytes).digest("hex") !== pointer.oid) throw new Error(`Git LFS object changed during staging: ${row.path}`);
+        if (bytes.length !== pointer.size || createHash18("sha256").update(bytes).digest("hex") !== pointer.oid) throw new Error(`Git LFS object changed during staging: ${row.path}`);
         if (parseLfsPointer(bytes)) throw new Error(`Git LFS asset is an unhydrated pointer: ${row.path}`);
       }
       const old = indexed2.get(row.path);
@@ -7375,13 +7530,13 @@ var init_git_lfs_stage = __esm({
     "use strict";
     init_git_safe_status();
     init_lfs();
-    samePath9 = (a, b) => process.platform === "win32" ? path22.resolve(a).toLowerCase() === path22.resolve(b).toLowerCase() : path22.resolve(a) === path22.resolve(b);
+    samePath9 = (a, b) => process.platform === "win32" ? path23.resolve(a).toLowerCase() === path23.resolve(b).toLowerCase() : path23.resolve(a) === path23.resolve(b);
     identity = (value) => `${value.dev}:${value.ino}:${value.size}:${value.mtimeNs}:${value.ctimeNs}`;
   }
 });
 
 // src/task-evidence.ts
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 function nonEmptyText(value) {
   return typeof value === "string" && value.length > 0 && value === value.trim() && !controls.test(value);
 }
@@ -7397,8 +7552,8 @@ function copyRepository({ id: id6, fullName }) {
 function sameRepository(expected, observed) {
   return expected.id === observed?.id && expected.fullName === observed.fullName;
 }
-function validArtifactPath(path63) {
-  return nonEmptyText(path63) && !/[\\:%]/.test(path63) && path63.split("/").every((segment) => segment.length > 0 && segment.toLowerCase() !== ".git" && !/[. ]$/.test(segment));
+function validArtifactPath(path64) {
+  return nonEmptyText(path64) && !/[\\:%]/.test(path64) && path64.split("/").every((segment) => segment.length > 0 && segment.toLowerCase() !== ".git" && !/[. ]$/.test(segment));
 }
 function validArtifactMetadata(artifact) {
   return validArtifactPath(artifact.path) && nonEmptyText(artifact.mediaType) && nonEmptyText(artifact.encoding) && (artifact.visibility === "public-safe" || artifact.visibility === "private" || artifact.visibility === "local-only") && typeof artifact.required === "boolean";
@@ -7423,23 +7578,23 @@ function snapshotProvenance(input) {
   };
 }
 function digest7(bytes) {
-  return createHash18("sha256").update(bytes).digest("hex");
+  return createHash19("sha256").update(bytes).digest("hex");
 }
 function buildTaskEvidenceManifest(input) {
   const provenance = snapshotProvenance(input);
   const paths = /* @__PURE__ */ new Set();
   const artifacts = input.artifacts.map((artifact) => {
-    const { path: path63, mediaType, encoding, visibility, required: required2, bytes } = artifact;
-    if (!validArtifactMetadata(artifact) || paths.has(path63) || !(bytes instanceof Uint8Array)) {
+    const { path: path64, mediaType, encoding, visibility, required: required2, bytes } = artifact;
+    if (!validArtifactMetadata(artifact) || paths.has(path64) || !(bytes instanceof Uint8Array)) {
       throw new Error("Evidence artifacts must have unique canonical paths and byte payloads");
     }
-    paths.add(path63);
-    return { path: path63, mediaType, encoding, visibility, required: required2, bytes: bytes.byteLength, sha256: digest7(bytes) };
+    paths.add(path64);
+    return { path: path64, mediaType, encoding, visibility, required: required2, bytes: bytes.byteLength, sha256: digest7(bytes) };
   });
   return { schemaVersion: 1, ...provenance, artifacts };
 }
-function blocked(reason, path63) {
-  return { state: "blocked", retainOriginal: true, reason, ...path63 === void 0 ? {} : { path: path63 } };
+function blocked(reason, path64) {
+  return { state: "blocked", retainOriginal: true, reason, ...path64 === void 0 ? {} : { path: path64 } };
 }
 async function verifyTaskEvidenceCustody(manifest, selection, reader) {
   let binding3;
@@ -7466,13 +7621,13 @@ async function verifyTaskEvidenceCustody(manifest, selection, reader) {
     if (artifact.required && !selected.has(artifact.path)) return blocked("required-artifact-omitted", artifact.path);
   }
   const expected = [];
-  for (const path63 of selected) {
-    const artifact = descriptors.get(path63);
+  for (const path64 of selected) {
+    const artifact = descriptors.get(path64);
     if (!artifact) return blocked("invalid-selection");
     if (artifact.visibility === "local-only" || visibility === "public" && artifact.visibility !== "public-safe") {
-      return blocked("artifact-visibility-denied", path63);
+      return blocked("artifact-visibility-denied", path64);
     }
-    expected.push({ path: path63, bytes: artifact.bytes, sha256: artifact.sha256 });
+    expected.push({ path: path64, bytes: artifact.bytes, sha256: artifact.sha256 });
   }
   const repository = copyRepository(selection.repository);
   try {
@@ -7509,7 +7664,7 @@ var init_task_evidence = __esm({
 });
 
 // src/repository-native-policy.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 function record2(input) {
   if (input === null || typeof input !== "object" || Array.isArray(input)) return void 0;
   return input;
@@ -7585,7 +7740,7 @@ function configuredTaskIssueNumber(policy, selector) {
 function configuredIssueTaskId(policy, selector) {
   const number3 = configuredTaskIssueNumber(policy, selector);
   if (number3 === void 0) return void 0;
-  const target = createHash19("sha256").update(policy.targetRef).digest("hex").slice(0, 16);
+  const target = createHash20("sha256").update(policy.targetRef).digest("hex").slice(0, 16);
   return `github-${policy.repository.id}-issue-${number3}-${target}`;
 }
 async function readConfiguredTaskIssue(policy, selector, readIssue) {
@@ -7662,11 +7817,11 @@ __export(workspace_exports, {
 });
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile as execFile5, spawn as spawn2 } from "node:child_process";
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 import { constants as constants2, createReadStream as createReadStream2 } from "node:fs";
-import { copyFile, cp, lstat as lstat13, mkdtemp as mkdtemp4, open as open4, readFile as readFile13, readdir as readdir12, realpath as realpath9, rm as rm3, writeFile as writeFile7 } from "node:fs/promises";
+import { copyFile, cp, lstat as lstat13, mkdtemp as mkdtemp4, open as open4, readFile as readFile13, readdir as readdir13, realpath as realpath9, rm as rm3, writeFile as writeFile7 } from "node:fs/promises";
 import { tmpdir as tmpdir3 } from "node:os";
-import path23 from "node:path";
+import path24 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { promisify as promisify5 } from "node:util";
 function scrubbedEnvironment() {
@@ -7676,8 +7831,8 @@ function scrubbedEnvironment() {
 }
 async function gitControls() {
   isolatedGitControlRoot ??= (async () => {
-    const root = await mkdtemp4(path23.join(tmpdir3(), "captain-git-controls-"));
-    await writeFile7(path23.join(root, "attributes"), "");
+    const root = await mkdtemp4(path24.join(tmpdir3(), "captain-git-controls-"));
+    await writeFile7(path24.join(root, "attributes"), "");
     return root;
   })();
   return isolatedGitControlRoot;
@@ -7718,7 +7873,7 @@ function gitControlArgs(controls2) {
     "-c",
     `core.hooksPath=${controls2}`,
     "-c",
-    `core.attributesFile=${path23.join(controls2, "attributes")}`,
+    `core.attributesFile=${path24.join(controls2, "attributes")}`,
     "-c",
     "merge.default=text",
     "-c",
@@ -7759,7 +7914,7 @@ async function verifiedLfsRetirementDriver(root, common2) {
   });
   if (storage !== void 0) throw new Error("Explicit lfs.storage is unsupported for Git LFS retirement.");
   const selected = await listIndexedLfs(root, git), verified2 = /* @__PURE__ */ new Set();
-  const objects = path23.join(common2, "lfs", "objects");
+  const objects = path24.join(common2, "lfs", "objects");
   for (const item of selected) {
     if (!item.pointer.equals(formatLfsPointer(item))) throw new Error("Git LFS retirement requires canonical indexed pointers.");
     const identity3 = item.oid + ":" + item.size;
@@ -7770,7 +7925,7 @@ async function verifiedLfsRetirementDriver(root, common2) {
   }
   const script = fileURLToPath2(new URL("../scripts/lfs-retirement-clean.mjs", import.meta.url));
   const scriptInfo = await lstat13(script);
-  if (!scriptInfo.isFile() || scriptInfo.isSymbolicLink() || path23.relative(script, await realpath9(script))) {
+  if (!scriptInfo.isFile() || scriptInfo.isSymbolicLink() || path24.relative(script, await realpath9(script))) {
     throw new Error("Git LFS retirement requires Captain's packaged clean driver.");
   }
   return retirementLfsFilterCommand(process.execPath, script);
@@ -7991,12 +8146,12 @@ async function loadPolicy(projectRoot, baseHead, planPaths, hitlChecks) {
   return parsed;
 }
 async function primaryRepositoryRoot(projectRoot, expectedCommonGitDir) {
-  const common2 = path23.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], projectRoot));
-  if (expectedCommonGitDir && pathKey5(common2) !== pathKey5(expectedCommonGitDir)) throw new Error("primary worktree common Git directory binding diverged");
+  const common2 = path24.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], projectRoot));
+  if (expectedCommonGitDir && pathKey6(common2) !== pathKey6(expectedCommonGitDir)) throw new Error("primary worktree common Git directory binding diverged");
   const primary = (await worktreeEntries(projectRoot))[0]?.worktree;
   if (!primary) throw new Error("primary worktree could not be resolved");
-  const root = path23.resolve(primary);
-  if (await git(["rev-parse", "--is-bare-repository"], root) !== "false" || pathKey5(await git(["rev-parse", "--absolute-git-dir"], root)) !== pathKey5(common2) || pathKey5(await git(["rev-parse", "--show-toplevel"], root)) !== pathKey5(root) || pathKey5(await realpath9(root)) !== pathKey5(root) || pathKey5(await realpath9(common2)) !== pathKey5(common2))
+  const root = path24.resolve(primary);
+  if (await git(["rev-parse", "--is-bare-repository"], root) !== "false" || pathKey6(await git(["rev-parse", "--absolute-git-dir"], root)) !== pathKey6(common2) || pathKey6(await git(["rev-parse", "--show-toplevel"], root)) !== pathKey6(root) || pathKey6(await realpath9(root)) !== pathKey6(root) || pathKey6(await realpath9(common2)) !== pathKey6(common2))
     throw new Error("primary worktree must be a non-bare checkout with the exact common Git directory binding");
   return root;
 }
@@ -8034,7 +8189,7 @@ async function verifiedHostedBase(root, selection) {
     throw new Error("Supply the exact hosted branch ref and verified full commit ID");
   await validateTargetBranch(root, ref.slice("refs/heads/".length));
   const remote = await git(["remote", "get-url", "--all", "origin"], root);
-  const local = path23.isAbsolute(remote) && !/^[\\/]{2}/.test(remote);
+  const local = path24.isAbsolute(remote) && !/^[\\/]{2}/.test(remote);
   if (/[\r\n]/.test(remote) || !local && !/^https:\/\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/?$/i.test(remote))
     throw new Error("Hosted bootstrap requires one configured HTTPS GitHub or local origin");
   const fixed = [
@@ -8081,20 +8236,20 @@ async function verifiedHostedBase(root, selection) {
   return expected;
 }
 async function repositoryIdentity(projectRoot, targetBranch, targetOid) {
-  const root = path23.resolve(await git(["rev-parse", "--show-toplevel"], projectRoot)), commonGitDir = path23.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)), primaryProjectRoot = await primaryRepositoryRoot(root, commonGitDir);
+  const root = path24.resolve(await git(["rev-parse", "--show-toplevel"], projectRoot)), commonGitDir = path24.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)), primaryProjectRoot = await primaryRepositoryRoot(root, commonGitDir);
   if (targetBranch) await validateTargetBranch(root, targetBranch);
   if (!targetBranch && targetOid && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(targetOid)) throw new Error("Invalid signed base commit");
   const baseHead = await git(["rev-parse", "--verify", targetBranch ? `refs/heads/${targetBranch}^{commit}` : targetOid ? targetOid + "^{commit}" : "HEAD^{commit}"], root);
   if (targetBranch && (!targetOid || baseHead.toLowerCase() !== targetOid.toLowerCase())) throw new Error("signed target branch oid does not match the current ref");
   await assertSafeGitAttributesAtCommit(root, baseHead);
-  return { projectRoot: root, baseHead, commonGitDir, primaryProjectRoot, ...pathKey5(root) !== pathKey5(primaryProjectRoot) ? { invocationWorktree: root } : {} };
+  return { projectRoot: root, baseHead, commonGitDir, primaryProjectRoot, ...pathKey6(root) !== pathKey6(primaryProjectRoot) ? { invocationWorktree: root } : {} };
 }
 async function hydrateIgnoredUnityPlugins(root, worktree) {
   for (const parent of ["Assets", "Packages"]) {
-    const sourceParent = path23.join(root, parent);
+    const sourceParent = path24.join(root, parent);
     let entries3;
     try {
-      entries3 = await readdir12(sourceParent, { withFileTypes: true });
+      entries3 = await readdir13(sourceParent, { withFileTypes: true });
     } catch (error2) {
       if (error2.code === "ENOENT") continue;
       throw error2;
@@ -8103,11 +8258,11 @@ async function hydrateIgnoredUnityPlugins(root, worktree) {
       if (!entry2.isDirectory()) continue;
       const relative2 = parent + "/" + entry2.name;
       if (await optionalGit(["check-ignore", "--", relative2], root) === null) continue;
-      await cp(path23.join(sourceParent, entry2.name), path23.join(worktree, relative2), { recursive: true, force: false, errorOnExist: false });
+      await cp(path24.join(sourceParent, entry2.name), path24.join(worktree, relative2), { recursive: true, force: false, errorOnExist: false });
       const siblingMeta = relative2 + ".meta";
       try {
-        const metadata2 = await lstat13(path23.join(root, siblingMeta));
-        if (metadata2.isFile()) await cp(path23.join(root, siblingMeta), path23.join(worktree, siblingMeta), { force: false, errorOnExist: false });
+        const metadata2 = await lstat13(path24.join(root, siblingMeta));
+        if (metadata2.isFile()) await cp(path24.join(root, siblingMeta), path24.join(worktree, siblingMeta), { force: false, errorOnExist: false });
       } catch (error2) {
         if (error2.code !== "ENOENT") throw error2;
       }
@@ -8115,8 +8270,8 @@ async function hydrateIgnoredUnityPlugins(root, worktree) {
   }
 }
 async function ensureWorktree(projectRoot, baseHead, intentId, targetBranch, expectedCommonGitDir, storageDataRoot, invocationWorktree, generatedBranch) {
-  const invocationRoot = path23.resolve(projectRoot), commonGitDir = path23.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], invocationRoot)), root = await primaryRepositoryRoot(invocationRoot, expectedCommonGitDir ?? commonGitDir);
-  const safe2 = intentId.replace(/[^a-zA-Z0-9_-]/g, ""), container = path23.join(root, ".captain-sdlc", "worktrees"), proposedPath = path23.join(container, safe2);
+  const invocationRoot = path24.resolve(projectRoot), commonGitDir = path24.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], invocationRoot)), root = await primaryRepositoryRoot(invocationRoot, expectedCommonGitDir ?? commonGitDir);
+  const safe2 = intentId.replace(/[^a-zA-Z0-9_-]/g, ""), container = path24.join(root, ".captain-sdlc", "worktrees"), proposedPath = path24.join(container, safe2);
   if (!safe2 || storageDataRoot && safe2 !== intentId) throw new Error("intent id must produce an exact safe worktree name");
   const hasLfs = await assertSafeGitAttributesAtCommit(invocationRoot, baseHead);
   await assertSafeGitMetadataAttributes(root);
@@ -8126,9 +8281,9 @@ async function ensureWorktree(projectRoot, baseHead, intentId, targetBranch, exp
     if (await git(["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`], root) !== baseHead) throw new Error("target branch moved after its base was captured");
   }
   const entries3 = await worktreeEntries(root);
-  const existing = entries3.find((value) => targetBranch ? value.branch === `refs/heads/${targetBranch}` : pathKey5(value.worktree) === pathKey5(proposedPath));
-  const worktreePath = existing ? path23.resolve(existing.worktree) : proposedPath;
-  if (!sameDirectory(container, path23.dirname(worktreePath))) throw new Error("target branch is checked out outside the canonical worktree container");
+  const existing = entries3.find((value) => targetBranch ? value.branch === `refs/heads/${targetBranch}` : pathKey6(value.worktree) === pathKey6(proposedPath));
+  const worktreePath = existing ? path24.resolve(existing.worktree) : proposedPath;
+  if (!sameDirectory(container, path24.dirname(worktreePath))) throw new Error("target branch is checked out outside the canonical worktree container");
   const priorCreation = storageDataRoot ? await readWorktreeCreation(storageDataRoot, commonGitDir, worktreePath) : void 0;
   let branch = targetBranch ?? `captain/${safe2}`;
   if (!targetBranch && generatedBranch) {
@@ -8153,9 +8308,9 @@ async function ensureWorktree(projectRoot, baseHead, intentId, targetBranch, exp
   }
   const branchRef3 = `refs/heads/${branch}`;
   const expected = { schema_version: 1, intent_id: intentId, project_root: root, common_git_dir: commonGitDir, worktree_path: worktreePath, branch, base_head: baseHead };
-  const assertCreationIdentity = (prior) => {
-    if (prior.intent_id !== intentId || [prior.project_root, prior.common_git_dir, prior.worktree_path].some((value, index) => pathKey5(value) !== pathKey5([root, commonGitDir, worktreePath][index])) || prior.branch !== branch || prior.base_head !== baseHead) throw new Error("worktree creation retry changed its signed binding");
-    return prior;
+  const assertCreationIdentity = (prior2) => {
+    if (prior2.intent_id !== intentId || [prior2.project_root, prior2.common_git_dir, prior2.worktree_path].some((value, index) => pathKey6(value) !== pathKey6([root, commonGitDir, worktreePath][index])) || prior2.branch !== branch || prior2.base_head !== baseHead) throw new Error("worktree creation retry changed its signed binding");
+    return prior2;
   };
   let reserved2;
   if (existing) {
@@ -8168,8 +8323,8 @@ async function ensureWorktree(projectRoot, baseHead, intentId, targetBranch, exp
     if (storageDataRoot) {
       if (priorCreation) reserved2 = assertCreationIdentity(priorCreation);
       else {
-        const parentPath = path23.resolve(invocationWorktree ?? invocationRoot);
-        if (pathKey5(parentPath) !== pathKey5(root)) {
+        const parentPath = path24.resolve(invocationWorktree ?? invocationRoot);
+        if (pathKey6(parentPath) !== pathKey6(root)) {
           const parent = await readWorktreeRegistration(storageDataRoot, commonGitDir, parentPath);
           if (parent) {
             try {
@@ -8233,8 +8388,8 @@ async function pendingCommitChanges(worktree) {
 }
 async function scopedIndexTree(worktree, base, paths) {
   const index = await git(["rev-parse", "--path-format=absolute", "--git-path", "index"], worktree);
-  const temporary = await mkdtemp4(path23.join(tmpdir3(), "captain-intermediate-index-"));
-  const temporaryIndex = path23.join(temporary, "index");
+  const temporary = await mkdtemp4(path24.join(tmpdir3(), "captain-intermediate-index-"));
+  const temporaryIndex = path24.join(temporary, "index");
   try {
     const info = await lstat13(index);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error("scoped commit requires a regular index");
@@ -8298,7 +8453,7 @@ async function assertPreparedScope(worktree, prepared) {
     prepared.candidate
   ], worktree);
   for (const file of deleted.split("\0").filter(Boolean)) {
-    const entry2 = await lstat13(path23.join(worktree, file)).catch((error2) => {
+    const entry2 = await lstat13(path24.join(worktree, file)).catch((error2) => {
       if (error2.code !== "ENOENT") throw error2;
       return void 0;
     });
@@ -8321,8 +8476,8 @@ async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commi
   await stageLfsSelection(worktree, safePaths, git);
   const pending = await pendingCommitChanges(worktree);
   const canScope = allowUnrelatedIntermediate && !mergeHead && authorize && validateAuthority;
-  const stagedOutsideScope = pending.staged.some(({ path: path63 }) => !selectedPath(safePaths, path63));
-  if (!pending.staged.some(({ path: path63 }) => selectedPath(safePaths, path63)) || !canScope && stagedOutsideScope) {
+  const stagedOutsideScope = pending.staged.some(({ path: path64 }) => !selectedPath(safePaths, path64));
+  if (!pending.staged.some(({ path: path64 }) => selectedPath(safePaths, path64)) || !canScope && stagedOutsideScope) {
     throw new Error("commit preflight found staged paths outside the explicit selection");
   }
   const scoped = canScope && (stagedOutsideScope || pending.unstaged.length || pending.untracked.length);
@@ -8478,21 +8633,21 @@ async function reconcilePreparedMerge(worktree, prepared) {
   if (await optionalGit(["rev-parse", "--verify", "MERGE_HEAD"], worktree) || await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree) !== prepared.preMergeHead || await git(["status", "--porcelain"], worktree)) throw new Error("stale merge authorization can be discarded only from its clean unchanged pre-merge state");
 }
 async function sourceState(worktree, policy) {
-  const topLevel = path23.resolve(await git(["rev-parse", "--show-toplevel"], worktree)), gitDir = path23.resolve(await git(["rev-parse", "--path-format=absolute", "--git-dir"], worktree)), head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? void 0, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : void 0, commonGitDir = path23.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)), initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree)), tree2 = await git(["rev-parse", `${head}^{tree}`], worktree);
+  const topLevel = path24.resolve(await git(["rev-parse", "--show-toplevel"], worktree)), gitDir = path24.resolve(await git(["rev-parse", "--path-format=absolute", "--git-dir"], worktree)), head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree) ?? void 0, branchHead = branch ? await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree) : void 0, commonGitDir = path24.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)), initialStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree)), tree2 = await git(["rev-parse", `${head}^{tree}`], worktree);
   const manifests = await sourceManifest(worktree, policy?.sourceManifestExcludes ?? [], policy?.sourceManifestRootFileExcludes ?? [], policy?.commit && bookkeepingCaptured(policy.commit) ? policy.commit : void 0, policy);
   const finalHead = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), finalStatus = normalizeSourceStatus(await git(["--no-optional-locks", "status", "--porcelain"], worktree));
   return { head, tree: tree2, status: initialStatus || finalStatus || (head === finalHead ? "" : "HEAD changed during source-state capture"), ...manifests, branch, branchHead, commonGitDir, topLevel, gitDir };
 }
 async function assertWorktreeBinding(worktree, expectedBranch, expectedCommonGitDir, expectedHead, requireClean = false, expectedGitDir) {
-  const real = await realpath9(worktree), owned = path23.resolve(worktree);
-  if (path23.resolve(real).toLowerCase() !== owned.toLowerCase()) throw new Error("worktree path resolves through a reparse point");
-  const topLevel = path23.resolve(await git(["rev-parse", "--show-toplevel"], worktree));
+  const real = await realpath9(worktree), owned = path24.resolve(worktree);
+  if (path24.resolve(real).toLowerCase() !== owned.toLowerCase()) throw new Error("worktree path resolves through a reparse point");
+  const topLevel = path24.resolve(await git(["rev-parse", "--show-toplevel"], worktree));
   if (topLevel.toLowerCase() !== owned.toLowerCase()) throw new Error("Git top-level does not match the owned worktree");
   const branch = await optionalGit(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree);
   if (!branch || expectedBranch && branch !== expectedBranch) throw new Error("worktree symbolic target branch binding diverged");
   const [commonGitDir, gitDir] = await readGitPaths(worktree, git, [["--git-common-dir"], ["--git-dir"]]);
-  if (expectedCommonGitDir && commonGitDir.toLowerCase() !== path23.resolve(expectedCommonGitDir).toLowerCase()) throw new Error("worktree common Git directory binding diverged");
-  if (expectedGitDir && gitDir.toLowerCase() !== path23.resolve(expectedGitDir).toLowerCase()) throw new Error("linked worktree Git directory binding diverged");
+  if (expectedCommonGitDir && commonGitDir.toLowerCase() !== path24.resolve(expectedCommonGitDir).toLowerCase()) throw new Error("worktree common Git directory binding diverged");
+  if (expectedGitDir && gitDir.toLowerCase() !== path24.resolve(expectedGitDir).toLowerCase()) throw new Error("linked worktree Git directory binding diverged");
   const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], worktree), branchHead = await git(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], worktree);
   if (head !== branchHead || expectedHead && head !== expectedHead) throw new Error("worktree target branch ref binding diverged");
   if (requireClean && await git(["status", "--porcelain"], worktree)) throw new Error("target branch worktree must be clean before Captain uses it");
@@ -8558,7 +8713,7 @@ async function assertSafeGitAttributesAtCommit(cwd, commit2) {
   return hasLfs;
 }
 async function assertSafeGitMetadataAttributes(cwd) {
-  const raw = await git(["rev-parse", "--git-path", "info/attributes"], cwd), file = path23.resolve(cwd, raw);
+  const raw = await git(["rev-parse", "--git-path", "info/attributes"], cwd), file = path24.resolve(cwd, raw);
   try {
     const info = await lstat13(file);
     if (info.isSymbolicLink() || !info.isFile()) throw new Error("Git metadata attributes must be a regular file");
@@ -8583,26 +8738,26 @@ async function assertSafeGitAttributesInWorktree(cwd, selectedPaths2) {
       throw error2;
     }
     if (!info.isDirectory() || info.isSymbolicLink()) return;
-    for (const entry2 of await readdir12(target, { withFileTypes: true })) {
+    for (const entry2 of await readdir13(target, { withFileTypes: true })) {
       const name2 = entry2.name.toLowerCase();
       if (name2 === ".git") continue;
-      const child = path23.join(target, entry2.name);
+      const child = path24.join(target, entry2.name);
       if (name2 === ".gitattributes") files.add(child);
       else if (entry2.isDirectory()) await collect2(child);
     }
   };
   for (const selected of selectedPaths2.length ? selectedPaths2 : ["."]) {
     const segments = selected.replaceAll("\\", "/").split("/").filter((value) => value && value !== ".");
-    for (let index = 0; index < segments.length; index++) files.add(path23.join(cwd, ...segments.slice(0, index), ".gitattributes"));
-    files.add(path23.join(cwd, ".gitattributes"));
-    const target = path23.resolve(cwd, selected);
-    if (path23.basename(target).toLowerCase() === ".gitattributes") files.add(target);
+    for (let index = 0; index < segments.length; index++) files.add(path24.join(cwd, ...segments.slice(0, index), ".gitattributes"));
+    files.add(path24.join(cwd, ".gitattributes"));
+    const target = path24.resolve(cwd, selected);
+    if (path24.basename(target).toLowerCase() === ".gitattributes") files.add(target);
     await collect2(target);
   }
   for (const file of files) {
     try {
       const info = await lstat13(file);
-      const relative2 = path23.relative(cwd, file);
+      const relative2 = path24.relative(cwd, file);
       if (info.isSymbolicLink() || !info.isFile()) throw new Error(`Git attributes must be a regular file: ${relative2}`);
       const content = await readFile13(file, "utf8");
       if (Buffer.byteLength(content) > maxPolicyInput) throw new Error(`Git attributes exceeds the bounded input limit: ${relative2}`);
@@ -8623,18 +8778,18 @@ function hasExecutableGitAttributes(content, allowLfs = false) {
   });
 }
 async function rejectReparseAncestors(root, target) {
-  for (let cursor = path23.resolve(target); cursor.startsWith(path23.resolve(root)); cursor = path23.dirname(cursor)) {
+  for (let cursor = path24.resolve(target); cursor.startsWith(path24.resolve(root)); cursor = path24.dirname(cursor)) {
     try {
       if ((await lstat13(cursor)).isSymbolicLink()) throw new Error(`canonical worktree container crosses a reparse point: ${cursor}`);
     } catch (error2) {
       if (error2.code !== "ENOENT") throw error2;
     }
-    if (cursor === path23.resolve(root)) break;
+    if (cursor === path24.resolve(root)) break;
   }
 }
 function safeRepositoryPath(value, label3) {
   const normalized3 = value.replaceAll("\\", "/"), segments = normalized3.split("/");
-  if (path23.isAbsolute(value) || segments.some((segment) => segment === "" || segment === "." || segment === "..") || !/^[A-Za-z0-9._/& -]+$/.test(value)) throw new Error(`${label3} path must be a safe repository-relative path`);
+  if (path24.isAbsolute(value) || segments.some((segment) => segment === "" || segment === "." || segment === "..") || !/^[A-Za-z0-9._/& -]+$/.test(value)) throw new Error(`${label3} path must be a safe repository-relative path`);
   return normalized3;
 }
 function objectValue(value, label3) {
@@ -8892,11 +9047,11 @@ async function sourceManifest(root, configuredExcludes, rootFileExcludes, bookke
       if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("journal input snapshot directory changed");
       witnesses.push({ path: dir, info });
     }
-    for (const entry2 of (await readdir12(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-      const relative2 = path23.relative(root, path23.join(dir, entry2.name)).replaceAll("\\", "/");
+    for (const entry2 of (await readdir13(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      const relative2 = path24.relative(root, path24.join(dir, entry2.name)).replaceAll("\\", "/");
       if (policy && outputPathExcluded(relative2, policy, tracked)) continue;
       if (excludes.some((item) => relative2.toLowerCase() === item.toLowerCase() || relative2.toLowerCase().startsWith(`${item.toLowerCase()}/`)) || !relative2.includes("/") && rootFileExcludes.some((pattern) => rootFilePatternMatches(relative2, pattern)) || relative2.toLowerCase().endsWith(".meta") && !tracked.has(relative2) || relative2 === ".git" || relative2.startsWith(".captain-sdlc/trace/") || relative2.startsWith(".captain-proof/") || relative2 === "node_modules" || relative2.includes("/node_modules/")) continue;
-      const full = path23.join(dir, entry2.name), info = await lstat13(full);
+      const full = path24.join(dir, entry2.name), info = await lstat13(full);
       if (info.isSymbolicLink()) throw new Error(`source manifest crosses reparse point: ${relative2}`);
       if (journalPaths.has(process.platform === "win32" ? relative2.toLowerCase() : relative2)) {
         if (!info.isFile()) throw new Error(`journal input exclusion must be a regular file: ${relative2}`);
@@ -8904,7 +9059,7 @@ async function sourceManifest(root, configuredExcludes, rootFileExcludes, bookke
       }
       if (info.isDirectory()) await walk(full);
       else if (info.isFile()) {
-        const hash13 = createHash20("sha256");
+        const hash13 = createHash21("sha256");
         let modeBits = info.mode;
         if (includeModes) {
           const before = await lstat13(full, { bigint: true });
@@ -8951,13 +9106,13 @@ async function captureJournalInputManifest(root, policy, exactJournalPaths) {
   if (!Array.isArray(exactJournalPaths) || exactJournalPaths.length > 2e5) throw new Error("journal input paths must be a bounded array");
   const paths = /* @__PURE__ */ new Set();
   for (const value of exactJournalPaths) {
-    if (typeof value !== "string" || !value || value.includes("\\") || /[\x00-\x1f\x7f]/.test(value) || path23.posix.isAbsolute(value) || value.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git"))
+    if (typeof value !== "string" || !value || value.includes("\\") || /[\x00-\x1f\x7f]/.test(value) || path24.posix.isAbsolute(value) || value.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git"))
       throw new Error("journal input path must be a safe repository-relative file");
     const key8 = process.platform === "win32" ? value.toLowerCase() : value;
     if (paths.has(key8)) throw new Error("journal input paths must be unique");
     paths.add(key8);
   }
-  const captured = await sourceManifest(path23.resolve(root), policy.sourceManifestExcludes ?? [], policy.sourceManifestRootFileExcludes ?? [], void 0, policy, paths, true);
+  const captured = await sourceManifest(path24.resolve(root), policy.sourceManifestExcludes ?? [], policy.sourceManifestRootFileExcludes ?? [], void 0, policy, paths, true);
   if (!captured.revalidate) throw new Error("journal input snapshot lacks witnesses");
   return { manifest: captured.manifest, revalidate: captured.revalidate };
 }
@@ -8968,7 +9123,7 @@ function rootFilePatternMatches(file, pattern) {
   const lower = file.toLowerCase(), expected = pattern.toLowerCase();
   return expected.startsWith("*.") ? lower.endsWith(expected.slice(1)) : lower === expected;
 }
-var exec3, maxGitBuffer, maxPolicyInput, defaultCommitPolicy, ignoredNativeGeneratedPaths, approvedGeneratedPaths, approvedGeneratedRootFilePatterns, isolatedGitControlRoot, readOnlyGit, gateRunner, pathKey5, sameDirectory, PreparedCommitCleanError, hasPendingCommitChanges, selectedPath, literalPaths, normalizeSourceStatus, digest8, splitLines;
+var exec3, maxGitBuffer, maxPolicyInput, defaultCommitPolicy, ignoredNativeGeneratedPaths, approvedGeneratedPaths, approvedGeneratedRootFilePatterns, isolatedGitControlRoot, readOnlyGit, gateRunner, pathKey6, sameDirectory, PreparedCommitCleanError, hasPendingCommitChanges, selectedPath, literalPaths, normalizeSourceStatus, digest8, splitLines;
 var init_workspace = __esm({
   "src/workspace.ts"() {
     "use strict";
@@ -9048,8 +9203,8 @@ var init_workspace = __esm({
         return { exitCode: Number(error2.code) || 1, stdout: error2.stdout ?? "", stderr: error2.stderr ?? error2.message };
       }
     };
-    pathKey5 = (value) => process.platform === "win32" ? path23.resolve(value).toLowerCase() : path23.resolve(value);
-    sameDirectory = (left, right) => pathKey5(left) === pathKey5(right);
+    pathKey6 = (value) => process.platform === "win32" ? path24.resolve(value).toLowerCase() : path24.resolve(value);
+    sameDirectory = (left, right) => pathKey6(left) === pathKey6(right);
     PreparedCommitCleanError = class extends Error {
       constructor(candidate, pending) {
         super(`Git wrote ${candidate}. The checkout diverged from the clean postcondition (clean=false). Reconcile the exact preparation before starting another commit.`);
@@ -9061,163 +9216,8 @@ var init_workspace = __esm({
     selectedPath = (paths, file) => paths.some((selected) => file === selected || file.startsWith(selected + "/"));
     literalPaths = (paths) => paths.map((file) => ":(literal)" + file);
     normalizeSourceStatus = (status) => status.split(/\r?\n/).filter((line) => line && !(line.startsWith("?? ") && line.slice(3).trim().toLowerCase().endsWith(".meta"))).join("\n");
-    digest8 = (text3) => createHash20("sha256").update(text3).digest("hex");
+    digest8 = (text3) => createHash21("sha256").update(text3).digest("hex");
     splitLines = (value) => value.split(/\r?\n/).filter(Boolean);
-  }
-});
-
-// src/user-request-source.ts
-import { createHash as createHash21 } from "node:crypto";
-import path24 from "node:path";
-import { readdir as readdir13, stat as stat2 } from "node:fs/promises";
-function assertSelectors(input) {
-  if (![input.projectRoot, input.sessionId, input.turnId].every((value) => typeof value === "string" && value.trim()))
-    throw new Error("User request source requires exact repository, session and turn selectors");
-}
-async function sourceBinding(input) {
-  assertSelectors(input);
-  await git(["rev-parse", "--show-toplevel"], input.projectRoot);
-  const commonGitDir = path24.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], input.projectRoot));
-  return bindingForRepository(commonGitDir, input);
-}
-function bindingForRepository(commonGitDir, input) {
-  const id6 = hash5({ commonGitDir: pathKey6(commonGitDir), source: "UserPromptSubmit", sessionId: input.sessionId, turnId: input.turnId });
-  return { id: id6, commonGitDir, source: "UserPromptSubmit", sessionId: input.sessionId, turnId: input.turnId };
-}
-function validateReceipt(receipt, binding3) {
-  if (receipt.schemaVersion !== 1 || receipt.id !== binding3.id || receipt.source !== binding3.source || receipt.sessionId !== binding3.sessionId || receipt.turnId !== binding3.turnId || pathKey6(receipt.commonGitDir) !== pathKey6(binding3.commonGitDir) || typeof receipt.originalText !== "string" || typeof receipt.recordedAt !== "string" || !Number.isFinite(Date.parse(receipt.recordedAt)) || receipt.requestKind !== void 0 && receipt.requestKind !== "instruction" && receipt.requestKind !== "goal")
-    throw new Error("User request source receipt has an invalid repository or caller binding");
-  return receipt;
-}
-async function readUserRequestSource(data, query) {
-  const binding3 = await sourceBinding(query);
-  if (query.sourceId !== void 0 && query.sourceId !== binding3.id)
-    throw new Error("User request source id does not match the exact repository, session and turn");
-  try {
-    await stat2(path24.join(data, bucket2, binding3.id + ".json"));
-  } catch (error2) {
-    if (error2.code === "ENOENT") return void 0;
-    throw error2;
-  }
-  return validateReceipt(await readAuthorizedReadOnly(data, bucket2, binding3.id), binding3);
-}
-async function listing(data, category) {
-  return readdir13(path24.join(data, category)).catch((error2) => {
-    if (error2.code === "ENOENT") return [];
-    throw error2;
-  });
-}
-async function extent(data, group2) {
-  const count4 = async (category) => (await listing(data, category)).filter((name2) => name2.startsWith(group2 + "-") && name2.endsWith(".json")).length;
-  return Promise.all([count4(stream), count4(watermarks)]);
-}
-async function duringPublication(read) {
-  for (let delay7 = 8; ; delay7 *= 2) {
-    try {
-      const value = await read();
-      if (value !== void 0 || delay7 > 128) return value;
-    } catch (error2) {
-      if (delay7 > 128 || !(error2 instanceof PendingOrder) && error2.code !== "ENOENT") throw error2;
-    }
-    await new Promise((resolve) => setTimeout(resolve, delay7));
-  }
-}
-async function readStream(data, group2, repair) {
-  const [slots, marks] = await extent(data, group2);
-  const result = [];
-  const seen = /* @__PURE__ */ new Map();
-  for (let position = 1; position <= Math.max(slots, marks); position++) {
-    const slot = group2 + "-" + position;
-    const read = (category) => readAuthorizedReadOnly(data, category, slot).catch((error2) => {
-      if (error2.code === "ENOENT") return;
-      throw error2;
-    });
-    const [entry2, mark] = await Promise.all([read(stream), read(watermarks)]);
-    const value = entry2 ?? mark;
-    if (!value || value.group !== group2 || value.position !== position || !/^[a-f0-9]{64}$/.test(value.id) || entry2 && mark && hash5(entry2) !== hash5(mark)) throw new Error("Invalid instruction stream");
-    const first = seen.get(value.id);
-    if (value.repeatOf !== first?.position || first && (first.sourceId !== value.sourceId || first.turnId !== value.turnId))
-      throw new Error("Invalid instruction replay");
-    if (!entry2 || !mark) {
-      if (value.id !== repair) throw new PendingOrder("Incomplete instruction order");
-      await putAuthorizedOnceExact(data, entry2 ? watermarks : stream, slot, value);
-    }
-    if (!first) seen.set(value.id, value);
-    result.push(value);
-  }
-  return result;
-}
-async function readSupplement(data, parent, id6, expected) {
-  const receipt = await readAuthorizedReadOnly(data, supplements, id6);
-  const { id: recorded, recordedAt, instructionSequence, ...binding3 } = receipt;
-  if (expected !== void 0 && instructionSequence !== expected || recorded !== id6 || hash5(binding3) !== id6 || binding3.sourceId !== parent.id || binding3.sourceSha256 !== hash5(parent))
-    throw new Error("Supplement does not match the authenticated source and order");
-  if (instructionSequence !== void 0) {
-    const slot = await readAuthorizedReadOnly(data, order, parent.id + "-" + instructionSequence);
-    if (slot.id !== id6 || slot.parent !== parent.id || slot.instructionSequence !== instructionSequence)
-      throw new Error("Invalid parent instruction order");
-  }
-  return validateReceipt(receipt, { ...parent, id: id6 });
-}
-async function verifyPrefix(data, parent, count4) {
-  for (let n = 1; n <= count4; n++) {
-    const slot = await readAuthorizedReadOnly(data, order, parent.id + "-" + n);
-    await readSupplement(data, parent, slot.id, n);
-  }
-}
-async function readDispatchInstructions(data, source) {
-  return duringPublication(() => instructionSnapshot(data, source));
-}
-async function instructionSnapshot(data, source) {
-  const group2 = streamGroup(source);
-  const entries3 = await readStream(data, group2);
-  const parents = /* @__PURE__ */ new Map();
-  const messages = [];
-  for (const { id: id6, sourceId, turnId, repeatOf, prefix, holdOnly } of entries3) {
-    const binding3 = bindingForRepository(source.commonGitDir, { sessionId: source.sessionId, turnId });
-    if (binding3.id !== sourceId) throw new Error("Instruction source is outside its repository and session");
-    if (repeatOf !== void 0) {
-      const held = messages[repeatOf - 1];
-      if (!held || held.id !== id6 || !steersExistingWork(held.text)) throw new Error("Invalid repeated control");
-      messages.push(held);
-      continue;
-    }
-    let parent = parents.get(sourceId);
-    if (!parent) {
-      const receipt = await readAuthorizedReadOnly(data, bucket2, sourceId);
-      parent = { source: validateReceipt(receipt, binding3), count: prefix };
-      await verifyPrefix(data, parent.source, prefix);
-      parents.set(sourceId, parent);
-    }
-    const event = id6 === sourceId ? parent.source : await readSupplement(data, parent.source, id6, holdOnly ? void 0 : ++parent.count);
-    if (holdOnly && !steersExistingWork(event.originalText)) throw new Error("Invalid historical control");
-    messages.push({ id: id6, sourceId, text: event.originalText, holdOnly });
-  }
-  for (const name2 of await listing(data, order)) {
-    if (!name2.endsWith(".json")) continue;
-    const parent = parents.get(name2.slice(0, 64));
-    if (parent) parent.count--;
-  }
-  if ([...parents.values()].some((parent) => parent.count !== 0)) return;
-  if ((await extent(data, group2)).every((size) => size === entries3.length)) return messages;
-}
-var bucket2, pathKey6, hash5, supplements, order, stream, watermarks, streamGroup, PendingOrder;
-var init_user_request_source = __esm({
-  "src/user-request-source.ts"() {
-    "use strict";
-    init_authority();
-    init_workspace();
-    init_user_request();
-    bucket2 = "user-request-sources";
-    pathKey6 = (value) => process.platform === "win32" ? path24.resolve(value).toLowerCase() : path24.resolve(value);
-    hash5 = (value) => createHash21("sha256").update(JSON.stringify(value)).digest("hex");
-    supplements = "user-request-supplements";
-    order = "instruction-order";
-    stream = "dispatch-instruction-order";
-    watermarks = "dispatch-instruction-marks";
-    streamGroup = (source) => hash5([pathKey6(source.commonGitDir), source.sessionId]);
-    PendingOrder = class extends Error {
-    };
   }
 });
 
@@ -11232,7 +11232,7 @@ var require_subschema = __commonJS({
 var require_fast_deep_equal = __commonJS({
   "node_modules/fast-deep-equal/index.js"(exports, module) {
     "use strict";
-    module.exports = function equal2(a, b) {
+    module.exports = function equal3(a, b) {
       if (a === b) return true;
       if (a && b && typeof a == "object" && typeof b == "object") {
         if (a.constructor !== b.constructor) return false;
@@ -11241,7 +11241,7 @@ var require_fast_deep_equal = __commonJS({
           length = a.length;
           if (length != b.length) return false;
           for (i = length; i-- !== 0; )
-            if (!equal2(a[i], b[i])) return false;
+            if (!equal3(a[i], b[i])) return false;
           return true;
         }
         if (a.constructor === RegExp) return a.source === b.source && a.flags === b.flags;
@@ -11254,7 +11254,7 @@ var require_fast_deep_equal = __commonJS({
           if (!Object.prototype.hasOwnProperty.call(b, keys[i])) return false;
         for (i = length; i-- !== 0; ) {
           var key8 = keys[i];
-          if (!equal2(a[key8], b[key8])) return false;
+          if (!equal3(a[key8], b[key8])) return false;
         }
         return true;
       }
@@ -11358,7 +11358,7 @@ var require_resolve = __commonJS({
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.getSchemaRefs = exports.resolveUrl = exports.normalizeId = exports._getFullPath = exports.getFullPath = exports.inlineRef = void 0;
     var util_1 = require_util();
-    var equal2 = require_fast_deep_equal();
+    var equal3 = require_fast_deep_equal();
     var traverse = require_json_schema_traverse();
     var SIMPLE_INLINED = /* @__PURE__ */ new Set([
       "type",
@@ -11496,7 +11496,7 @@ var require_resolve = __commonJS({
       });
       return localRefs;
       function checkAmbiguosRef(sch1, sch2, ref) {
-        if (sch2 !== void 0 && !equal2(sch1, sch2))
+        if (sch2 !== void 0 && !equal3(sch1, sch2))
           throw ambiguos(ref);
       }
       function ambiguos(ref) {
@@ -12449,8 +12449,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path63) {
-      let input = path63;
+    function removeDotSegments(path64) {
+      let input = path64;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -12855,8 +12855,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path63 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path63 && path63 !== "/" ? path63 : void 0;
+        const path64 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path64 && path64 !== "/" ? path64 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -13110,7 +13110,7 @@ var require_fast_uri = __commonJS({
       target.fragment = relative2.fragment;
       return target;
     }
-    function equal2(uriA, uriB, options2) {
+    function equal3(uriA, uriB, options2) {
       const normalizedA = normalizeComparableURI(uriA, options2);
       const normalizedB = normalizeComparableURI(uriB, options2);
       return normalizedA !== void 0 && normalizedB !== void 0 && normalizedA === normalizedB;
@@ -13388,7 +13388,7 @@ var require_fast_uri = __commonJS({
       normalize,
       resolve,
       resolveComponent,
-      equal: equal2,
+      equal: equal3,
       serialize: serialize2,
       parse: parse4
     };
@@ -14478,9 +14478,9 @@ var require_equal = __commonJS({
   "node_modules/ajv/dist/runtime/equal.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
-    var equal2 = require_fast_deep_equal();
-    equal2.code = 'require("ajv/dist/runtime/equal").default';
-    exports.default = equal2;
+    var equal3 = require_fast_deep_equal();
+    equal3.code = 'require("ajv/dist/runtime/equal").default';
+    exports.default = equal3;
   }
 });
 
@@ -16379,8 +16379,79 @@ var require_dist = __commonJS({
 init_authority();
 import { createHash as createHash23 } from "node:crypto";
 import { readdir as readdir15 } from "node:fs/promises";
-import path26 from "node:path";
+import path27 from "node:path";
+import { isDeepStrictEqual as equal2 } from "node:util";
+
+// src/dispatch-fresh.ts
+init_authority();
+init_workspace();
+import path25 from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
+async function prior(data, bucket6, id6) {
+  try {
+    return await readAuthorizedReadOnly(data, bucket6, id6);
+  } catch (error2) {
+    if (error2.code !== "ENOENT") throw error2;
+  }
+}
+function pendingFresh(data, requestId) {
+  return prior(data, "dispatch-fresh", requestId);
+}
+async function checkFreshHead(plan, commonGitDir) {
+  const [root, common2, head] = (await git(
+    ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "HEAD"],
+    plan.worktree
+  )).split(/\r?\n/);
+  if (head !== plan.head || path25.relative(plan.worktree, root) || path25.relative(commonGitDir, common2))
+    throw Error("Fresh worker worktree no longer matches the reserved repository and head");
+}
+async function bindFresh(data, fresh, plan, parentSession, operationId, commonGitDir, guard) {
+  const fence = async () => {
+    if (!await fresh.restricted() || !equal(plan, await fresh.select(plan.requestId))) throw Error("Fresh assignment changed");
+    await guard();
+  };
+  await fence();
+  await putAuthorizedOnceExact(data, "dispatch-fresh", plan.requestId, { plan, operationId });
+  const held = await fresh.reserveOnce(operationId, fence);
+  if (held !== "reserved") return held;
+  const check2 = async () => {
+    await checkFreshHead(plan, commonGitDir);
+    await fence();
+  };
+  await check2();
+  const observed = structuredClone(await fresh.observe(operationId));
+  const known = await prior(data, "dispatch-fresh-threads", operationId);
+  const sent = await prior(data, "dispatch-fresh-turns", operationId);
+  if (observed === "unknown" || known && !observed || sent && !equal(observed, sent))
+    throw Error("Original fresh worker or delivery is unresolved");
+  const opened = observed ?? await fresh.startOnce(
+    operationId,
+    { cwd: plan.worktree, sandbox: "read-only", approvalPolicy: "never" },
+    check2
+  );
+  const { threadId, processId, processStart: processStart2, worktree } = opened;
+  const thread = { threadId, processId, processStart: processStart2, worktree };
+  if (typeof threadId !== "string" || !threadId || parentSession === threadId || !Number.isSafeInteger(processId) || processId < 1 || typeof processStart2 !== "string" || !processStart2 || worktree !== plan.worktree || "turnId" in opened && !known)
+    throw Error("Unbound fresh thread");
+  await putAuthorizedOnceExact(data, "dispatch-fresh-threads", operationId, thread);
+  await check2();
+  const delivered = "turnId" in opened ? opened : await fresh.turnOnce(
+    operationId,
+    { threadId, input: [], toolOutput: { name: "captain_assignment", output: operationId, kind: "delegation" } },
+    check2
+  );
+  if (typeof delivered.turnId !== "string" || !delivered.turnId || !equal(delivered, { ...thread, turnId: delivered.turnId, marker: operationId }) || !equal(delivered, await fresh.observe(operationId))) throw Error("Fresh turn not verified");
+  await putAuthorizedOnceExact(data, "dispatch-fresh-turns", operationId, delivered);
+  await check2();
+  await fresh.bindOnce(operationId, structuredClone(delivered), check2);
+  return "reserved";
+}
+async function boundFresh(data, fresh, plan, operationId, grant, worktree) {
+  const thread = await readAuthorizedReadOnly(data, "dispatch-fresh-threads", operationId);
+  const delivered = await readAuthorizedReadOnly(data, "dispatch-fresh-turns", operationId);
+  if (!await fresh.restricted() || !equal(plan, await fresh.select(plan.requestId)) || !equal(delivered, { ...thread, turnId: grant.turnId, marker: operationId }) || !equal(delivered, await fresh.observe(operationId)) || thread.threadId !== grant.sessionId || thread.worktree !== worktree || plan.worktree !== worktree || "worktree" in grant && grant.worktree !== worktree || Object.entries(plan).some(([k, v]) => k !== "worktree" && !equal(v, Reflect.get(grant, k))))
+    throw Error("Fresh grant no longer matches the verified handoff");
+}
 
 // src/dispatch-admission.ts
 var dispatch_admission_exports = {};
@@ -16396,15 +16467,15 @@ init_user_request();
 import { createHash as createHash22 } from "node:crypto";
 import { watch } from "node:fs";
 import { mkdir as mkdir6, readdir as readdir14 } from "node:fs/promises";
-import path25 from "node:path";
+import path26 from "node:path";
 var admissionHash = (input) => createHash22("sha256").update(JSON.stringify(input)).digest("hex");
 var dispatchRequestsBucket = "dispatch-requests";
-function namedTarget(message, prior) {
+function namedTarget(message, prior2) {
   message = dispatchLine(message);
   const quote = /^(?:please\s+)?cancel only this request:\s*"([^"]+)"$/i.exec(message);
   const name2 = /^(?:please\s+)?cancel (?:the )?([\w -]+)$/i.exec(message)?.[1].toLowerCase();
-  if (name2 && prior.some((item) => requestsAdditionalWork(item.text) && !requestedTaskName(item.text))) return;
-  const targets = prior.filter((item) => {
+  if (name2 && prior2.some((item) => requestsAdditionalWork(item.text) && !requestedTaskName(item.text))) return;
+  const targets = prior2.filter((item) => {
     if (quote) return item.text === quote[1];
     if (!name2) return false;
     const task2 = requestedTaskName(item.text);
@@ -16524,8 +16595,8 @@ async function admitIndependentWork(data, key8, host2) {
       continue;
     }
     const reserve = async () => {
-      const prior = await lookup(host2, operationId);
-      if (prior !== "absent") return { operationId, state: prior === "started" ? "started" : "uncertain" };
+      const prior2 = await lookup(host2, operationId);
+      if (prior2 !== "absent") return { operationId, state: prior2 === "started" ? "started" : "uncertain" };
       let failedFence;
       const fence = async () => {
         try {
@@ -16543,7 +16614,7 @@ async function admitIndependentWork(data, key8, host2) {
         return { operationId, state: state === "started" ? "started" : "uncertain" };
       }
     };
-    const localKey = JSON.stringify([path25.resolve(data), operationId]);
+    const localKey = JSON.stringify([path26.resolve(data), operationId]);
     let task2 = pending.get(localKey);
     if (!task2) {
       task2 = reserve().finally(() => pending.delete(localKey));
@@ -16554,7 +16625,7 @@ async function admitIndependentWork(data, key8, host2) {
   return { state: "admitted", parts: parts2 };
 }
 async function observeDispatchRequests(data, host2) {
-  const dir = path25.join(data, dispatchRequestsBucket);
+  const dir = path26.join(data, dispatchRequestsBucket);
   await mkdir6(dir, { recursive: true });
   let closed = false, pending = false;
   let active2;
@@ -16611,7 +16682,7 @@ async function observeDispatchRequests(data, host2) {
 // src/dispatch-receiver.ts
 init_user_request_source();
 var hash6 = (value) => createHash23("sha256").update(JSON.stringify(value)).digest("hex");
-var sameRoot = (a, b) => path26.relative(path26.resolve(a), path26.resolve(b)) === "";
+var sameRoot = (a, b) => path27.relative(path27.resolve(a), path27.resolve(b)) === "";
 var orderedReader = Reflect.get(dispatch_admission_exports, "readCurrentDispatchPrompt");
 var unverified = { state: "unverified" };
 var uncertain = { state: "uncertain" };
@@ -16630,7 +16701,7 @@ async function current(data, key8) {
   const source = await readUserRequestSource(data, key8);
   if (!source) return;
   for (const bucket6 of ["user-request-sources", "user-request-supplements"]) {
-    const files = await readdir15(path26.join(data, bucket6)).catch((e) => {
+    const files = await readdir15(path27.join(data, bucket6)).catch((e) => {
       if (e.code !== "ENOENT") throw e;
       return [];
     });
@@ -16662,7 +16733,7 @@ async function authorized(data, store, key8, grant, prompt) {
 }
 async function verified(data, store, offer, effect) {
   const { revision: revision2, outputSha256, ...identity3 } = effect;
-  if (!equal(offer, identity3) || revision2 !== offer.expectedRevision + 1 || !/^[a-f0-9]{64}$/.test(outputSha256)) return false;
+  if (!equal2(offer, identity3) || revision2 !== offer.expectedRevision + 1 || !/^[a-f0-9]{64}$/.test(outputSha256)) return false;
   const latest = await store.readRuntimeCompatibleRun(offer.intentId);
   if (latest.revision < revision2 || latest.runId !== offer.runId) return false;
   const after = await readAuthorizedReadOnly(data, "run-revisions", offer.intentId + "-" + revision2);
@@ -16680,7 +16751,7 @@ async function journal(data, store, key8) {
   const ack = await optional(data, "dispatch-acceptances", operationId);
   const effect = await optional(data, "dispatch-effects", operationId);
   if (!offer && !ack && !effect) return;
-  if (!offer || offer.operationId !== operationId || offer.requestId !== requestId || offer.intentId !== plan.intentId || ack && !equal(ack, acceptance(offer)) || effect && (!ack || !await verified(data, store, offer, effect)))
+  if (!offer || offer.operationId !== operationId || offer.requestId !== requestId || offer.intentId !== plan.intentId || ack && !equal2(ack, acceptance(offer)) || effect && (!ack || !await verified(data, store, offer, effect)))
     throw Error("Unbound receiver receipt");
   return { offer, ack, effect };
 }
@@ -16695,34 +16766,41 @@ async function dispatchStatus(data, store, query, live) {
       const { id: id6, recordedAt, instructionSequence, ...binding3 } = await readAuthorizedReadOnly(data, "user-request-supplements", key8.supplementId);
       if (id6 !== key8.supplementId || binding3.sourceId !== source.id || binding3.sourceSha256 !== hash6(source) || hash6(binding3) !== id6) return unverified;
     }
-    const prior = await journal(data, store, key8);
-    if (!prior?.effect && !await parentMatches(data, store, key8)) return unverified;
-    if (prior) {
-      const { offer, effect } = prior;
+    const prior2 = await journal(data, store, key8);
+    if (!prior2?.effect && !await parentMatches(data, store, key8)) return unverified;
+    if (prior2) {
+      const { offer, effect } = prior2;
       const consent = await store.userRequests({ projectRoot: key8.projectRoot, intentId: offer.intentId });
       if (consent.status === "revoked") return { state: "stopped" };
       if (effect) return { state: "started", operationId: offer.operationId };
     }
-    if ((typeof orderedReader === "function" || !key8.supplementId || prior) && !await current(data, key8))
+    if ((typeof orderedReader === "function" || !key8.supplementId || prior2) && !await current(data, key8))
       return { state: "waiting", reason: "superseded_or_unordered" };
-    if (prior && !live) return { state: prior.ack ? "accepted" : "offered", operationId: prior.offer.operationId };
+    if (prior2 && !live) return { state: prior2.ack ? "accepted" : "offered", operationId: prior2.offer.operationId };
     return live ?? disconnected;
   } catch {
     return unverified;
   }
 }
-async function connectDispatchReceiver(data, store, connection) {
+async function connectDispatchReceiver(data, store, connection, signal) {
   const live = /* @__PURE__ */ new Map();
   let closed = false;
+  const disconnected2 = () => closed || signal?.aborted;
   let selected;
   const guard = async () => {
     const { key: key8, grant, prompt } = selected;
-    if (closed || !equal(grant, await connection.grant(grant.requestId)) || !await authorized(data, store, key8, grant, prompt)) throw Error("Receiver assignment changed");
+    if (disconnected2() || !grant || !equal2(grant, await connection.grant(grant.requestId)) || !await authorized(data, store, key8, grant, prompt)) throw Error("Receiver assignment changed");
     const b = await store.readRuntimeCompatibleRun(grant.intentId);
+    const pending = await pendingFresh(data, grant.requestId);
+    if (pending) {
+      if (!connection.fresh) throw Error("Original receiver required");
+      await boundFresh(data, connection.fresh, pending.plan, pending.operationId, grant, b.worktreePath);
+      await checkFreshHead(pending.plan, b.commonGitDir);
+    }
     const permit = await store.permitFor(grant.sessionId, grant.turnId);
     if (b.revision !== grant.revision || b.phase !== "tdd_red" || b.status !== "running" || b.mutationOperation || !permit?.activated || permit.runRevision !== grant.revision || permit.intentId !== grant.intentId || permit.runId !== grant.runId || permit.sessionId !== grant.sessionId || permit.turnId !== grant.turnId || permit.operationToken !== b.operationToken || permit.activationToken !== (b.activationToken ?? b.operationToken) || permit.sessionLeaseId !== b.sessionLeaseId || permit.sessionLeaseToken !== b.sessionLeaseToken || permit.phase !== b.phase || !sameRoot(permit.worktreePath, b.worktreePath))
       throw Error("Receiver no longer owns the exact ticket");
-    if (closed || await current(data, key8) !== prompt) throw Error("Instruction changed before dispatch");
+    if (await current(data, key8) !== prompt || disconnected2()) throw Error("Instruction changed before dispatch");
   };
   const prove = async (offer, effect) => {
     if (!await verified(data, store, offer, effect)) {
@@ -16739,21 +16817,33 @@ async function connectDispatchReceiver(data, store, connection) {
     async resolve({ prompt, ...key8 }) {
       const id6 = idOf(key8);
       live.set(id6, unverified);
-      if (!prompt || await current(data, key8) !== prompt || !await parentMatches(data, store, key8)) return;
+      if (!prompt || await current(data, key8) !== prompt || !await parentMatches(data, store, key8) || disconnected2()) return;
       const grant = structuredClone(await connection.grant(id6));
-      if (!grant) {
+      if (grant) {
+        if (!await authorized(data, store, key8, grant, prompt)) return;
+        selected = { key: key8, prompt, scope: grant, grant };
+        return grant.intentId;
+      }
+      const fresh = connection.fresh;
+      const scope = structuredClone(await fresh?.select(id6));
+      if (!fresh || !scope) {
         live.set(id6, { state: "waiting", reason: "assignment_required" });
         return;
       }
-      if (!await authorized(data, store, key8, grant, prompt)) return;
-      selected = { key: key8, prompt, grant };
-      return grant.intentId;
+      const parent = await store.readRuntimeCompatibleRun(key8.activeIntentId);
+      if (scope.requestId !== id6 || scope.action !== "record_red" || scope.role !== "tester" || !scope.intentId || scope.intentId === key8.activeIntentId || !scope.generation || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(scope.head) || !sameRoot(scope.projectRoot, key8.projectRoot) || !path27.isAbsolute(scope.worktree) || sameRoot(scope.worktree, parent.worktreePath) || !sameRoot(path27.dirname(scope.worktree), path27.join(path27.dirname(parent.commonGitDir), ".captain-sdlc", "worktrees"))) return;
+      if (!await fresh.restricted()) {
+        live.set(id6, { state: "waiting", reason: "restricted_host_required" });
+        return;
+      }
+      selected = { key: key8, prompt, scope };
+      return scope.intentId;
     },
     async inspect(receipt) {
-      const { grant } = selected;
-      if (receipt.id !== grant.receiptId) throw Error("Receiver receipt mismatch");
+      const { scope: grant } = selected;
+      if (receipt.id !== grant.receiptId || receipt.scopeSha256 !== grant.scopeSha256) throw Error("Receiver receipt mismatch");
       const view = structuredClone(await connection.inspect(grant.requestId));
-      if (view.generation !== grant.generation || view.activeIntentId !== selected.key.activeIntentId || view.activeRunId !== selected.key.runId || view.parts.length !== 1 || !equal(view.parts[0].paths, grant.paths) || view.disposition !== "add")
+      if (disconnected2() || view.generation !== grant.generation || view.activeIntentId !== selected.key.activeIntentId || view.activeRunId !== selected.key.runId || view.parts.length !== 1 || !equal2(view.parts[0].paths, grant.paths) || view.disposition !== "add")
         throw Error("Reservation outside approved receiver scope");
       const canonical = (name2) => name2.normalize("NFC").toLowerCase() + "/";
       const overlap2 = view.claims.some((c) => c.paths.some((x) => grant.paths.some((y) => canonical(x).startsWith(canonical(y)) || canonical(y).startsWith(canonical(x)))));
@@ -16763,11 +16853,11 @@ async function connectDispatchReceiver(data, store, connection) {
     },
     async lookup(id6) {
       const { key: key8, grant } = selected;
-      const prior = await journal(data, store, key8);
-      if (!prior) return "absent";
-      const { offer, ack, effect } = prior;
-      if (offer.operationId !== id6 || hash6(grant) !== offer.binding) {
-        live.set(grant.requestId, unverified);
+      const prior2 = await journal(data, store, key8);
+      if (!prior2) return "absent";
+      const { offer, ack, effect } = prior2;
+      if (!grant || offer.operationId !== id6 || hash6(grant) !== offer.binding) {
+        live.set(idOf(key8), unverified);
         return "unknown";
       }
       if (effect) return "started";
@@ -16787,9 +16877,30 @@ async function connectDispatchReceiver(data, store, connection) {
       return "started";
     },
     async reserveOnce(job, check2) {
-      const { key: key8, grant } = selected;
-      const { requestId, intentId, runId, sessionId, turnId, generation: generation4 } = grant;
-      if (job.intentId !== intentId || job.generation !== generation4 || !equal(job.paths, grant.paths))
+      const { key: key8, scope, prompt } = selected;
+      const { requestId, intentId, generation: generation4 } = scope;
+      if (job.intentId !== intentId || job.generation !== generation4 || !equal2(job.paths, scope.paths))
+        throw Error("Admission no longer matches receiver scope");
+      live.set(requestId, uncertain);
+      if (!selected.grant) {
+        const fresh2 = connection.fresh;
+        if (!fresh2 || !("worktree" in scope)) throw Error("Missing fresh receiver");
+        const parent = await store.readRuntimeCompatibleRun(key8.activeIntentId);
+        const reserved3 = await bindFresh(data, fresh2, scope, key8.sessionId, job.operationId, parent.commonGitDir, async () => {
+          await check2();
+          if (!await parentMatches(data, store, key8) || await current(data, key8) !== prompt || disconnected2())
+            throw Error("Parent or instruction changed before fresh delivery");
+        });
+        if (reserved3 !== "reserved") {
+          live.set(requestId, { state: "waiting", reason: reserved3 });
+          return reserved3;
+        }
+        selected.grant = structuredClone(await connection.grant(requestId));
+      }
+      const { grant } = selected;
+      if (!grant || grant.requestId !== requestId) throw Error("Missing receiver grant");
+      const { runId, sessionId, turnId } = grant;
+      if (grant.intentId !== intentId || grant.generation !== generation4 || !equal2(job.paths, grant.paths))
         throw Error("Admission no longer matches receiver grant");
       const operationId = job.operationId;
       const offer = {
@@ -16809,21 +16920,24 @@ async function connectDispatchReceiver(data, store, connection) {
       };
       live.set(requestId, uncertain);
       await guard();
-      const reserved2 = await connection.reserveOnce(structuredClone(offer), fence);
+      const fresh = await pendingFresh(data, requestId);
+      if (disconnected2()) throw Error("Controller disconnected");
+      if (fresh && fresh.operationId !== operationId) throw Error("Unrelated reservation");
+      const reserved2 = fresh ? "reserved" : await connection.reserveOnce(structuredClone(offer), fence);
       if (reserved2 !== "reserved") {
         live.set(requestId, { state: "waiting", reason: reserved2 });
         return reserved2;
       }
       await fence();
       await putAuthorizedOnceExact(data, "dispatch-offers", operationId, offer);
-      const prior = await journal(data, store, key8);
-      if (!prior || !equal(prior.offer, offer)) throw Error("Receiver reservation changed");
-      if (!prior.ack) {
+      const prior2 = await journal(data, store, key8);
+      if (!prior2 || !equal2(prior2.offer, offer)) throw Error("Receiver reservation changed");
+      if (!prior2.ack) {
         await fence();
         live.set(requestId, { state: "offered", operationId });
         const response = await connection.accept(structuredClone(offer), fence);
         if (!response) throw Error("Offer awaiting recipient");
-        if (!equal(response, offer)) {
+        if (!equal2(response, offer)) {
           live.set(requestId, uncertain);
           throw Error("Unbound acceptance");
         }
@@ -16862,7 +16976,7 @@ init_user_request_source();
 
 // src/metrics/checkpoint-runtime.ts
 import { realpath as realpath12 } from "node:fs/promises";
-import path29 from "node:path";
+import path30 from "node:path";
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -17342,8 +17456,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path63, errorMaps, issueData } = params;
-  const fullPath = [...path63, ...issueData.path || []];
+  const { data, path: path64, errorMaps, issueData } = params;
+  const fullPath = [...path64, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -17459,11 +17573,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path63, key8) {
+  constructor(parent, value, path64, key8) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path63;
+    this._path = path64;
     this._key = key8;
   }
   get path() {
@@ -21027,8 +21141,8 @@ function observationKey(value, id6 = value.id, producer = value.producer.name) {
 }
 
 // src/metrics/input.ts
-async function readMetricsInput(path63, limit = maxSourceBytes, preserveBom = false) {
-  const file = await open5(path63, constants3.O_RDONLY | constants3.O_NONBLOCK);
+async function readMetricsInput(path64, limit = maxSourceBytes, preserveBom = false) {
+  const file = await open5(path64, constants3.O_RDONLY | constants3.O_NONBLOCK);
   try {
     const metadata2 = await file.stat();
     if (!metadata2.isFile() || metadata2.size > limit) throw new Error("metrics input must be a bounded regular file");
@@ -21397,7 +21511,7 @@ function projectCheckpointMetrics(event, producer) {
 // src/metrics/history-checkpoint.ts
 import { createHash as createHash27, randomUUID as randomUUID4 } from "node:crypto";
 import { link as link4, lstat as lstat14, mkdir as mkdir7, open as open6, opendir, realpath as realpath10, unlink as unlink5 } from "node:fs/promises";
-import path27 from "node:path";
+import path28 from "node:path";
 init_authority();
 
 // src/metrics/dependencies.ts
@@ -21684,11 +21798,11 @@ function normalizeObservations(input, diagnostic) {
     const key8 = observation2.kind === "usage" ? JSON.stringify([observation2.producer.name, observation2.id]) : observationKey(observation2);
     const facts = JSON.stringify({ ...observation2, evidence: { authority: observation2.evidence.authority } });
     const variants = records3.get(key8) ?? /* @__PURE__ */ new Map();
-    const prior = variants.get(facts);
-    if (!prior) variants.set(facts, { observation: observation2, occurrences: 1 });
+    const prior2 = variants.get(facts);
+    if (!prior2) variants.set(facts, { observation: observation2, occurrences: 1 });
     else {
-      prior.occurrences++;
-      if (JSON.stringify(observation2.evidence) < JSON.stringify(prior.observation.evidence)) prior.observation = observation2;
+      prior2.occurrences++;
+      if (JSON.stringify(observation2.evidence) < JSON.stringify(prior2.observation.evidence)) prior2.observation = observation2;
     }
     records3.set(key8, variants);
   }
@@ -21929,7 +22043,7 @@ function versionName(generation4) {
 async function safeDirectory3(directory2) {
   const metadata2 = await lstat14(directory2);
   const canonical = await realpath10(directory2);
-  if (!metadata2.isDirectory() || metadata2.isSymbolicLink() || path27.relative(directory2, canonical) !== "") {
+  if (!metadata2.isDirectory() || metadata2.isSymbolicLink() || path28.relative(directory2, canonical) !== "") {
     throw new Error("History storage must use real directories.");
   }
 }
@@ -21947,12 +22061,12 @@ async function syncDirectory(directory2) {
   }
 }
 async function publishSnapshot(directory2, snapshot3) {
-  const root = path27.join(path27.resolve(directory2), directoryName);
+  const root = path28.join(path28.resolve(directory2), directoryName);
   await ensureDirectory(root);
-  const scope = path27.join(root, scopeOf(snapshot3));
+  const scope = path28.join(root, scopeOf(snapshot3));
   await ensureDirectory(scope);
-  const target = path27.join(scope, versionName(snapshot3.generation));
-  const staged = path27.join(scope, "pending-" + randomUUID4() + ".tmp");
+  const target = path28.join(scope, versionName(snapshot3.generation));
+  const staged = path28.join(scope, "pending-" + randomUUID4() + ".tmp");
   const payload = JSON.stringify(snapshot3) + "\n";
   if (Buffer.byteLength(payload, "utf8") > maxCheckpointBytes) throw new Error("History checkpoint exceeds its byte bound.");
   const handle = await open6(staged, "wx", 384);
@@ -22003,8 +22117,8 @@ function projectionForRun(marker2, authenticated) {
       throw new Error("History task projection does not match the terminal revision.");
     }
     const key8 = observationKey(value);
-    const prior = boundaries.get(key8);
-    if (prior && JSON.stringify(prior) !== JSON.stringify(value)) {
+    const prior2 = boundaries.get(key8);
+    if (prior2 && JSON.stringify(prior2) !== JSON.stringify(value)) {
       throw new Error("History task projection contains conflicting exact boundaries.");
     }
     boundaries.set(key8, value);
@@ -22019,7 +22133,7 @@ async function writeHistoryTaskMarker(directory2, options2) {
   const projectionId = digest11(["metrics-history-v1", reference.repository, reference.taskId, reference.runId, sourceId, generation4]);
   const marker2 = markerSchema.parse({ schemaVersion: 1, ...bound, projectionId });
   const boundaries = projectionForRun(marker2, authenticatedProjection);
-  const keyFile = await lstat14(path27.join(authorityRoot, "authority.key"));
+  const keyFile = await lstat14(path28.join(authorityRoot, "authority.key"));
   if (!keyFile.isFile() || keyFile.isSymbolicLink()) throw new Error("History task markers need initialized Captain authority.");
   await putAuthorizedOnceExact(authorityRoot, bucket3, projectionId, projectionPayload(marker2, boundaries));
   return publishSnapshot(directory2, marker2);
@@ -22028,7 +22142,7 @@ async function writeHistoryTaskMarker(directory2, options2) {
 // src/metrics/portable-storage.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { link as link5, mkdir as mkdir8, open as open7, realpath as realpath11, unlink as unlink6 } from "node:fs/promises";
-import path28 from "node:path";
+import path29 from "node:path";
 
 // src/metrics/portable.ts
 import { createHash as createHash28 } from "node:crypto";
@@ -22115,8 +22229,8 @@ function entry(value, binding3) {
     JSON.stringify([right.repository, right.commit, right.path])
   ));
   if (artifacts?.some((value2, index) => {
-    const prior = artifacts[index - 1];
-    return prior && value2.repository === prior.repository && value2.commit === prior.commit && value2.path === prior.path;
+    const prior2 = artifacts[index - 1];
+    return prior2 && value2.repository === prior2.repository && value2.commit === prior2.commit && value2.path === prior2.path;
   })) throw new Error("Portable metrics catalog contains duplicate custody paths");
   let origin2;
   if (hasCaptainClaim(value)) {
@@ -22126,7 +22240,7 @@ function entry(value, binding3) {
     origin2 = { kind: "captain-signed-run-payload", receiptSha256: value.evidence.sha256 };
   }
   const paths = [value.evidence.id, value.reference.artifactId];
-  if (paths.some((path63) => path63 && /^(?:[A-Za-z]:[/\\]|[/\\])/.test(path63))) {
+  if (paths.some((path64) => path64 && /^(?:[A-Za-z]:[/\\]|[/\\])/.test(path64))) {
     throw new Error("Portable metrics evidence IDs must exclude private absolute paths");
   }
   return entrySchema.parse({
@@ -22207,8 +22321,8 @@ async function publishBytes(target, content) {
       await link5(temporary, target);
     } catch (error2) {
       if (error2.code !== "EEXIST") throw error2;
-      const prior = await readMetricsInput(target, content.byteLength, true);
-      if (!Buffer.from(prior, "utf8").equals(content)) throw new Error("Portable metrics destination already contains different bytes");
+      const prior2 = await readMetricsInput(target, content.byteLength, true);
+      if (!Buffer.from(prior2, "utf8").equals(content)) throw new Error("Portable metrics destination already contains different bytes");
     }
   } finally {
     await unlink6(temporary);
@@ -22218,28 +22332,28 @@ async function canonicalDestination(directory2) {
   try {
     return await realpath11(directory2);
   } catch (error2) {
-    const parent = path28.dirname(directory2);
+    const parent = path29.dirname(directory2);
     if (error2.code !== "ENOENT" || parent === directory2) throw error2;
-    return path28.join(await canonicalDestination(parent), path28.basename(directory2));
+    return path29.join(await canonicalDestination(parent), path29.basename(directory2));
   }
 }
 async function writePortableMetrics(directory2, options2) {
   const output = buildPortableMetrics(options2);
-  directory2 = path28.resolve(directory2);
-  if (path28.relative(directory2, await canonicalDestination(directory2)) !== "") {
+  directory2 = path29.resolve(directory2);
+  if (path29.relative(directory2, await canonicalDestination(directory2)) !== "") {
     throw new Error("Portable metrics destination must use real directories");
   }
   await mkdir8(directory2, { recursive: true, mode: 448 });
-  if (path28.relative(directory2, await realpath11(directory2)) !== "") throw new Error("Portable metrics destination changed");
-  await publishBytes(path28.join(directory2, "bundle.json"), output.bundle);
-  await publishBytes(path28.join(directory2, "manifest.json"), output.manifest);
+  if (path29.relative(directory2, await realpath11(directory2)) !== "") throw new Error("Portable metrics destination changed");
+  await publishBytes(path29.join(directory2, "bundle.json"), output.bundle);
+  await publishBytes(path29.join(directory2, "manifest.json"), output.manifest);
   return { manifest: output.manifestDigest, bundle: output.bundleDigest };
 }
 
 // src/metrics/checkpoint-runtime.ts
 var localConfig = metricsReference.pick({ repository: true, project: true, milestone: true, lane: true, hardware: true }).extend({
-  commonGitDir: external_exports.string().min(1).max(2048).refine(path29.isAbsolute),
-  historyRoot: external_exports.string().min(1).max(2048).refine(path29.isAbsolute),
+  commonGitDir: external_exports.string().min(1).max(2048).refine(path30.isAbsolute),
+  historyRoot: external_exports.string().min(1).max(2048).refine(path30.isAbsolute),
   retainPortable: external_exports.boolean().default(false),
   ticket: external_exports.object({
     producerVersion: external_exports.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/),
@@ -22248,16 +22362,16 @@ var localConfig = metricsReference.pick({ repository: true, project: true, miles
 }).strict();
 var configurationSchema = external_exports.object({ schemaVersion: external_exports.literal(1), repositories: external_exports.array(localConfig).max(16) }).strict();
 function inside3(parent, child) {
-  const relative2 = path29.relative(parent, child);
-  return relative2 === "" || !path29.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(".." + path29.sep);
+  const relative2 = path30.relative(parent, child);
+  return relative2 === "" || !path30.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(".." + path30.sep);
 }
 async function resolvedDestination(directory2) {
   try {
     return await realpath12(directory2);
   } catch (error2) {
-    const parent = path29.dirname(directory2);
+    const parent = path30.dirname(directory2);
     if (error2.code !== "ENOENT" || parent === directory2) throw error2;
-    return path29.join(await resolvedDestination(parent), path29.basename(directory2));
+    return path30.join(await resolvedDestination(parent), path30.basename(directory2));
   }
 }
 function createCheckpointObserver(configFile, authorityRoot) {
@@ -22266,7 +22380,7 @@ function createCheckpointObserver(configFile, authorityRoot) {
   const warn = (message) => process.stderr.write("Captain metrics: " + message + "\n");
   async function selected(run) {
     configuration ??= readMetricsInput(configFile, 32 * 1024).then((source) => configurationSchema.parse(JSON.parse(source)));
-    const settings = (await configuration).repositories.find((value) => path29.relative(value.commonGitDir, run.commonGitDir) === "");
+    const settings = (await configuration).repositories.find((value) => path30.relative(value.commonGitDir, run.commonGitDir) === "");
     if (!settings) return;
     const destination = await resolvedDestination(settings.historyRoot);
     for (const source of [run.worktreePath, run.commonGitDir, authorityRoot]) {
@@ -22294,7 +22408,7 @@ function createCheckpointObserver(configFile, authorityRoot) {
         authenticatedProjection
       });
       if (settings.retainPortable && marker2.kind === "task" && marker2.outcome === "accepted") {
-        await writePortableMetrics(path29.join(settings.destination, "portable", "task-" + marker2.evidence.sha256), {
+        await writePortableMetrics(path30.join(settings.destination, "portable", "task-" + marker2.evidence.sha256), {
           observations: [],
           authenticatedCaptain: authenticatedProjection,
           bindings: new Map(authenticatedProjection.map((value) => [observationKey(value), {
@@ -22327,7 +22441,7 @@ function createCheckpointObserver(configFile, authorityRoot) {
       await writeHistoryCheckpoint(settings.destination, buildHistoryCheckpoint(observations2, metadata2));
       if (event.stage === "checkpoint" || event.scope === "build") await task2(event.run);
       if (settings.retainPortable) {
-        await writePortableMetrics(path29.join(settings.destination, "portable", metadata2.sourceId), {
+        await writePortableMetrics(path30.join(settings.destination, "portable", metadata2.sourceId), {
           observations: observations2,
           bindings: new Map(observations2.map((value) => [observationKey(value), { intentId: event.run.intentId, baseSha: event.run.baseHead }]))
         });
@@ -22341,7 +22455,7 @@ function createCheckpointObserver(configFile, authorityRoot) {
 }
 
 // src/failed-begin-cancellation.ts
-import path30 from "node:path";
+import path31 from "node:path";
 var diagnosticArgs = (args) => ({
   intent_id: args.intent_id,
   session_id: args.session_id,
@@ -22353,7 +22467,7 @@ var fail2 = (message) => {
   throw new Error(message);
 };
 var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var samePath10 = (left, right) => path30.resolve(left).replace(/[\\/]+$/, "").toLowerCase() === path30.resolve(right).replace(/[\\/]+$/, "").toLowerCase();
+var samePath10 = (left, right) => path31.resolve(left).replace(/[\\/]+$/, "").toLowerCase() === path31.resolve(right).replace(/[\\/]+$/, "").toLowerCase();
 function assertDiagnosticIdentity(diagnostic, args) {
   if (diagnostic.diagnosis !== "inspected" || diagnostic.session_match !== "same" || diagnostic.project_root_matches !== true || diagnostic.target_worktree_matches !== true || diagnostic.target_branch_matches !== true || diagnostic.target_ref_matches !== true || diagnostic.issuance !== "verified" || diagnostic.reservation !== "verified") fail2("failed Begin identity or pre-workspace eligibility could not be verified");
 }
@@ -22658,10 +22772,10 @@ var LineageBlock = class extends Error {
 function requireLineage(condition, reason) {
   if (!condition) throw new LineageBlock(reason);
 }
-async function committedBytes(read, authority, path63, unavailable) {
+async function committedBytes(read, authority, path64, unavailable) {
   let bytes;
   try {
-    bytes = await read({ repositoryId: authority.repositoryId, targetRef: authority.targetRef, commit: authority.commit, path: path63 });
+    bytes = await read({ repositoryId: authority.repositoryId, targetRef: authority.targetRef, commit: authority.commit, path: path64 });
   } catch {
     throw new LineageBlock(unavailable);
   }
@@ -23051,10 +23165,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path63) {
-  if (!path63)
+function getElementAtPath(obj, path64) {
+  if (!path64)
     return obj;
-  return path63.reduce((acc, key8) => acc?.[key8], obj);
+  return path64.reduce((acc, key8) => acc?.[key8], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -23374,11 +23488,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path63, issues) {
+function prefixIssues(path64, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path63);
+    iss.path.unshift(path64);
     return iss;
   });
 }
@@ -26791,11 +26905,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path63) {
-  if (path63.length === 0) {
+function getDotPath(path64) {
+  if (path64.length === 0) {
     return "object root";
   }
-  return path63.reduce((acc, seg, index) => {
+  return path64.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -33054,7 +33168,7 @@ var StdioServerTransport = class {
 // src/server.ts
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import os8 from "node:os";
-import path62 from "node:path";
+import path63 from "node:path";
 import { createHash as createHash64, randomUUID as randomUUID15 } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay6 } from "node:timers/promises";
@@ -33068,7 +33182,7 @@ init_git_safe_status();
 import { createHash as createHash32, randomUUID as randomUUID6 } from "node:crypto";
 import { lstat as lstat15, readFile as readFile14, readdir as readdir16 } from "node:fs/promises";
 import os2 from "node:os";
-import path31 from "node:path";
+import path32 from "node:path";
 var BookkeepingFinalizationError = class extends Error {
   constructor(finalization_id, cause) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -33078,7 +33192,7 @@ var BookkeepingFinalizationError = class extends Error {
 };
 var hash7 = (text3) => createHash32("sha256").update(text3).digest("hex");
 var digest14 = (value) => hash7(JSON.stringify(value));
-var samePath11 = (left, right) => process.platform === "win32" ? path31.resolve(left).toLowerCase() === path31.resolve(right).toLowerCase() : path31.resolve(left) === path31.resolve(right);
+var samePath11 = (left, right) => process.platform === "win32" ? path32.resolve(left).toLowerCase() === path32.resolve(right).toLowerCase() : path32.resolve(left) === path32.resolve(right);
 var idValue = (id6) => {
   if (!/^[a-zA-Z0-9_-]+$/.test(id6)) throw new Error("unsafe finalization id");
   return id6;
@@ -33125,8 +33239,8 @@ var BookkeepingFinalizationStore = class {
           const indexTree = await git(["write-tree"], before.topLevel);
           await assertWorktreeBinding(before.topLevel, before.branch, before.commonGitDir, before.head, false, before.gitDir);
           const leaseSpecs = [
-            { id: hash7(`${path31.resolve(before.commonGitDir)}\0refs/heads/${before.branch}`.toLowerCase()), token: randomUUID6(), operation: "bookkeeping-branch" },
-            { id: hash7(`bookkeeping-worktree\0${path31.resolve(before.commonGitDir)}\0${path31.resolve(before.gitDir)}`.toLowerCase()), token: randomUUID6(), operation: "bookkeeping-worktree" }
+            { id: hash7(`${path32.resolve(before.commonGitDir)}\0refs/heads/${before.branch}`.toLowerCase()), token: randomUUID6(), operation: "bookkeeping-branch" },
+            { id: hash7(`bookkeeping-worktree\0${path32.resolve(before.commonGitDir)}\0${path32.resolve(before.gitDir)}`.toLowerCase()), token: randomUUID6(), operation: "bookkeeping-worktree" }
           ].sort((a, b) => a.id.localeCompare(b.id));
           await options2.assert_owner?.();
           record6 = await this.initial({ schema_version: 1, finalization_id: id6, revision: 0, ...normalized3, state: "pending", request_sha256: digest14(normalized3), before, policy, policy_sha256: digest14(policy), snapshot: snapshot3, index_tree: indexTree, lease_specs: leaseSpecs, stash_marker: `Captain bookkeeping ${id6} ${randomUUID6()}`, evidence: [{ kind: "snapshot_captured", at: (/* @__PURE__ */ new Date()).toISOString() }] });
@@ -33230,7 +33344,7 @@ var BookkeepingFinalizationStore = class {
     const record6 = await this.optionalRead(idValue(args.finalization_id));
     if (!record6) {
       const operationId = hash7(`bookkeeping-operation\0${idValue(args.finalization_id)}`), expression = new RegExp(`^${operationId}-[0-9]+\\.json$`);
-      const revisions = await directoryNames(path31.join(this.dataRoot, "lease-revisions")), marks = await directoryNames(path31.join(this.dataRoot, "lease-watermarks")), legacy = await directoryNames(path31.join(this.dataRoot, "leases"));
+      const revisions = await directoryNames(path32.join(this.dataRoot, "lease-revisions")), marks = await directoryNames(path32.join(this.dataRoot, "lease-watermarks")), legacy = await directoryNames(path32.join(this.dataRoot, "leases"));
       if (!revisions.some((name2) => expression.test(name2)) && !marks.some((name2) => expression.test(name2)) && !legacy.includes(`${operationId}.json`)) return false;
       const selected = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, operationId);
       if (!selected || selected.state === "released") return false;
@@ -33258,7 +33372,7 @@ var BookkeepingFinalizationStore = class {
     if (options2.policy && digest14(options2.policy) !== record6.policy_sha256) throw new Error("bookkeeping finalization captured policy does not match signed request");
   }
   async attempt(id6, session, action3) {
-    const leaseId2 = hash7(`bookkeeping-operation\0${id6}`), key8 = `${path31.resolve(this.dataRoot)}\0${leaseId2}`, token = randomUUID6();
+    const leaseId2 = hash7(`bookkeeping-operation\0${id6}`), key8 = `${path32.resolve(this.dataRoot)}\0${leaseId2}`, token = randomUUID6();
     if (attemptOperations.has(key8)) throw new Error("bookkeeping finalization operation is already active");
     attemptOperations.add(key8);
     try {
@@ -33329,14 +33443,14 @@ var BookkeepingFinalizationStore = class {
       const pendingReview = run.phase === "hitl" || Boolean(run.policy?.hitlChecks?.length && run.evidence?.filter((item) => item.kind === "plan_review").at(-1)?.decision !== "accept");
       if (applies2 && (run.phase !== "complete" || run.status !== "green" || pendingReview)) throw new Error("worktree has an active Captain lifecycle owner; use its normal captain_commit path");
     }
-    const revisionNames = await directoryNames(path31.join(this.dataRoot, "lease-revisions")), legacyNames = await directoryNames(path31.join(this.dataRoot, "leases"));
+    const revisionNames = await directoryNames(path32.join(this.dataRoot, "lease-revisions")), legacyNames = await directoryNames(path32.join(this.dataRoot, "leases"));
     const leaseIds = [...new Set([...revisionNames.map((name2) => /^(.+)-[0-9]+\.json$/.exec(name2)?.[1]), ...legacyNames.map((name2) => /^(.+)\.json$/.exec(name2)?.[1])].filter((id6) => Boolean(id6)))];
     for (const id6 of leaseIds) {
       const selected = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, id6);
       if (!selected || selected.state !== "held" || selected.payload.intentId === ownId) continue;
       const owner = selected.payload, matchesWorktree = [owner.worktree, owner.worktreePath, owner.source_worktree, owner.target_worktree].some((value) => typeof value === "string" && samePath11(value, binding3.topLevel));
       const matchesBranch = owner.targetBranch === binding3.branch && typeof owner.commonGitDir === "string" && samePath11(owner.commonGitDir, binding3.commonGitDir);
-      if (matchesWorktree || matchesBranch || id6 === hash7(`${path31.resolve(binding3.commonGitDir)}\0refs/heads/${binding3.branch}`.toLowerCase())) throw new Error("worktree or branch has an active foreign Captain lease owner");
+      if (matchesWorktree || matchesBranch || id6 === hash7(`${path32.resolve(binding3.commonGitDir)}\0refs/heads/${binding3.branch}`.toLowerCase())) throw new Error("worktree or branch has an active foreign Captain lease owner");
     }
   }
   async initial(record6) {
@@ -33363,11 +33477,11 @@ var BookkeepingFinalizationStore = class {
   }
   async optionalRead(id6) {
     const expression = new RegExp(`^${idValue(id6)}-[0-9]+\\.json$`);
-    const names2 = [...await directoryNames(path31.join(this.dataRoot, "bookkeeping-revisions")), ...await directoryNames(path31.join(this.dataRoot, "bookkeeping-watermarks"))];
+    const names2 = [...await directoryNames(path32.join(this.dataRoot, "bookkeeping-revisions")), ...await directoryNames(path32.join(this.dataRoot, "bookkeeping-watermarks"))];
     return names2.some((name2) => expression.test(name2)) ? this.read(id6) : void 0;
   }
   async read(id6) {
-    const safe2 = idValue(id6), expression = new RegExp(`^${safe2}-([0-9]+)\\.json$`), names2 = await directoryNames(path31.join(this.dataRoot, "bookkeeping-revisions")), marks = await directoryNames(path31.join(this.dataRoot, "bookkeeping-watermarks"));
+    const safe2 = idValue(id6), expression = new RegExp(`^${safe2}-([0-9]+)\\.json$`), names2 = await directoryNames(path32.join(this.dataRoot, "bookkeeping-revisions")), marks = await directoryNames(path32.join(this.dataRoot, "bookkeeping-watermarks"));
     const revisions = names2.map((name2) => expression.exec(name2)).filter(Boolean).map((match) => Number(match[1])).sort((a, b) => a - b);
     if (!revisions.length) {
       if (marks.some((name2) => expression.test(name2))) throw new Error("bookkeeping signed revision tail regressed behind watermark");
@@ -33403,12 +33517,12 @@ function validateRequest(args) {
   if (args.disposition !== "commit" && args.disposition !== "stash") throw new Error("bookkeeping disposition must be commit or stash");
   if (!Array.isArray(args.paths) || !args.paths.length) throw new Error("bookkeeping paths must be explicit selected files");
   const paths = args.paths.map((value) => {
-    if (typeof value !== "string" || value.includes("\\") || path31.isAbsolute(value) || !/^[A-Za-z0-9._/& -]+$/.test(value) || value.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("bookkeeping paths must be canonical safe repository-relative files");
+    if (typeof value !== "string" || value.includes("\\") || path32.isAbsolute(value) || !/^[A-Za-z0-9._/& -]+$/.test(value) || value.split("/").some((part) => !part || part === "." || part === "..")) throw new Error("bookkeeping paths must be canonical safe repository-relative files");
     return value;
   }).sort();
   if (new Set(paths).size !== paths.length) throw new Error("bookkeeping selected paths must be unique");
   const expected_snapshot = args.expected_snapshot && validateReviewedSnapshot(args.expected_snapshot, paths);
-  return { worktree: path31.resolve(args.worktree), session_id: args.session_id, task_id: args.task_id, paths, subject: args.subject, disposition: args.disposition, ...expected_snapshot ? { expected_snapshot } : {} };
+  return { worktree: path32.resolve(args.worktree), session_id: args.session_id, task_id: args.task_id, paths, subject: args.subject, disposition: args.disposition, ...expected_snapshot ? { expected_snapshot } : {} };
 }
 function validateReviewedSnapshot(expected, paths) {
   const oid13 = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
@@ -33416,13 +33530,13 @@ function validateReviewedSnapshot(expected, paths) {
   requiredText(branch, "reviewed snapshot branch");
   requiredText(common_git_dir, "reviewed snapshot Git common directory");
   requiredText(git_dir, "reviewed snapshot Git directory");
-  if (typeof head !== "string" || !oid13.test(head) || !path31.isAbsolute(common_git_dir) || !path31.isAbsolute(git_dir) || !Array.isArray(files)) throw new Error("bookkeeping reviewed snapshot binding is invalid");
+  if (typeof head !== "string" || !oid13.test(head) || !path32.isAbsolute(common_git_dir) || !path32.isAbsolute(git_dir) || !Array.isArray(files)) throw new Error("bookkeeping reviewed snapshot binding is invalid");
   const byPath = new Map(files.map((file) => {
     if (!file || typeof file.path !== "string" || file.working_sha256 !== null && (typeof file.working_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.working_sha256)) || file.index_oid !== null && (typeof file.index_oid !== "string" || !oid13.test(file.index_oid))) throw new Error("bookkeeping reviewed snapshot file digest is invalid");
     return [file.path, { path: file.path, working_sha256: file.working_sha256, index_oid: file.index_oid }];
   }));
   if (files.length !== paths.length || byPath.size !== paths.length || paths.some((value) => !byPath.has(value))) throw new Error("bookkeeping reviewed snapshot must bind every selected path exactly once");
-  return { head, branch, common_git_dir: path31.resolve(common_git_dir), git_dir: path31.resolve(git_dir), files: paths.map((value) => byPath.get(value)) };
+  return { head, branch, common_git_dir: path32.resolve(common_git_dir), git_dir: path32.resolve(git_dir), files: paths.map((value) => byPath.get(value)) };
 }
 function assertReviewedBinding(binding3, expected) {
   if (binding3.head !== expected.head || binding3.branch !== expected.branch || !samePath11(binding3.commonGitDir, expected.common_git_dir) || !samePath11(binding3.gitDir, expected.git_dir)) throw new Error("bookkeeping reviewed snapshot destination binding changed");
@@ -33456,7 +33570,7 @@ async function assertNoOperation(worktree) {
   for (const name2 of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"]) {
     const file = await git(["rev-parse", "--git-path", name2], worktree);
     try {
-      await lstat15(path31.resolve(worktree, file));
+      await lstat15(path32.resolve(worktree, file));
       throw new Error(`bookkeeping finalization refuses unfinished Git operation ${name2}`);
     } catch (error2) {
       if (error2.code !== "ENOENT") throw error2;
@@ -33477,7 +33591,7 @@ async function captureSnapshot(worktree, selected) {
     const segments = relative2.split("/");
     for (let n = 1; n < segments.length; n++) {
       try {
-        const parent = await lstat15(path31.join(worktree, ...segments.slice(0, n)));
+        const parent = await lstat15(path32.join(worktree, ...segments.slice(0, n)));
         if (!parent.isDirectory() || parent.isSymbolicLink()) throw new Error(`bookkeeping path crosses a symlink or non-directory: ${relative2}`);
       } catch (error2) {
         if (error2.code !== "ENOENT") throw error2;
@@ -33488,9 +33602,9 @@ async function captureSnapshot(worktree, selected) {
     for (const oid13 of [headEntry?.split(" ")[2]?.split("	")[0], indexEntry?.split(" ")[1]].filter((value) => Boolean(value))) if (!await bookkeepingBlobAllowed(worktree, oid13)) throw new Error(`bookkeeping HEAD/index blob must be bounded text: ${relative2}`);
     let workingHash = null, workingBlob = null;
     try {
-      const info = await lstat15(path31.join(worktree, relative2));
+      const info = await lstat15(path32.join(worktree, relative2));
       if (!info.isFile() || info.isSymbolicLink() || process.platform !== "win32" && info.mode & 73) throw new Error(`bookkeeping selected path must be a non-executable regular file: ${relative2}`);
-      const bytes = await readFile14(path31.join(worktree, relative2));
+      const bytes = await readFile14(path32.join(worktree, relative2));
       if (!bookkeepingTextAllowed(bytes)) throw new Error(`bookkeeping snapshot must contain bounded text: ${relative2}`);
       new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       workingHash = hash7(bytes);
@@ -33540,7 +33654,7 @@ async function assertStash(record6, oid13) {
   }
 }
 async function signedRunsReadOnly(dataRoot) {
-  const names2 = await directoryNames(path31.join(dataRoot, "run-revisions")), legacy = await directoryNames(path31.join(dataRoot, "runs")), marks = await directoryNames(path31.join(dataRoot, "run-watermarks"));
+  const names2 = await directoryNames(path32.join(dataRoot, "run-revisions")), legacy = await directoryNames(path32.join(dataRoot, "runs")), marks = await directoryNames(path32.join(dataRoot, "run-watermarks"));
   const ids = [...new Set([...names2.map((name2) => /^(.*)-[0-9]+\.json$/.exec(name2)?.[1]), ...legacy.map((name2) => /^(.*)\.json$/.exec(name2)?.[1]), ...marks.map((name2) => /^(.*)-[0-9]+\.json$/.exec(name2)?.[1])].filter((id6) => Boolean(id6)))], runs = [];
   for (const id6 of ids) {
     idValue(id6);
@@ -33579,14 +33693,14 @@ async function assertExpectedBinding(worktree, expected) {
 import { createHash as createHash40, randomUUID as randomUUID13 } from "node:crypto";
 import { lstat as lstat22, readdir as readdir22, realpath as realpath18 } from "node:fs/promises";
 import os6 from "node:os";
-import path43 from "node:path";
+import path44 from "node:path";
 
 // src/merge-workflow.ts
 init_authority();
 import { createHash as createHash39, randomBytes as randomBytes3, randomUUID as randomUUID12 } from "node:crypto";
 import os5 from "node:os";
 import { lstat as lstat21, mkdtemp as mkdtemp6, readFile as readFile17, readdir as readdir21, realpath as realpath17, rm as rm5 } from "node:fs/promises";
-import path42 from "node:path";
+import path43 from "node:path";
 import { setTimeout as delay2 } from "node:timers/promises";
 init_lifecycle();
 init_workspace();
@@ -33599,7 +33713,7 @@ init_worktree_storage();
 init_output_retention();
 import { createHash as createHash36, randomUUID as randomUUID10 } from "node:crypto";
 import { lstat as lstat18, mkdir as mkdir11, readFile as readFile15, readdir as readdir19, realpath as realpath15, writeFile as writeFile8 } from "node:fs/promises";
-import path35 from "node:path";
+import path36 from "node:path";
 import os3 from "node:os";
 
 // src/worktree-compaction.ts
@@ -33608,14 +33722,14 @@ init_output_retention();
 import { createHash as createHash34, randomUUID as randomUUID8 } from "node:crypto";
 import { constants as constants5 } from "node:fs";
 import { link as link7, lstat as lstat17, mkdir as mkdir10, open as open9, opendir as opendir2, readdir as readdir18, realpath as realpath14, rename as rename5, rmdir as rmdir2, unlink as unlink8 } from "node:fs/promises";
-import path33 from "node:path";
+import path34 from "node:path";
 
 // src/reference-archive.ts
 import { execFile as execFile6 } from "node:child_process";
 import { createHash as createHash33, randomUUID as randomUUID7 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
 import { link as link6, lstat as lstat16, mkdir as mkdir9, open as open8, readdir as readdir17, realpath as realpath13, unlink as unlink7 } from "node:fs/promises";
-import path32 from "node:path";
+import path33 from "node:path";
 import { promisify as promisify6 } from "node:util";
 var maxBytes = 16 * 1024 * 1024;
 var maxFiles = 2048;
@@ -33633,13 +33747,13 @@ var childEnvironment = {
 };
 var digest15 = (contents) => createHash33("sha256").update(contents).digest("hex");
 var normalized2 = (value) => {
-  const resolved = path32.resolve(value);
+  const resolved = path33.resolve(value);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 };
 var same = (left, right) => normalized2(left) === normalized2(right);
 var within = (root, file) => {
-  const relative2 = path32.relative(normalized2(root), normalized2(file));
-  return relative2 === "" || !path32.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(".." + path32.sep);
+  const relative2 = path33.relative(normalized2(root), normalized2(file));
+  return relative2 === "" || !path33.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(".." + path33.sep);
 };
 var overlaps = (one, other) => within(one, other) || within(other, one);
 function requireCondition(value, message) {
@@ -33647,10 +33761,10 @@ function requireCondition(value, message) {
 }
 function absolute2(value, label3) {
   requireCondition(
-    typeof value === "string" && path32.isAbsolute(value) && !/[\0\r\n]/.test(value),
+    typeof value === "string" && path33.isAbsolute(value) && !/[\0\r\n]/.test(value),
     label3 + " must be configured as an absolute path"
   );
-  return path32.resolve(value);
+  return path33.resolve(value);
 }
 function namespace(value) {
   requireCondition(
@@ -33677,7 +33791,7 @@ async function statOptional(file) {
   }
 }
 async function safeAncestors(file) {
-  for (let directory2 = path32.dirname(file); ; directory2 = path32.dirname(directory2)) {
+  for (let directory2 = path33.dirname(file); ; directory2 = path33.dirname(directory2)) {
     const info = await statOptional(directory2);
     if (info) {
       requireCondition(
@@ -33685,7 +33799,7 @@ async function safeAncestors(file) {
         "Archive path crosses a symlink, reparse point, or non-directory"
       );
     }
-    if (path32.dirname(directory2) === directory2) break;
+    if (path33.dirname(directory2) === directory2) break;
   }
 }
 async function directory(directory2, create = false) {
@@ -33803,11 +33917,11 @@ function protectedSourcePaths(source, common2, controlRoots, worktrees) {
   return [common2, ...controlRoots, ...worktrees.filter((root) => !same(root, source) && !within(root, source))];
 }
 async function sourcePath(source, relative2, protectedRoots) {
-  const file = path32.join(source, relative2);
+  const file = path33.join(source, relative2);
   requireCondition(!protectedRoots.some((root) => within(root, file)), "Reference path belongs to another worktree or control root");
   await safeAncestors(file);
-  for (let parent = path32.dirname(file); !same(parent, source); parent = path32.dirname(parent)) {
-    requireCondition(!await statOptional(path32.join(parent, ".git")), "Reference path belongs to a nested Git repository");
+  for (let parent = path33.dirname(file); !same(parent, source); parent = path33.dirname(parent)) {
+    requireCondition(!await statOptional(path33.join(parent, ".git")), "Reference path belongs to a nested Git repository");
   }
   return file;
 }
@@ -33851,7 +33965,7 @@ async function publishImmutable(file, content, stageRoot) {
     return false;
   }
   await directory(stageRoot, true);
-  const stage = path32.join(stageRoot, ".stage-" + randomUUID7());
+  const stage = path33.join(stageRoot, ".stage-" + randomUUID7());
   const handle = await open8(stage, "wx", 384);
   try {
     try {
@@ -33876,18 +33990,18 @@ async function publishImmutable(file, content, stageRoot) {
   }
 }
 async function verifyFiles(archive2, artifacts) {
-  const files = path32.join(archive2, "files");
+  const files = path33.join(archive2, "files");
   const expected = new Set(artifacts.map((item) => item.relative));
   const expectedDirectories = /* @__PURE__ */ new Set();
   for (const entry2 of artifacts) {
     const segments = entry2.relative.split("/");
     for (let index = 1; index < segments.length; index++) expectedDirectories.add(segments.slice(0, index).join("/"));
-    await exactBytes(path32.join(files, entry2.relative), entry2.bytes, entry2.sha256);
+    await exactBytes(path33.join(files, entry2.relative), entry2.bytes, entry2.sha256);
   }
   async function walk(parent, relative2) {
     for (const name2 of await readdir17(parent)) {
       const file = relative2 ? relative2 + "/" + name2 : name2;
-      const full = path32.join(parent, name2);
+      const full = path33.join(parent, name2);
       if (expectedDirectories.has(file)) {
         await directory(full);
         await walk(full, file);
@@ -33908,16 +34022,16 @@ async function publishReferenceArchive(request2) {
   const projectKey = namespace(request2.projectKey);
   const feature = namespace(request2.feature);
   const identity3 = namespace(request2.identity);
-  const projectArchive = path32.join(archiveRoot, projectKey);
-  const stageRoot = path32.join(archiveRoot, ".captain-reference-staging", projectKey);
-  const archivePath = path32.join(projectArchive, feature, identity3);
-  const manifestPath = path32.join(archivePath, "manifest.json");
-  const ownerFile = path32.join(projectArchive, ".captain-reference-owner.json");
+  const projectArchive = path33.join(archiveRoot, projectKey);
+  const stageRoot = path33.join(archiveRoot, ".captain-reference-staging", projectKey);
+  const archivePath = path33.join(projectArchive, feature, identity3);
+  const manifestPath = path33.join(archivePath, "manifest.json");
+  const ownerFile = path33.join(projectArchive, ".captain-reference-owner.json");
   const owner = serialize({ schema_version: 1, projectKey, projectRoot, commonGitDir });
   const manifest = serialize({ schema_version: 1, projectKey, sourceWorktree, feature, identity: identity3, provenance, artifacts });
   const manifestSha256 = digest15(manifest);
   const manifestPin = Buffer.from(manifestSha256 + "\n");
-  const manifestPinPath = path32.join(archivePath, "manifest.sha256");
+  const manifestPinPath = path33.join(archivePath, "manifest.sha256");
   await checkGitIdentity(projectRoot, commonGitDir);
   await directory(commonGitDir);
   const worktrees = await registeredWorktrees(projectRoot);
@@ -33982,12 +34096,12 @@ async function publishReferenceArchive(request2) {
   }
   await directory(archivePath, true);
   if (await statOptional(manifestPath)) return verifyPublication(true);
-  const prior = await readdir17(archivePath);
-  if (!await statOptional(manifestPinPath)) requireCondition(prior.length === 0, "Archive identity has unknown unclaimed material");
+  const prior2 = await readdir17(archivePath);
+  if (!await statOptional(manifestPinPath)) requireCondition(prior2.length === 0, "Archive identity has unknown unclaimed material");
   await publishImmutable(manifestPinPath, manifestPin, stageRoot);
   for (const [relative2, content] of contents) {
-    const output = path32.join(archivePath, "files", relative2);
-    await directory(path32.dirname(output), true);
+    const output = path33.join(archivePath, "files", relative2);
+    await directory(path33.dirname(output), true);
     await publishImmutable(output, content, stageRoot);
   }
   await verifyFiles(archivePath, artifacts);
@@ -34021,21 +34135,21 @@ var maxGenerations = 1024;
 var maxJournalFiles = 512;
 var rawHash = (value) => createHash34("sha256").update(value).digest("hex");
 var digest16 = (value) => rawHash(JSON.stringify(value));
-var same2 = (a, b) => key4(path33.resolve(a)) === key4(path33.resolve(b));
+var same2 = (a, b) => key4(path34.resolve(a)) === key4(path34.resolve(b));
 var key4 = (value) => process.platform === "win32" ? value.toLowerCase() : value;
 var nested = (parent, child) => key4(parent) === key4(child) || key4(child).startsWith(key4(parent) + "/");
 var missing3 = (error2) => error2?.code === "ENOENT";
 var CompactionInterrupted = class extends Error {
 };
 function relative(value) {
-  if (typeof value !== "string" || !value || path33.isAbsolute(value) || /[\\\x00-\x1f\x7f:<>"|?*]/.test(value) || value.split("/").some((part) => !part || part === "." || part === ".." || /[. ]$/.test(part) || windowsDevice.test(part))) {
+  if (typeof value !== "string" || !value || path34.isAbsolute(value) || /[\\\x00-\x1f\x7f:<>"|?*]/.test(value) || value.split("/").some((part) => !part || part === "." || part === ".." || /[. ]$/.test(part) || windowsDevice.test(part))) {
     throw new Error("Compaction requires a safe repository-relative path.");
   }
   return value;
 }
 function pathUnder(root, file) {
-  const rel = path33.relative(path33.resolve(root), path33.resolve(file));
-  return rel !== "" && !path33.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path33.sep);
+  const rel = path34.relative(path34.resolve(root), path34.resolve(file));
+  return rel !== "" && !path34.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path34.sep);
 }
 async function optionalStat(file) {
   try {
@@ -34091,7 +34205,7 @@ async function optionalRecord(dataRoot, bucket6, id6) {
 }
 async function names(root, bucket6) {
   try {
-    return await readdir18(path33.join(root, bucket6));
+    return await readdir18(path34.join(root, bucket6));
   } catch (error2) {
     if (missing3(error2)) return [];
     throw error2;
@@ -34108,7 +34222,7 @@ async function gitSnapshot(worktree) {
     ...index.split("\0").filter(Boolean).map((entry2) => entry2.slice(entry2.indexOf("	") + 1)),
     ...(await gitRaw(["ls-tree", "-r", "--name-only", "-z", head], worktree)).split("\0").filter(Boolean)
   ].map(key4));
-  const worktrees = (await gitRaw(["worktree", "list", "--porcelain", "-z"], worktree)).split("\0").filter((entry2) => entry2.startsWith("worktree ")).map((entry2) => path33.resolve(entry2.slice(9)));
+  const worktrees = (await gitRaw(["worktree", "list", "--porcelain", "-z"], worktree)).split("\0").filter((entry2) => entry2.startsWith("worktree ")).map((entry2) => path34.resolve(entry2.slice(9)));
   return { head, index, tracked, worktrees };
 }
 function isTracked(tracked, item) {
@@ -34123,7 +34237,7 @@ function protectedMetadata(name2) {
   return parts2.some((part, index) => guardedSegments.has(part) && !(index === 0 && part === ".captain-sdlc" && parts2[1] === "output"));
 }
 function planNamespace(commonGitDir) {
-  return `${planBucket}-${rawHash(key4(path33.resolve(commonGitDir)))}`;
+  return `${planBucket}-${rawHash(key4(path34.resolve(commonGitDir)))}`;
 }
 async function ignored2(worktree, file) {
   try {
@@ -34189,7 +34303,7 @@ var WorktreeCompaction = class {
       if (isTracked(snapshot3.tracked, name2)) throw new Error(`Generated output may not claim tracked or staged files: ${name2}`);
       await this.filePath(owner, name2, snapshot3.worktrees);
       if (!await withReadOnlyGit(() => ignored2(owner.registration.worktree_path, name2))) throw new Error(`Generated file must be Git ignored: ${name2}`);
-      const current2 = await witness(path33.join(owner.registration.worktree_path, name2), name2);
+      const current2 = await witness(path34.join(owner.registration.worktree_path, name2), name2);
       if (!current2 || current2.sha256 !== selected.sha256 || current2.bytes !== selected.bytes) throw new Error(`Generated producer evidence differs from live file: ${name2}`);
       observed.add(key4(name2));
       files.push(current2);
@@ -34217,16 +34331,16 @@ var WorktreeCompaction = class {
     );
   }
   async filePath(owner, name2, worktrees) {
-    const root = owner.registration.worktree_path, file = path33.join(root, relative(name2));
+    const root = owner.registration.worktree_path, file = path34.join(root, relative(name2));
     if (!pathUnder(root, file) || otherWorktreeOwns(worktrees, root, file)) {
       throw new Error(`Compaction file overlaps another Git worktree: ${name2}`);
     }
     if (protectedMetadata(name2)) {
       throw new Error(`Compaction file overlaps protected metadata: ${name2}`);
     }
-    for (let cursor = path33.dirname(file); !same2(cursor, root); cursor = path33.dirname(cursor)) {
+    for (let cursor = path34.dirname(file); !same2(cursor, root); cursor = path34.dirname(cursor)) {
       await directoryIdentity2(cursor);
-      if (await optionalStat(path33.join(cursor, ".git"))) throw new Error(`Compaction file overlaps nested repository metadata: ${name2}`);
+      if (await optionalStat(path34.join(cursor, ".git"))) throw new Error(`Compaction file overlaps nested repository metadata: ${name2}`);
     }
     return file;
   }
@@ -34271,7 +34385,7 @@ var WorktreeCompaction = class {
         return;
       }
       if (info.isDirectory()) {
-        if (!same2(target, root) && (snapshot3.worktrees.some((other) => same2(other, target)) || await optionalStat(path33.join(target, ".git")))) {
+        if (!same2(target, root) && (snapshot3.worktrees.some((other) => same2(other, target)) || await optionalStat(path34.join(target, ".git")))) {
           if (options2.measureNestedClone && cloneProbes < maxCloneProbes) {
             cloneProbes++;
             const measured = await options2.measureNestedClone(target, { maxEntries: maxCloneEntries }).catch((error2) => ({
@@ -34301,7 +34415,7 @@ var WorktreeCompaction = class {
             complete = false;
             continue;
           }
-          await add(path33.join(target, child.name), `${name2}/${child.name}`);
+          await add(path34.join(target, child.name), `${name2}/${child.name}`);
         }
         return;
       }
@@ -34322,9 +34436,9 @@ var WorktreeCompaction = class {
       items.push({ path: name2, bytes, disposition: "retained", reason: "current, protected, or unverified output" });
     }
     for (const relativeRoot of inventoryRoots) {
-      const absolute4 = path33.join(root, relativeRoot);
+      const absolute4 = path34.join(root, relativeRoot);
       let safe2 = !protectedMetadata(relativeRoot);
-      for (let parent = path33.dirname(absolute4); !same2(parent, root); parent = path33.dirname(parent)) {
+      for (let parent = path34.dirname(absolute4); !same2(parent, root); parent = path34.dirname(parent)) {
         const meta = await optionalStat(parent);
         if (meta?.isSymbolicLink()) {
           safe2 = false;
@@ -34342,14 +34456,14 @@ var WorktreeCompaction = class {
       if (digest16(plan.owner) !== digest16(owner)) continue;
       const custody = await optionalRecord(this.dataRoot, custodyBucket, id6);
       if (!custody) continue;
-      const quarantine = path33.join(owner.registration.git_dir, "captain-compaction", plan.nonce);
+      const quarantine = path34.join(owner.registration.git_dir, "captain-compaction", plan.nonce);
       const exact3 = await directoryIdentity2(quarantine).catch(() => void 0);
       if (!exact3 || digest16(custody) !== digest16({ schema: 1, plan: id6, directory: exact3 })) {
         complete = false;
         continue;
       }
       for (const file of plan.files) {
-        const held = await optionalStat(path33.join(quarantine, rawHash(file.path)));
+        const held = await optionalStat(path34.join(quarantine, rawHash(file.path)));
         if (!held) continue;
         const identity3 = held.isFile() && held.nlink === 1n && held.dev.toString() === file.dev && held.ino.toString() === file.ino && held.size === BigInt(file.bytes) && held.mtimeNs.toString() === file.mtimeNs;
         if (!identity3) complete = false;
@@ -34405,8 +34519,8 @@ var WorktreeCompaction = class {
     return [...owners.values()];
   }
   async ensureQuarantine(id6, plan) {
-    const container = path33.join(plan.owner.registration.git_dir, "captain-compaction");
-    const directory2 = path33.join(container, plan.nonce);
+    const container = path34.join(plan.owner.registration.git_dir, "captain-compaction");
+    const directory2 = path34.join(container, plan.nonce);
     const custody = await optionalRecord(this.dataRoot, custodyBucket, id6);
     if (!custody) {
       for (const component of [container, directory2]) {
@@ -34471,7 +34585,7 @@ var WorktreeCompaction = class {
         if (moved && digest16(moved) !== digest16(expected) || removed && (!moved || digest16(removed) !== digest16(expected))) {
           throw new Error(`Compaction custody receipt diverged: ${file.path}`);
         }
-        const held = path33.join(quarantine, rawHash(file.path));
+        const held = path34.join(quarantine, rawHash(file.path));
         if (removed) {
           if (await optionalStat(held)) throw new Error(`A retired quarantine path was unexpectedly reused: ${file.path}`);
           recoveredBytes += file.bytes;
@@ -34559,7 +34673,7 @@ var WorktreeCompaction = class {
           plannedBytes += candidate.bytes;
         }
         const plan = { schema: 1, owner, nonce: randomUUID8().replaceAll("-", ""), files };
-        const reference = options2.referenceArchive ?? await options2.referenceFor?.(files.map(({ path: path63, sha256: sha25613, bytes }) => ({ path: path63, sha256: sha25613, bytes })));
+        const reference = options2.referenceArchive ?? await options2.referenceFor?.(files.map(({ path: path64, sha256: sha25613, bytes }) => ({ path: path64, sha256: sha25613, bytes })));
         if (reference) plan.referenceArchive = this.archiveRequest(owner, files, reference);
         const id6 = digest16(plan);
         await this.verifyOwner(binding3, owner, assertOwner);
@@ -34576,9 +34690,9 @@ var WorktreeCompaction = class {
 import { createHash as createHash35, randomUUID as randomUUID9 } from "node:crypto";
 init_authority();
 init_worktree_storage();
-import path34 from "node:path";
-var samePath12 = (a, b) => process.platform === "win32" ? path34.resolve(a).toLowerCase() === path34.resolve(b).toLowerCase() : path34.resolve(a) === path34.resolve(b);
-var leaseId = (registration) => createHash35("sha256").update(`${path34.resolve(registration.common_git_dir)}\0refs/heads/${registration.branch}`.toLowerCase()).digest("hex");
+import path35 from "node:path";
+var samePath12 = (a, b) => process.platform === "win32" ? path35.resolve(a).toLowerCase() === path35.resolve(b).toLowerCase() : path35.resolve(a) === path35.resolve(b);
+var leaseId = (registration) => createHash35("sha256").update(`${path35.resolve(registration.common_git_dir)}\0refs/heads/${registration.branch}`.toLowerCase()).digest("hex");
 var reservationId = (registration) => "ordinary-" + storageRegistrationId(registration.common_git_dir, registration.worktree_path);
 function owns2(payload, registration) {
   return payload.intentId === reservationId(registration) && payload.operation === "ordinary-worktree-active" && payload.registration_id === storageRegistrationId(registration.common_git_dir, registration.worktree_path) && typeof payload.worktree_path === "string" && samePath12(payload.worktree_path, registration.worktree_path) && typeof payload.git_dir === "string" && samePath12(payload.git_dir, registration.git_dir);
@@ -34602,15 +34716,15 @@ async function captureOrdinaryActivity(dataRoot, registration) {
 // src/worktree-cleanup.ts
 var dirtyRetirementSourceReason = "Source worktree must be clean before retirement. Local changes were detected.";
 var digest17 = (value) => createHash36("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
-var same3 = (a, b) => process.platform === "win32" ? path35.resolve(a).toLowerCase() === path35.resolve(b).toLowerCase() : path35.resolve(a) === path35.resolve(b);
+var same3 = (a, b) => process.platform === "win32" ? path36.resolve(a).toLowerCase() === path36.resolve(b).toLowerCase() : path36.resolve(a) === path36.resolve(b);
 var within2 = (root, child) => {
-  const relative2 = path35.relative(path35.resolve(root), path35.resolve(child));
-  return relative2 === "" || !relative2.startsWith(".." + path35.sep) && relative2 !== ".." && !path35.isAbsolute(relative2);
+  const relative2 = path36.relative(path36.resolve(root), path36.resolve(child));
+  return relative2 === "" || !relative2.startsWith(".." + path36.sep) && relative2 !== ".." && !path36.isAbsolute(relative2);
 };
 var missing4 = (error2) => error2?.code === "ENOENT";
 var cleanupId = (registration, head) => digest17(`${storageRegistrationId(registration.common_git_dir, registration.worktree_path)}\0${head}`);
-var branchLeaseId = (common2, branch) => digest17(`${path35.resolve(common2)}\0refs/heads/${branch}`.toLowerCase());
-var evidenceDirectory = (dataRoot, id6) => path35.join(dataRoot, "worktree-evidence", id6);
+var branchLeaseId = (common2, branch) => digest17(`${path36.resolve(common2)}\0refs/heads/${branch}`.toLowerCase());
+var evidenceDirectory = (dataRoot, id6) => path36.join(dataRoot, "worktree-evidence", id6);
 var budget = 16 * 1024 * 1024;
 var generated2 = /* @__PURE__ */ new Set(["library", "temp", "logs", "build", "builds", "dist", "artifacts", "node_modules", "bin", "obj", "coverage", ".captain-proof"]);
 async function exists2(file) {
@@ -34623,18 +34737,18 @@ async function exists2(file) {
   }
 }
 async function safeAncestors2(file) {
-  for (let cursor = path35.resolve(file); ; cursor = path35.dirname(cursor)) {
+  for (let cursor = path36.resolve(file); ; cursor = path36.dirname(cursor)) {
     try {
       if ((await lstat18(cursor)).isSymbolicLink()) throw new Error("cleanup path crosses a reparse point");
     } catch (error2) {
       if (!missing4(error2)) throw error2;
     }
-    if (cursor === path35.dirname(cursor)) break;
+    if (cursor === path36.dirname(cursor)) break;
   }
 }
 function relativeFile2(value) {
   const normalized3 = value.replaceAll("\\", "/");
-  if (!normalized3 || path35.isAbsolute(value) || /^[A-Za-z]:/.test(value) || normalized3.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git") || value.includes("\0")) throw new Error("retained evidence requires a safe relative path");
+  if (!normalized3 || path36.isAbsolute(value) || /^[A-Za-z]:/.test(value) || normalized3.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git") || value.includes("\0")) throw new Error("retained evidence requires a safe relative path");
   return normalized3;
 }
 async function readOptional(root, bucket6, id6) {
@@ -34662,12 +34776,12 @@ async function assertApprovedPlan(plan, approval) {
   await git(["--no-lazy-fetch", "merge-base", "--is-ancestor", target.head, plan.target_head], target.topLevel);
 }
 function externalRetirementBucket(commonGitDir) {
-  const scope = process.platform === "win32" ? path35.resolve(commonGitDir).toLowerCase() : path35.resolve(commonGitDir);
+  const scope = process.platform === "win32" ? path36.resolve(commonGitDir).toLowerCase() : path36.resolve(commonGitDir);
   return `external-retirements-${digest17(JSON.stringify(scope))}`;
 }
 async function assertExternalEvidencePreserved(dataRoot, plan, target) {
   const bucket6 = externalRetirementBucket(plan.registration.common_git_dir);
-  const names2 = await readdir19(path35.join(dataRoot, bucket6)).catch((error2) => {
+  const names2 = await readdir19(path36.join(dataRoot, bucket6)).catch((error2) => {
     if (missing4(error2)) return [];
     throw error2;
   });
@@ -34703,7 +34817,7 @@ async function readExternalCleanupDisposition(dataRoot, registration, head, targ
 }
 async function validateArchive(dataRoot, plan) {
   for (const item of plan.evidence) {
-    const file = path35.join(evidenceDirectory(dataRoot, plan.cleanup_id), relativeFile2(item.relative));
+    const file = path36.join(evidenceDirectory(dataRoot, plan.cleanup_id), relativeFile2(item.relative));
     await safeAncestors2(file);
     const content = await readFile15(file);
     if (content.length !== item.bytes || digest17(content) !== item.sha256) throw new Error("retained worktree proof archive changed");
@@ -34730,7 +34844,7 @@ async function readWorktreeCleanupRecovery(dataRoot, registration, head, target)
 async function retainedWorktreeHead(dataRoot, registration) {
   let names2;
   try {
-    names2 = await readdir19(path35.join(dataRoot, "worktree-cleanup-completions"));
+    names2 = await readdir19(path36.join(dataRoot, "worktree-cleanup-completions"));
   } catch (error2) {
     if (missing4(error2)) return void 0;
     throw error2;
@@ -34746,7 +34860,7 @@ async function collectEvidence(root, requested) {
   const files = /* @__PURE__ */ new Map();
   let bytes = 0, directories = 0;
   async function collect2(relative2) {
-    const full = path35.join(root, relative2);
+    const full = path36.join(root, relative2);
     await safeAncestors2(full);
     const info = await lstat18(full);
     if (info.isDirectory()) {
@@ -34769,7 +34883,7 @@ async function collectEvidence(root, requested) {
     const relative2 = relativeFile2(raw.replace(/\/$/, ""));
     await collect2(relative2);
   }
-  for (const relative2 of [".captain-sdlc/tasks", ".captain-sdlc/handoffs", ".captain-sdlc/closeouts", ".captain-sdlc/notebook"]) if (await exists2(path35.join(root, relative2))) await collect2(relative2);
+  for (const relative2 of [".captain-sdlc/tasks", ".captain-sdlc/handoffs", ".captain-sdlc/closeouts", ".captain-sdlc/notebook"]) if (await exists2(path36.join(root, relative2))) await collect2(relative2);
   return [...files].sort(([a], [b]) => a.localeCompare(b));
 }
 function evidenceManifest(files) {
@@ -34784,9 +34898,9 @@ async function archiveEvidence(dataRoot, id6, root, requested, approved, assertE
   if (approved && digest17(manifest) !== digest17(approved)) throw new Error("Source evidence changed after external retirement was authorized.");
   await assertEvidence?.(manifest);
   for (const [relative2, content] of files) {
-    const full = path35.join(evidenceDirectory(dataRoot, id6), relative2);
+    const full = path36.join(evidenceDirectory(dataRoot, id6), relative2);
     await safeAncestors2(full);
-    await mkdir11(path35.dirname(full), { recursive: true });
+    await mkdir11(path36.dirname(full), { recursive: true });
     if (await exists2(full)) {
       if (!(await readFile15(full)).equals(content)) throw new Error("retained proof conflicts with an existing cleanup attempt");
     } else await writeFile8(full, content, { flag: "wx", mode: 384 });
@@ -34805,7 +34919,7 @@ async function walkSafety(root, dir = root) {
       if (!same3(root, dir)) throw new Error("worktree contains a nested Git repository");
       continue;
     }
-    const full = path35.join(dir, item.name), info = await lstat18(full);
+    const full = path36.join(dir, item.name), info = await lstat18(full);
     if (info.isSymbolicLink()) {
       const destination = await realpath15(full);
       if (!within2(root, destination)) throw new Error("worktree contains an external reparse point");
@@ -34820,7 +34934,7 @@ async function sameContent(left, right) {
     if (!a.isDirectory() || !b.isDirectory()) return false;
     const aa = (await readdir19(left)).sort(), bb = (await readdir19(right)).sort();
     if (digest17(aa) !== digest17(bb)) return false;
-    for (const name2 of aa) if (!await sameContent(path35.join(left, name2), path35.join(right, name2))) return false;
+    for (const name2 of aa) if (!await sameContent(path36.join(left, name2), path36.join(right, name2))) return false;
     return true;
   } catch (error2) {
     if (missing4(error2)) return false;
@@ -34845,12 +34959,12 @@ async function assertIgnoredDataSafe(registration, evidence2, outputRoots) {
   async function check2(relative2) {
     const parts2 = relative2.toLowerCase().split("/"), comparable = comparison(relative2);
     if (parts2.some((part) => generated2.has(part)) || classified.some((item) => comparable === item || comparable.startsWith(item + "/")) || /^\.captain-sdlc\/(tasks|handoffs|closeouts|notebook)(\/|$)/i.test(relative2)) return;
-    const full = path35.join(registration.worktree_path, relative2);
+    const full = path36.join(registration.worktree_path, relative2);
     if (classified.some((item) => item.startsWith(comparable + "/")) && (await lstat18(full)).isDirectory()) {
       for (const name2 of await readdir19(full)) await check2(relative2 + "/" + name2);
       return;
     }
-    if (await sameContent(full, path35.join(registration.project_root, relative2))) return;
+    if (await sameContent(full, path36.join(registration.project_root, relative2))) return;
     throw new Error(`unclassified ignored content requires preservation before cleanup: ${relative2}`);
   }
   for (const raw of ignored3) await check2(raw.replaceAll("\\", "/").replace(/\/$/, ""));
@@ -34860,7 +34974,7 @@ async function completedOwners(dataRoot, root, intentId, commonGitDir) {
   if ((await lifecycle.doctor(commonGitDir)).activeRuns.some((owner) => same3(owner.worktreePath, root))) throw new Error("worktree has an unfinished Captain task");
   let names2;
   try {
-    names2 = await readdir19(path35.join(dataRoot, "run-revisions"));
+    names2 = await readdir19(path36.join(dataRoot, "run-revisions"));
   } catch (error2) {
     if (missing4(error2)) names2 = [];
     else throw error2;
@@ -34903,7 +35017,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
       if (!/^[0-9a-f]{40,64}$/i.test(head)) throw new Error("cleanup requires an exact integrated commit");
       const verified2 = await readWorktreeRegistration(dataRoot, registration.common_git_dir, root);
       if (!verified2 || digest17(verified2) !== digest17(registration)) throw new Error("worktree has no matching future creation registration");
-      if (!same3(target.commonGitDir, registration.common_git_dir) || same3(root, registration.project_root) || within2(root, targetWorktree) || within2(root, dataRoot) || !same3(path35.dirname(root), path35.join(registration.project_root, ".captain-sdlc", "worktrees"))) throw new Error("cleanup path is outside its exact canonical task checkout");
+      if (!same3(target.commonGitDir, registration.common_git_dir) || same3(root, registration.project_root) || within2(root, targetWorktree) || within2(root, dataRoot) || !same3(path36.dirname(root), path36.join(registration.project_root, ".captain-sdlc", "worktrees"))) throw new Error("cleanup path is outside its exact canonical task checkout");
       if (!same3(await primaryRepositoryRoot(targetWorktree, registration.common_git_dir), registration.project_root)) throw new Error("cleanup primary repository binding diverged");
       await safeAncestors2(root);
       await safeAncestors2(dataRoot);
@@ -34948,12 +35062,12 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
       if ((await compaction.pendingOwners(registration.common_git_dir)).some((owner) => same3(owner.worktreePath, root))) {
         throw new Error("Pending retained-storage compaction must be resolved before retiring this worktree. Retry its lifecycle recovery.");
       }
-      const prior = await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
-      if (prior) {
+      const prior2 = await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
+      if (prior2) {
         if (await exists2(root) || (await registeredTrees(targetWorktree)).some((tree2) => same3(tree2.path, root))) throw new Error("a checkout reappeared after cleanup; preserve its replacement identity");
         result.removed_worktrees.push(root);
         (result.removed_heads ??= {})[root] = head;
-        result.evidence_root = path35.join(dataRoot, "worktree-evidence");
+        result.evidence_root = path36.join(dataRoot, "worktree-evidence");
         continue;
       }
       const plan = await readOptional(dataRoot, "worktree-cleanup-plans", id6);
@@ -34967,7 +35081,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
         await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
         result.removed_worktrees.push(root);
         (result.removed_heads ??= {})[root] = head;
-        result.evidence_root = path35.join(dataRoot, "worktree-evidence");
+        result.evidence_root = path36.join(dataRoot, "worktree-evidence");
         continue;
       }
       const validate2 = async () => {
@@ -34976,7 +35090,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
         await assertWorktreeBinding(root, registration.branch, registration.common_git_dir, head, false, registration.git_dir);
         if (await git(["status", "--porcelain"], root)) throw new Error(dirtyRetirementSourceReason);
         for (const marker2 of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer", "index.lock"]) {
-          if (await exists2(path35.join(registration.git_dir, marker2))) throw new Error(`worktree has an unfinished Git operation or lock: ${marker2}`);
+          if (await exists2(path36.join(registration.git_dir, marker2))) throw new Error(`worktree has an unfinished Git operation or lock: ${marker2}`);
         }
         const entries3 = await registeredTrees(targetWorktree), selected = entries3.find((tree2) => same3(tree2.path, root));
         if (!selected || selected.locked) throw new Error("worktree is missing or locked");
@@ -35000,7 +35114,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
           cleanup_id: id6,
           registration,
           head,
-          target_worktree: path35.resolve(targetWorktree),
+          target_worktree: path36.resolve(targetWorktree),
           target_branch: target.branch,
           target_common_git_dir: target.commonGitDir,
           target_head: target.head,
@@ -35035,7 +35149,7 @@ async function cleanupRegisteredWorktrees(dataRoot, targetWorktree, candidates, 
       await readWorktreeCleanupCompletion(dataRoot, registration, head, externalApproval);
       result.removed_worktrees.push(root);
       (result.removed_heads ??= {})[root] = head;
-      result.evidence_root = path35.join(dataRoot, "worktree-evidence");
+      result.evidence_root = path36.join(dataRoot, "worktree-evidence");
     } catch (error2) {
       result.retained_worktrees.push({ worktree: root, reason: error2.message });
     } finally {
@@ -35053,7 +35167,7 @@ init_workspace();
 // src/merge-strays.ts
 init_workspace();
 import { lstat as lstat19 } from "node:fs/promises";
-import path36 from "node:path";
+import path37 from "node:path";
 var records2 = (output) => output.split("\0").filter(Boolean);
 var stashConfig = ["-c", "core.autocrlf=false", "-c", "user.name=Captain SDLC", "-c", "user.email=captain@localhost.invalid"];
 async function snapshotMergeStrays(worktree) {
@@ -35122,7 +35236,7 @@ async function containsIgnoredStrays(worktree, paths) {
 async function remainingStrayPath(worktree, stash) {
   for (const file of stash.files) {
     try {
-      await lstat19(path36.join(worktree, file.path));
+      await lstat19(path37.join(worktree, file.path));
       return file.path;
     } catch (error2) {
       if (error2.code !== "ENOENT") throw error2;
@@ -35156,10 +35270,10 @@ async function worktreeBlob(worktree, relative2) {
   try {
     let current2 = worktree;
     for (const directory2 of segments.slice(0, -1)) {
-      current2 = path36.join(current2, directory2);
+      current2 = path37.join(current2, directory2);
       if (!(await lstat19(current2)).isDirectory()) throw new Error("Expected a regular directory while handling " + JSON.stringify(relative2));
     }
-    if (!(await lstat19(path36.join(current2, segments.at(-1)))).isFile()) throw new Error("Expected a regular file at " + JSON.stringify(relative2));
+    if (!(await lstat19(path37.join(current2, segments.at(-1)))).isFile()) throw new Error("Expected a regular file at " + JSON.stringify(relative2));
   } catch (error2) {
     if (error2.code === "ENOENT") return void 0;
     throw error2;
@@ -35225,7 +35339,7 @@ import { setTimeout as delay } from "node:timers/promises";
 init_authority();
 import { createHash as createHash38, randomBytes as randomBytes2 } from "node:crypto";
 import { lstat as lstat20, readdir as readdir20 } from "node:fs/promises";
-import path37 from "node:path";
+import path38 from "node:path";
 var oid3 = /^(?!0{40}$)[a-f0-9]{40}$/;
 var digest18 = (value) => createHash38("sha256").update(JSON.stringify(value)).digest("hex");
 var topic = /^refs\/heads\/[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
@@ -35253,14 +35367,14 @@ function requireMatch(condition, detail) {
   if (!condition) throw new PublicationBlock("blocked", detail);
 }
 function canonicalDirectory(input) {
-  const normalized3 = path37.resolve(input);
+  const normalized3 = path38.resolve(input);
   return process.platform === "win32" ? normalized3.toLowerCase() : normalized3;
 }
 function validScope(input) {
   function validRef2(ref) {
     return topic.test(ref) && ref.length <= 256 && !ref.includes("..") && !ref.endsWith(".") && !ref.split("/").some((component) => component.endsWith(".lock"));
   }
-  requireMatch(/^[A-Za-z0-9_-]{1,128}$/.test(input.intentId) && path37.isAbsolute(input.commonGitDir) && Number.isSafeInteger(input.repository.id) && input.repository.id > 0 && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(input.repository.fullName) && validRef2(input.sourceRef) && validRef2(input.targetRef) && input.sourceRef !== input.targetRef && !/^refs\/heads\/(?:main|dev|master|trunk)$/i.test(input.sourceRef), "Invalid task publication binding.");
+  requireMatch(/^[A-Za-z0-9_-]{1,128}$/.test(input.intentId) && path38.isAbsolute(input.commonGitDir) && Number.isSafeInteger(input.repository.id) && input.repository.id > 0 && /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(input.repository.fullName) && validRef2(input.sourceRef) && validRef2(input.targetRef) && input.sourceRef !== input.targetRef && !/^refs\/heads\/(?:main|dev|master|trunk)$/i.test(input.sourceRef), "Invalid task publication binding.");
   return {
     intentId: input.intentId,
     commonGitDir: canonicalDirectory(input.commonGitDir),
@@ -35314,7 +35428,7 @@ async function signed(dataRoot, bucket6, id6) {
   } catch (error2) {
     if (!missing5(error2)) throw error2;
     try {
-      await lstat20(path37.join(dataRoot, bucket6, `${id6}.json`));
+      await lstat20(path38.join(dataRoot, bucket6, `${id6}.json`));
     } catch (observation2) {
       if (missing5(observation2)) return void 0;
       throw observation2;
@@ -35324,7 +35438,7 @@ async function signed(dataRoot, bucket6, id6) {
 }
 async function publicationEntries(dataRoot, bucket6 = stateBucket) {
   try {
-    return await readdir20(path37.join(dataRoot, bucket6));
+    return await readdir20(path38.join(dataRoot, bucket6));
   } catch (error2) {
     if (missing5(error2)) return [];
     throw error2;
@@ -35483,8 +35597,8 @@ var DraftPublicationService = class {
     try {
       return { attempt: await putAuthorizedOnceExact(this.dataRoot, attemptBucket, id6, attempt), won: true };
     } catch (error2) {
-      const prior = await this.existingAttempt(input.scope, input.effect, id6);
-      if (prior) return { attempt: prior, won: false };
+      const prior2 = await this.existingAttempt(input.scope, input.effect, id6);
+      if (prior2) return { attempt: prior2, won: false };
       throw error2;
     }
   }
@@ -36632,9 +36746,9 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
       readAttempt: (id6, number3) => get(attempt(id6, number3)),
       listJobs: (id6, number3, page, perPage) => get(attempt(id6, number3) + "/jobs?" + new URLSearchParams(pages(page, perPage))),
       listArtifacts: (id6, page, perPage) => get(run(id6) + "/artifacts?" + new URLSearchParams(pages(page, perPage))),
-      readWorkflowDefinition(path63, revision2) {
-        assert2(githubWorkflowPath.test(path63) && oidPattern.test(revision2), "Actions workflow definition needs an exact path and revision");
-        return get(endpoint + "/contents/" + path63 + "?ref=" + revision2);
+      readWorkflowDefinition(path64, revision2) {
+        assert2(githubWorkflowPath.test(path64) && oidPattern.test(revision2), "Actions workflow definition needs an exact path and revision");
+        return get(endpoint + "/contents/" + path64 + "?ref=" + revision2);
       }
     };
   }
@@ -36786,9 +36900,9 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
         const { metadata: metadata2 } = await repositoryMetadata(repository);
         return { repository, visibility: verifiedVisibility(metadata2) };
       },
-      async readArtifact({ repository, commit: commit2, path: path63 }) {
+      async readArtifact({ repository, commit: commit2, path: path64 }) {
         assert2(oidPattern.test(commit2), "Invalid exact GitHub evidence revision");
-        assert2(validArtifactPath(path63), "Invalid exact GitHub evidence path");
+        assert2(validArtifactPath(path64), "Invalid exact GitHub evidence path");
         const head = await readTopicHead(repository, ref);
         assert2(head, "GitHub evidence ref is unavailable");
         const endpoint = "/repos/" + repository.fullName;
@@ -36804,7 +36918,7 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
             "GitHub evidence revision is not reachable from the configured ref"
           );
         }
-        const relative2 = path63.split("/").map(encodeURIComponent).join("/");
+        const relative2 = path64.split("/").map(encodeURIComponent).join("/");
         const { stdout, exitCode } = await invokeEvidence([
           "api",
           "--hostname",
@@ -36827,7 +36941,7 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
         const bytes = stdout.subarray(separator.index + separator[0].length);
         assert2(bytes.length <= maxEvidenceBytes, "GitHub evidence payload exceeded the bounded byte limit");
         assert2(await readTopicHead(repository, ref) === head, "GitHub evidence ref changed during retrieval");
-        return { repository, commit: commit2, path: path63, bytes };
+        return { repository, commit: commit2, path: path64, bytes };
       }
     };
   }
@@ -37042,7 +37156,7 @@ function createGitHubHostTransport(invoke3 = runGhApi, invokeEvidence = runGhEvi
 import { execFile as execFile7 } from "node:child_process";
 import { mkdir as mkdir12, mkdtemp as mkdtemp5, realpath as realpath16, rm as rm4, writeFile as writeFile9 } from "node:fs/promises";
 import os4 from "node:os";
-import path38 from "node:path";
+import path39 from "node:path";
 import { promisify as promisify7 } from "node:util";
 var exec5 = promisify7(execFile7);
 var oidPattern2 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -37121,12 +37235,12 @@ async function verifyHostedSquash(repo, request2, provider2) {
   const objectFormat = (await git3(repo, "rev-parse", "--show-object-format")).trim();
   requireProof(objectFormat === "sha1" || objectFormat === "sha256", "Unsupported Git object format");
   const temporary = await realpath16(os4.tmpdir());
-  const isolated = await mkdtemp5(path38.join(temporary, "captain-squash-verify-"));
+  const isolated = await mkdtemp5(path39.join(temporary, "captain-squash-verify-"));
   try {
     await git3(isolated, "init", "--bare", "--template=", "--object-format=" + objectFormat);
-    const info = path38.join(isolated, "objects", "info");
+    const info = path39.join(isolated, "objects", "info");
     await mkdir12(info, { recursive: true });
-    await writeFile9(path38.join(info, "alternates"), objectDirectory + "\n", { flag: "wx" });
+    await writeFile9(path39.join(info, "alternates"), objectDirectory + "\n", { flag: "wx" });
     for (const oid13 of /* @__PURE__ */ new Set([approvedBase, sourceBase, approvedHead, landed, targetHead])) {
       requireProof((await git3(isolated, "cat-file", "-t", oid13)).trim() === "commit", "Expected an exact commit object");
     }
@@ -37163,7 +37277,7 @@ async function verifyHostedSquash(repo, request2, provider2) {
       ...correlation2 ? { methodEvidence: "merge-body-correlation" } : {}
     };
   } finally {
-    if (path38.dirname(isolated) === temporary && path38.basename(isolated).startsWith("captain-squash-verify-")) {
+    if (path39.dirname(isolated) === temporary && path39.basename(isolated).startsWith("captain-squash-verify-")) {
       await rm4(isolated, { recursive: true, force: true });
     }
   }
@@ -37314,7 +37428,7 @@ init_git_lfs_fastforward();
 init_git_safe_status();
 import { link as link8, readFile as readFile16 } from "node:fs/promises";
 import { randomUUID as randomUUID11 } from "node:crypto";
-import path39 from "node:path";
+import path40 from "node:path";
 async function assertJournalTrackedStatus(root, git4, allowed, policy) {
   const normalize = (value) => process.platform === "win32" ? value.toLowerCase() : value;
   const permitted = new Set(allowed.map((value) => normalize(safeRelative(value))));
@@ -37351,7 +37465,7 @@ function parseMerge(output, status, oidLength) {
     const field = fields4.shift(), match = /^(100644|100755) ([a-f0-9]+) ([123])\t([\s\S]+)$/.exec(field);
     if (!match || match[2].length !== oidLength) throw new Error("unsupported merge conflict entry");
     const name2 = safeRelative(match[4]);
-    if (path39.posix.basename(name2).toLowerCase() === ".gitattributes") throw new Error("conflicting Git attributes require manual recovery before LFS merge");
+    if (path40.posix.basename(name2).toLowerCase() === ".gitattributes") throw new Error("conflicting Git attributes require manual recovery before LFS merge");
     const key8 = process.platform === "win32" ? name2.toLowerCase() : name2;
     if (folded.has(key8) && folded.get(key8) !== name2 || seen.has(`${key8}\0${match[3]}`)) throw new Error("case-colliding or duplicate LFS merge conflict entries");
     folded.set(key8, name2);
@@ -37391,14 +37505,14 @@ async function prepareLfsMerge(root, branch, ours, theirs, git4, validateCommit)
       if (bytes.length > 32 * 1024 * 1024) throw new Error("LFS merge index exceeds its bounded limit");
       return bytes;
     });
-    const prepared = path39.join(transition.transaction_dir, "index.merge");
+    const prepared = path40.join(transition.transaction_dir, "index.merge");
     await writeDurable(prepared, indexBytes);
     const index = await fingerprint(prepared);
     if (!index) throw new Error("LFS merge index was not prepared");
     transition.prepared_index = prepared;
     transition.new_index = index;
   }
-  const mergeHeadFile = path39.join(transition.transaction_dir, "MERGE_HEAD.prepared");
+  const mergeHeadFile = path40.join(transition.transaction_dir, "MERGE_HEAD.prepared");
   await writeDurable(mergeHeadFile, Buffer.from(`${theirs}
 `));
   const mergeHead = await fingerprint(mergeHeadFile);
@@ -37408,15 +37522,15 @@ async function prepareLfsMerge(root, branch, ours, theirs, git4, validateCommit)
   const witnesses = [];
   for (const name2 of conflicts) {
     if (changed2.has(process.platform === "win32" ? name2.toLowerCase() : name2)) continue;
-    const before = await fingerprint(path39.join(transition.root, ...name2.split("/")));
+    const before = await fingerprint(path40.join(transition.root, ...name2.split("/")));
     witnesses.push({ path: name2, ...before ? { before } : {} });
   }
   return { schema_version: 1, transition, target_head: theirs, merge_head_file: mergeHeadFile, merge_head: mergeHead, conflicts, input_manifest: "", object_pin: objectPin, file_mode: computed.fileMode, conflict_witnesses: witnesses };
 }
 async function applyLfsMerge(plan, git4, authorize, checkpoint, validateInputs) {
   const transition = plan.transition;
-  if (plan.schema_version !== 1 || !/^[a-f0-9]{64}$/.test(plan.input_manifest) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(plan.target_head) || !/^refs\/captain-sdlc\/lfs-merges\/[a-f0-9-]{36}$/.test(plan.object_pin) || typeof plan.file_mode !== "boolean" || !Array.isArray(plan.conflict_witnesses) || path39.resolve(plan.merge_head_file) !== path39.join(transition.transaction_dir, "MERGE_HEAD.prepared")) throw new Error("invalid signed LFS merge plan");
-  const dest = path39.join(transition.git_dir, "MERGE_HEAD");
+  if (plan.schema_version !== 1 || !/^[a-f0-9]{64}$/.test(plan.input_manifest) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(plan.target_head) || !/^refs\/captain-sdlc\/lfs-merges\/[a-f0-9-]{36}$/.test(plan.object_pin) || typeof plan.file_mode !== "boolean" || !Array.isArray(plan.conflict_witnesses) || path40.resolve(plan.merge_head_file) !== path40.join(transition.transaction_dir, "MERGE_HEAD.prepared")) throw new Error("invalid signed LFS merge plan");
+  const dest = path40.join(transition.git_dir, "MERGE_HEAD");
   const validateHead = async () => {
     if (await git4(["rev-parse", "--verify", `${plan.object_pin}^{commit}`], transition.root) !== transition.new_head) throw new Error("signed LFS merge object retention ref changed");
     if (!matches(await fingerprint(plan.merge_head_file), plan.merge_head)) throw new Error("signed LFS merge head changed");
@@ -37425,7 +37539,7 @@ async function applyLfsMerge(plan, git4, authorize, checkpoint, validateInputs) 
   };
   const validateWitnesses = async () => {
     for (const witness2 of plan.conflict_witnesses) {
-      const name2 = safeRelative(witness2.path), current2 = await fingerprint(path39.join(transition.root, ...name2.split("/")));
+      const name2 = safeRelative(witness2.path), current2 = await fingerprint(path40.join(transition.root, ...name2.split("/")));
       const actual = !plan.file_mode && current2 && witness2.before ? { ...current2, executable: witness2.before.executable } : current2;
       if (!plan.conflicts.includes(name2) || !matches(actual, witness2.before)) throw new Error(`LFS merge conflict input changed: ${name2}`);
     }
@@ -37461,7 +37575,7 @@ init_lfs();
 
 // src/merge-prep-supersession.ts
 init_workspace();
-import path40 from "node:path";
+import path41 from "node:path";
 var exactOid2 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 var repositoryName2 = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
 function validateSupersessionArgs(args) {
@@ -37473,7 +37587,7 @@ function validateSupersessionArgs(args) {
     throw new Error("Hosted supersession requires an exact GitHub repository and PR selector.");
   }
   const replacement = args.archived_replacement;
-  if (replacement && (!args.pull_request || !args.repository || !args.repository_id || !/^refs\/heads\/archive\/[A-Za-z0-9._/-]+$/.test(replacement.archived_ref) || !exactOid2.test(replacement.archived_head) || !exactOid2.test(replacement.replacement_head) || replacement.archived_head === replacement.replacement_head || typeof replacement.historical_common_git_dir !== "string" || !path40.isAbsolute(replacement.historical_common_git_dir))) {
+  if (replacement && (!args.pull_request || !args.repository || !args.repository_id || !/^refs\/heads\/archive\/[A-Za-z0-9._/-]+$/.test(replacement.archived_ref) || !exactOid2.test(replacement.archived_head) || !exactOid2.test(replacement.replacement_head) || replacement.archived_head === replacement.replacement_head || typeof replacement.historical_common_git_dir !== "string" || !path41.isAbsolute(replacement.historical_common_git_dir))) {
     throw new Error("Archived replacement requires the canonical repository ID, exact PR, archived and replacement identities, and historical Git directory.");
   }
 }
@@ -37575,7 +37689,7 @@ async function verifySupersedingIntegration(args, selection, host2) {
       evidence2.destination_head = targetHead;
       evidence2.archived_replacement = {
         ...replacement,
-        historical_common_git_dir: path40.resolve(replacement.historical_common_git_dir),
+        historical_common_git_dir: path41.resolve(replacement.historical_common_git_dir),
         retained_common_git_dir: selection.commonGitDir,
         replacement_tree: replacementTree
       };
@@ -37588,7 +37702,7 @@ async function verifySupersedingIntegration(args, selection, host2) {
 init_user_authorization();
 
 // src/task-evidence-integration.ts
-import path41 from "node:path";
+import path42 from "node:path";
 var objectId4 = /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 var repoName3 = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
 var headRef = /^refs\/heads\/[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
@@ -37596,11 +37710,11 @@ var validRef = (ref) => typeof ref === "string" && ref.length <= 1024 && headRef
 var validOid = (oid13) => typeof oid13 === "string" && objectId4.test(oid13);
 var sameRepository6 = (left, right) => left?.id === right.id && left.fullName === right.fullName;
 function samePath13(left, right) {
-  if (typeof left !== "string" || !path41.isAbsolute(left)) return false;
-  return process.platform === "win32" ? path41.resolve(left).toLowerCase() === path41.resolve(right).toLowerCase() : path41.resolve(left) === path41.resolve(right);
+  if (typeof left !== "string" || !path42.isAbsolute(left)) return false;
+  return process.platform === "win32" ? path42.resolve(left).toLowerCase() === path42.resolve(right).toLowerCase() : path42.resolve(left) === path42.resolve(right);
 }
 function validSelection(selection) {
-  return typeof selection.mergeId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(selection.mergeId) && Number.isSafeInteger(selection.repository?.id) && selection.repository.id > 0 && typeof selection.repository.fullName === "string" && repoName3.test(selection.repository.fullName) && !/\/(?:\.|\.\.)$/.test(selection.repository.fullName) && typeof selection.commonGitDir === "string" && path41.isAbsolute(selection.commonGitDir) && !selection.commonGitDir.includes("\0") && validRef(selection.sourceRef) && validRef(selection.targetRef) && selection.sourceRef !== selection.targetRef && validOid(selection.testedHead) && validOid(selection.testedTree) && validOid(selection.targetBase);
+  return typeof selection.mergeId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(selection.mergeId) && Number.isSafeInteger(selection.repository?.id) && selection.repository.id > 0 && typeof selection.repository.fullName === "string" && repoName3.test(selection.repository.fullName) && !/\/(?:\.|\.\.)$/.test(selection.repository.fullName) && typeof selection.commonGitDir === "string" && path42.isAbsolute(selection.commonGitDir) && !selection.commonGitDir.includes("\0") && validRef(selection.sourceRef) && validRef(selection.targetRef) && selection.sourceRef !== selection.targetRef && validOid(selection.testedHead) && validOid(selection.testedTree) && validOid(selection.targetBase);
 }
 function sourceMatches(source, selection) {
   return !!source && source.head === selection.testedHead && source.tree === selection.testedTree && source.branchHead === selection.testedHead && `refs/heads/${source.branch}` === selection.sourceRef && samePath13(source.commonGitDir, selection.commonGitDir);
@@ -37645,16 +37759,16 @@ var MergeWorkflowError = class extends Error {
 };
 var hash9 = (text3) => createHash39("sha256").update(text3).digest("hex");
 var digest19 = (value) => hash9(JSON.stringify(value));
-var samePath14 = (left, right) => process.platform === "win32" ? path42.resolve(left).toLowerCase() === path42.resolve(right).toLowerCase() : path42.resolve(left) === path42.resolve(right);
+var samePath14 = (left, right) => process.platform === "win32" ? path43.resolve(left).toLowerCase() === path43.resolve(right).toLowerCase() : path43.resolve(left) === path43.resolve(right);
 var safeId4 = (id6) => {
   if (!/^[a-zA-Z0-9_-]+$/.test(id6)) throw new Error("unsafe merge id");
   return id6;
 };
 var relativePath = (value) => {
-  if (!value || value.includes("\0") || path42.isAbsolute(value) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) throw new Error("dependency input must use a safe repository-relative path");
+  if (!value || value.includes("\0") || path43.isAbsolute(value) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) throw new Error("dependency input must use a safe repository-relative path");
   return value.replaceAll("\\", "/");
 };
-var resourceId = (common2, branch) => hash9(`${path42.resolve(common2)}\0refs/heads/${branch}`.toLowerCase());
+var resourceId = (common2, branch) => hash9(`${path43.resolve(common2)}\0refs/heads/${branch}`.toLowerCase());
 var pendingLfsBack = "The signed Git LFS transition has not landed. Recover its stopped lease and continue the original Merge Back before retirement.";
 var retryableRetirementRead = (error2) => ["EBUSY", "EAGAIN", "ETIMEDOUT"].includes(error2?.code ?? "");
 function exactOpenHostedPull(pull, { repository, number: number3, sourceRef, targetRef: targetRef4, approvedHead }) {
@@ -37708,8 +37822,8 @@ var MergeWorkflowStore = class {
   async readTaskEvidenceIntegration(selection) {
     return projectTaskEvidenceIntegration(selection, async (id6) => {
       const [revisions, watermarks2] = await Promise.all([
-        directoryNames2(path42.join(this.dataRoot, "merge-revisions")),
-        directoryNames2(path42.join(this.dataRoot, "merge-watermarks"))
+        directoryNames2(path43.join(this.dataRoot, "merge-revisions")),
+        directoryNames2(path43.join(this.dataRoot, "merge-watermarks"))
       ]);
       const namesOperation = new RegExp(`^${id6}-[0-9]+\\.json$`);
       if (!revisions.some((name2) => namesOperation.test(name2)) && !watermarks2.some((name2) => namesOperation.test(name2))) return void 0;
@@ -37727,8 +37841,8 @@ var MergeWorkflowStore = class {
   async lfsMergeCheckpoint(_phase) {
   }
   async assertExternalSourceAvailable(source, approvedEvidence) {
-    const revisions = await directoryNames2(path42.join(this.dataRoot, "merge-revisions"));
-    const watermarks2 = await directoryNames2(path42.join(this.dataRoot, "merge-watermarks"));
+    const revisions = await directoryNames2(path43.join(this.dataRoot, "merge-revisions"));
+    const watermarks2 = await directoryNames2(path43.join(this.dataRoot, "merge-watermarks"));
     for (const name2 of revisions) {
       const id6 = /^([A-Za-z0-9_-]+)-0\.json$/.exec(name2)?.[1];
       if (!id6) continue;
@@ -37750,7 +37864,7 @@ var MergeWorkflowStore = class {
     this.session(args.session_id);
     const source = await readOnlyBinding(args.source_worktree), target = await readOnlyBinding(args.target_worktree, args.target_branch, source.commonGitDir);
     if (samePath14(source.topLevel, target.topLevel) || source.branch === target.branch) throw new Error("merge diagnosis requires distinct source and target worktree/branch bindings");
-    const revisions = await directoryNames2(path42.join(this.dataRoot, "merge-revisions")), watermarks2 = await directoryNames2(path42.join(this.dataRoot, "merge-watermarks"));
+    const revisions = await directoryNames2(path43.join(this.dataRoot, "merge-revisions")), watermarks2 = await directoryNames2(path43.join(this.dataRoot, "merge-watermarks"));
     const ids = [...new Set([...revisions, ...watermarks2].map((name2) => /^([A-Za-z0-9_-]+)-[0-9]+\.json$/.exec(name2)?.[1]).filter((id6) => Boolean(id6)))].sort();
     const operations = [];
     for (const id6 of ids) {
@@ -37781,7 +37895,7 @@ var MergeWorkflowStore = class {
           record6 = await this.read(mergeId);
           this.match(record6, args);
         } else {
-          const sourceRoot = path42.resolve(args.source_worktree), targetRoot = path42.resolve(args.target_worktree);
+          const sourceRoot = path43.resolve(args.source_worktree), targetRoot = path43.resolve(args.target_worktree);
           if (samePath14(sourceRoot, targetRoot)) throw new Error("Merge Prep needs distinct source and target worktrees");
           const source = await assertWorktreeBinding(sourceRoot), target = await assertWorktreeBinding(targetRoot, args.target_branch, source.commonGitDir);
           if (source.branch === target.branch) throw new Error("source and target branches must differ");
@@ -38078,7 +38192,7 @@ var MergeWorkflowStore = class {
   }
   async resumeRepositoryRetirements(commonGitDir, invocationWorktree) {
     const latest = /* @__PURE__ */ new Map();
-    for (const name2 of await directoryNames2(path42.join(this.dataRoot, "merge-revisions"))) {
+    for (const name2 of await directoryNames2(path43.join(this.dataRoot, "merge-revisions"))) {
       const match = /^([A-Za-z0-9_-]+)-(\d+)\.json$/.exec(name2);
       if (!match) continue;
       const id6 = match[1], revision2 = Number(match[2]);
@@ -38546,7 +38660,7 @@ Captain-Retirement: ${nonce}`.trimStart();
     this.session(args.operator_session_id);
     const id6 = safeId4(args.merge_id);
     validateSupersessionArgs(args);
-    const retainedWorktree = path42.resolve(args.retained_worktree);
+    const retainedWorktree = path43.resolve(args.retained_worktree);
     const reason = args.reason.trim();
     const archive2 = args.archived_replacement;
     const selection = {
@@ -38558,7 +38672,7 @@ Captain-Retirement: ${nonce}`.trimStart();
         archivedRef: archive2.archived_ref,
         archivedHead: archive2.archived_head,
         replacementHead: archive2.replacement_head,
-        historicalCommonGitDir: path42.resolve(archive2.historical_common_git_dir),
+        historicalCommonGitDir: path43.resolve(archive2.historical_common_git_dir),
         repositoryId: args.repository_id
       } } : {}
     };
@@ -38661,7 +38775,7 @@ Captain-Retirement: ${nonce}`.trimStart();
             identities.push(null);
             continue;
           }
-          const gitMarker = path42.join(binding3.topLevel, ".git");
+          const gitMarker = path43.join(binding3.topLevel, ".git");
           if (!existing.isDirectory() || !admin?.isDirectory() || !predatesPrep(existing) || !predatesPrep(admin) || !predatesPrep(await lstat21(gitMarker))) {
             throw new Error("Historical worktree identity cannot be verified or was replaced after Merge Prep.");
           }
@@ -38790,7 +38904,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       if (required2) selected.push(relative2);
       else {
         try {
-          await lstat21(path42.join(record6.source_worktree, relative2));
+          await lstat21(path43.join(record6.source_worktree, relative2));
           selected.push(relative2);
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
@@ -38810,7 +38924,7 @@ Captain-Retirement: ${nonce}`.trimStart();
     };
     await add(record6.source_worktree, this.deliveryInputs(record6).source.head, await this.compactEvidence(record6), Object.values(record6.captured_policy.outputRetention?.roots ?? {}).flat());
     if (!candidates.size) return [];
-    const names2 = await directoryNames2(path42.join(this.dataRoot, "merge-revisions"));
+    const names2 = await directoryNames2(path43.join(this.dataRoot, "merge-revisions"));
     const ids = [...new Set(names2.map((name2) => /^(.*)-0\.json$/.exec(name2)?.[1]).filter((id6) => Boolean(id6)))];
     const merged = [], stashWorktrees = /* @__PURE__ */ new Map();
     for (const id6 of ids) {
@@ -38820,9 +38934,9 @@ Captain-Retirement: ${nonce}`.trimStart();
       for (const stash of previous.temporary_stashes ?? []) {
         const worktree = stash.side === "source" ? previous.source_worktree : previous.target_worktree;
         const key8 = storageRegistrationId(common2, worktree);
-        const prior = stashWorktrees.get(key8) ?? [];
-        prior.push(stash);
-        stashWorktrees.set(key8, prior);
+        const prior2 = stashWorktrees.get(key8) ?? [];
+        prior2.push(stash);
+        stashWorktrees.set(key8, prior2);
       }
     }
     const lookup2 = await this.historicalRepository(record6);
@@ -39002,12 +39116,12 @@ Captain-Retirement: ${nonce}`.trimStart();
         const remote = await retireRemoteTopicRef(selection, authorize, {
           readHead: (ref) => this.host.readTopicHead(scope.repository, ref),
           deleteWithLease: async ({ lease: expected, refspec }) => {
-            const temp = await realpath17(os5.tmpdir()), isolated = await mkdtemp6(path42.join(temp, "captain-topic-retirement-"));
+            const temp = await realpath17(os5.tmpdir()), isolated = await mkdtemp6(path43.join(temp, "captain-topic-retirement-"));
             try {
               await git(["init", "--bare", "--template="], isolated);
               await gitForGitHub(["push", expected, `https://github.com/${scope.repository.fullName}.git`, refspec], isolated);
             } finally {
-              if (path42.dirname(isolated) === temp && path42.basename(isolated).startsWith("captain-topic-retirement-")) {
+              if (path43.dirname(isolated) === temp && path43.basename(isolated).startsWith("captain-topic-retirement-")) {
                 await rm5(isolated, { recursive: true });
               }
             }
@@ -39334,7 +39448,7 @@ Captain-Retirement: ${nonce}`.trimStart();
   }
   async lfsTargetManifestPolicy(record6, expected = []) {
     const target = record6.target_worktree, common2 = record6.target_binding.commonGitDir;
-    const canonical = path42.join(target, ".captain-sdlc", "worktrees");
+    const canonical = path43.join(target, ".captain-sdlc", "worktrees");
     const excludes = new Set(record6.captured_policy.sourceManifestExcludes ?? []);
     const worktrees = [];
     const directoryId = async (file) => {
@@ -39345,14 +39459,14 @@ Captain-Retirement: ${nonce}`.trimStart();
     for (const field of (await gitRaw(["worktree", "list", "--porcelain", "-z"], target)).split("\0")) {
       if (!field.startsWith("worktree ")) continue;
       const root = field.slice("worktree ".length);
-      if (!samePath14(path42.dirname(root), canonical)) continue;
+      if (!samePath14(path43.dirname(root), canonical)) continue;
       const registration = await readWorktreeRegistration(this.dataRoot, common2, root);
       if (!registration || !samePath14(registration.worktree_path, root) || !samePath14(registration.project_root, target)) continue;
       await assertWorktreeBinding(root, registration.branch, common2, void 0, false, registration.git_dir);
-      const relative2 = path42.relative(target, root).replaceAll("\\", "/");
+      const relative2 = path43.relative(target, root).replaceAll("\\", "/");
       const current2 = { relative: relative2, worktree_id: await directoryId(root), git_dir_id: await directoryId(registration.git_dir) };
-      const prior = expected.find((item) => samePath14(path42.join(target, item.relative), root));
-      if (prior && digest19(prior) !== digest19(current2)) throw new Error(`LFS nested registered worktree was replaced: ${relative2}`);
+      const prior2 = expected.find((item) => samePath14(path43.join(target, item.relative), root));
+      if (prior2 && digest19(prior2) !== digest19(current2)) throw new Error(`LFS nested registered worktree was replaced: ${relative2}`);
       worktrees.push(current2);
       excludes.add(relative2);
     }
@@ -39571,8 +39685,8 @@ Captain-Retirement: ${nonce}`.trimStart();
     if (previous.state === "superseded") throw new Error("Signed superseded Merge Prep was advanced after its terminal receipt.");
     if (current2.state === "superseded") {
       const { revision: revision2, previous_sha256, recorded_at, state, supersession, ...historical } = current2;
-      const { revision: priorRevision, previous_sha256: priorHash, recorded_at: priorTime, state: priorState, ...prior } = previous;
-      if (priorState !== "ready" || !supersession || supersession.schema_version !== 1 || supersession.merge_revision !== priorRevision || supersession.merge_sha256 !== digest19(previous) || supersession.prepared_head !== previous.ready_inputs?.source.head || digest19(historical) !== digest19(prior)) {
+      const { revision: priorRevision, previous_sha256: priorHash, recorded_at: priorTime, state: priorState, ...prior2 } = previous;
+      if (priorState !== "ready" || !supersession || supersession.schema_version !== 1 || supersession.merge_revision !== priorRevision || supersession.merge_sha256 !== digest19(previous) || supersession.prepared_head !== previous.ready_inputs?.source.head || digest19(historical) !== digest19(prior2)) {
         throw new Error("Signed supersession receipt does not preserve its exact historical ready Merge Prep.");
       }
       const archive2 = supersession.archived_replacement;
@@ -39765,7 +39879,7 @@ Captain-Retirement: ${nonce}`.trimStart();
   }
   async read(id6) {
     safeId4(id6);
-    const expression = new RegExp(`^${id6}-([0-9]+)\\.json$`), names2 = await readdir21(path42.join(this.dataRoot, "merge-revisions")), revisions = names2.map((name2) => expression.exec(name2)).filter(Boolean).map((match) => Number(match[1])).sort((a, b) => a - b);
+    const expression = new RegExp(`^${id6}-([0-9]+)\\.json$`), names2 = await readdir21(path43.join(this.dataRoot, "merge-revisions")), revisions = names2.map((name2) => expression.exec(name2)).filter(Boolean).map((match) => Number(match[1])).sort((a, b) => a - b);
     if (!revisions.length) throw new Error("signed merge workflow was not found");
     let previous;
     for (let index = 0; index < revisions.length; index++) {
@@ -39776,7 +39890,7 @@ Captain-Retirement: ${nonce}`.trimStart();
       await this.watermark(current2);
       previous = current2;
     }
-    const watermarkNames = await readdir21(path42.join(this.dataRoot, "merge-watermarks"));
+    const watermarkNames = await readdir21(path43.join(this.dataRoot, "merge-watermarks"));
     if (watermarkNames.some((name2) => {
       const match = expression.exec(name2);
       return match && Number(match[1]) > previous.revision;
@@ -39794,10 +39908,10 @@ async function directoryNames2(directory2) {
   }
 }
 async function readOnlyBinding(worktree, expectedBranch, expectedCommonGitDir) {
-  const owned = path42.resolve(worktree), real = await realpath17(owned);
+  const owned = path43.resolve(worktree), real = await realpath17(owned);
   if (!samePath14(real, owned)) throw new Error("worktree path resolves through a reparse point");
   const readGit3 = (args) => git(["--no-optional-locks", ...args], owned);
-  const topLevel = path42.resolve(await readGit3(["rev-parse", "--show-toplevel"]));
+  const topLevel = path43.resolve(await readGit3(["rev-parse", "--show-toplevel"]));
   if (!samePath14(topLevel, owned)) throw new Error("Git top-level does not match the requested worktree");
   const branch = await readGit3(["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (!branch || expectedBranch !== void 0 && branch !== expectedBranch) throw new Error("worktree symbolic target branch binding diverged");
@@ -39852,9 +39966,9 @@ function excluded(relative2, policy) {
 async function metadataInputs(cwd, policy, volatilePaths) {
   const files = (await git(["ls-files", "--others", "-z", "--", ":(icase,glob)**/*.meta"], cwd)).split("\0").filter((relative2) => relative2.toLowerCase().endsWith(".meta") && !excluded(relative2, policy) && !volatilePaths.has(relative2.toLowerCase())).sort(), values = [];
   for (const relative2 of files) {
-    const info = await lstat21(path42.join(cwd, relative2));
+    const info = await lstat21(path43.join(cwd, relative2));
     if (info.isSymbolicLink() || !info.isFile()) throw new Error(`dependency metadata must be a regular file: ${relative2}`);
-    values.push(`${relative2}:${hash9(await readFile17(path42.join(cwd, relative2)))}`);
+    values.push(`${relative2}:${hash9(await readFile17(path43.join(cwd, relative2)))}`);
   }
   return digest19(values);
 }
@@ -39868,7 +39982,7 @@ async function contentDigest(root, volatile = [], sharedPackage = false) {
     if (info.isDirectory()) {
       for (const entry2 of (await readdir21(full, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
         if (entry2.name === ".git" || sharedPackage && !relative2 && generated3.has(entry2.name.toLowerCase())) continue;
-        await walk(path42.join(full, entry2.name), relative2 ? `${relative2}/${entry2.name}` : entry2.name);
+        await walk(path43.join(full, entry2.name), relative2 ? `${relative2}/${entry2.name}` : entry2.name);
       }
     } else if (info.isFile()) values.push(`${relative2}:${hash9(await readFile17(full))}`);
     else throw new Error(`dependency input is not a regular file or directory: ${full}`);
@@ -39882,9 +39996,9 @@ async function captureInputs(cwd, policy, targetHead) {
   const dependencies = [], volatilePaths = /* @__PURE__ */ new Set(), lockText = await committedFile(cwd, source.head, ".captain-sdlc/dependency-lock.json"), lock = lockText ? JSON.parse(lockText) : void 0;
   if (lock?.inputs !== void 0 && !Array.isArray(lock.inputs)) throw new Error("dependency lock inputs must be an array");
   for (const input of lock?.inputs ?? []) {
-    const relative2 = relativePath(input.path), full = path42.resolve(cwd, relative2), volatile = (input.volatile_paths ?? []).map((item) => relativePath(item));
+    const relative2 = relativePath(input.path), full = path43.resolve(cwd, relative2), volatile = (input.volatile_paths ?? []).map((item) => relativePath(item));
     for (const item of volatile) volatilePaths.add(`${relative2}/${item}`.toLowerCase());
-    if (!samePath14(full, path42.join(cwd, relative2)) || path42.relative(cwd, full).startsWith("..")) throw new Error("locked dependency escapes source worktree");
+    if (!samePath14(full, path43.join(cwd, relative2)) || path43.relative(cwd, full).startsWith("..")) throw new Error("locked dependency escapes source worktree");
     if (!samePath14(full, await realpath17(full))) throw new Error(`locked dependency crosses a reparse point: ${relative2}`);
     dependencies.push({ kind: "locked-input", path: relative2, ...await contentDigest(full, volatile) });
   }
@@ -39895,7 +40009,7 @@ async function captureInputs(cwd, policy, targetHead) {
       if (typeof spec !== "string" || !spec.startsWith("file:")) continue;
       const supplied = spec.slice(5);
       if (!supplied || supplied.includes("\0")) throw new Error(`local dependency path is invalid: ${name2}`);
-      const full = path42.resolve(path42.join(cwd, "Packages"), supplied), canonical = await realpath17(full);
+      const full = path43.resolve(path43.join(cwd, "Packages"), supplied), canonical = await realpath17(full);
       if (!samePath14(full, canonical)) throw new Error(`local dependency path crosses a reparse point: ${name2}`);
       const info = await lstat21(full);
       let gitState;
@@ -39904,7 +40018,7 @@ async function captureInputs(cwd, policy, targetHead) {
       let ownGit = false;
       if (info.isDirectory()) {
         try {
-          await lstat21(path42.join(full, ".git"));
+          await lstat21(path43.join(full, ".git"));
           ownGit = true;
         } catch (error2) {
           if (error2.code !== "ENOENT") throw error2;
@@ -39928,7 +40042,7 @@ async function captureInputs(cwd, policy, targetHead) {
       if (error2.code !== 1) throw error2;
     }
     const changed2 = new Set((await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", targetHead, source.head, "--"], cwd)).split("\0").filter(Boolean));
-    const attrsChanged = [...changed2].some((name2) => path42.posix.basename(name2).toLowerCase() === ".gitattributes");
+    const attrsChanged = [...changed2].some((name2) => path43.posix.basename(name2).toLowerCase() === ".gitattributes");
     const selected = (await listIndexedLfs(cwd, git)).filter((item) => item.size > 0 && (attrsChanged || changed2.has(item.path)));
     const unique = /* @__PURE__ */ new Map();
     for (const item of selected) {
@@ -39937,7 +40051,7 @@ async function captureInputs(cwd, policy, targetHead) {
       unique.set(item.oid, { oid: item.oid, size: item.size });
     }
     lfsObjects = [...unique.values()].sort((a, b) => a.oid.localeCompare(b.oid));
-    const root = path42.join(source.commonGitDir, "lfs", "objects");
+    const root = path43.join(source.commonGitDir, "lfs", "objects");
     for (let i = 0; i < lfsObjects.length; i += 4) await Promise.all(lfsObjects.slice(i, i + 4).map((item) => verifyLfsObject(root, item)));
   }
   const result = { source, metadata: await metadataInputs(cwd, policy, volatilePaths), dependencies, ...lfsObjects.length ? { lfs_objects: lfsObjects } : {} };
@@ -39952,7 +40066,7 @@ init_user_authorization();
 init_worktree_storage();
 init_workspace();
 var digest20 = (value) => createHash40("sha256").update(JSON.stringify(value)).digest("hex");
-var key5 = (value) => process.platform === "win32" ? path43.resolve(value).toLowerCase() : path43.resolve(value);
+var key5 = (value) => process.platform === "win32" ? path44.resolve(value).toLowerCase() : path44.resolve(value);
 var fullOid2 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 var signedId = /^[a-f0-9]{64}$/;
 var completionBucket2 = "external-retirement-completions";
@@ -40003,8 +40117,8 @@ async function assertDestination(record6, live) {
   return target;
 }
 function contains2(root, candidate) {
-  const relative2 = path43.relative(key5(root), key5(candidate));
-  return !relative2 || !path43.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(`..${path43.sep}`);
+  const relative2 = path44.relative(key5(root), key5(candidate));
+  return !relative2 || !path44.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(`..${path44.sep}`);
 }
 async function assertOriginalApproval(dataRoot, selection, id6) {
   if (!signedId.test(id6)) throw new Error("Enrolled external retirement requires an exact signed human approval receipt ID.");
@@ -40032,9 +40146,9 @@ async function recordExternalRetirement(dataRoot, request2) {
   return withReadOnlyGit(async () => {
     const evidencePaths = [...request2.evidence_paths ?? []].sort();
     if (!request2.target_branch || !fullOid2.test(request2.source_head) || !fullOid2.test(request2.integrated_head) || evidencePaths.length > 32) throw new Error("External retirement requires exact heads, destination, and explicit original authorization.");
-    const target = await assertWorktreeBinding(path43.resolve(request2.target_worktree), request2.target_branch);
+    const target = await assertWorktreeBinding(path44.resolve(request2.target_worktree), request2.target_branch);
     const projectRoot = await primaryRepositoryRoot(target.topLevel, target.commonGitDir);
-    const sourcePath2 = path43.resolve(request2.source_worktree);
+    const sourcePath2 = path44.resolve(request2.source_worktree);
     const registration = await readWorktreeRegistration(dataRoot, target.commonGitDir, sourcePath2);
     if (!registration || key5(registration.project_root) !== key5(projectRoot)) throw new Error("External retirement requires the existing exact signed worktree registration.");
     if (contains2(sourcePath2, target.topLevel) || contains2(sourcePath2, dataRoot) || key5(sourcePath2) === key5(projectRoot) || registration.branch === target.branch) {
@@ -40215,7 +40329,7 @@ async function resumeExternalRetirements(dataRoot, invocation, commonGitDir, sel
     const namespace2 = externalRetirementBucket(commonGitDir);
     let names2;
     try {
-      names2 = await readdir22(path43.join(dataRoot, namespace2));
+      names2 = await readdir22(path44.join(dataRoot, namespace2));
     } catch (error2) {
       if (missing6(error2)) return [];
       throw error2;
@@ -40280,7 +40394,7 @@ init_run_validation();
 import { createHash as createHash41, randomUUID as randomUUID14 } from "node:crypto";
 import { lstat as lstat23, readdir as readdir23, realpath as realpath19 } from "node:fs/promises";
 import os7 from "node:os";
-import path44 from "node:path";
+import path45 from "node:path";
 init_begin_diagnostic_adapter();
 var FailedBeginVerificationError = class extends Error {
   constructor(details) {
@@ -40290,12 +40404,12 @@ var FailedBeginVerificationError = class extends Error {
 };
 var hash10 = (value) => createHash41("sha256").update(value).digest("hex");
 var digest21 = (value) => hash10(JSON.stringify(value));
-var samePath15 = (a, b) => path44.resolve(a).toLowerCase() === path44.resolve(b).toLowerCase();
+var samePath15 = (a, b) => path45.resolve(a).toLowerCase() === path45.resolve(b).toLowerCase();
 var safeId5 = (id6) => {
   if (!/^[A-Za-z0-9_-]+$/.test(id6)) throw new Error("unsafe lease recovery id");
   return id6;
 };
-var branchLeaseResourceId = (commonGitDir, fullRef) => hash10(`${path44.resolve(commonGitDir)}\0${fullRef}`.toLowerCase());
+var branchLeaseResourceId = (commonGitDir, fullRef) => hash10(`${path45.resolve(commonGitDir)}\0${fullRef}`.toLowerCase());
 var resourceId2 = (binding3) => branchLeaseResourceId(binding3.commonGitDir, `refs/heads/${binding3.branch}`);
 var generation3 = (id6, revision2, payload) => digest21({ leaseId: id6, revision: revision2, state: "held", payload });
 var branchLeaseGeneration = (id6, snapshot3) => snapshot3.state === "held" ? generation3(id6, snapshot3.revision, snapshot3.payload) : void 0;
@@ -40369,23 +40483,23 @@ var BranchLeaseRecoveryStore = class {
   }
   async repossessFailedBegin(input) {
     const args = normalizeRequest(input), binding3 = await readBinding(args), id6 = resourceId2(binding3);
-    const prior = await this.failedJournal(args.old_intent_id);
-    if (prior && (digest21(request(prior)) !== digest21(args) || digest21(prior.binding) !== digest21(binding3))) throw new Error("operator revocation selection or worktree binding changed");
+    const prior2 = await this.failedJournal(args.old_intent_id);
+    if (prior2 && (digest21(request(prior2)) !== digest21(args) || digest21(prior2.binding) !== digest21(binding3))) throw new Error("operator revocation selection or worktree binding changed");
     const lease = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, id6);
-    if (!lease || !selectionMatches(binding3, id6, lease, args, Boolean(prior))) throw new Error("operator revocation owner or generation changed");
+    if (!lease || !selectionMatches(binding3, id6, lease, args, Boolean(prior2))) throw new Error("operator revocation owner or generation changed");
     let verified2;
     try {
-      verified2 = await this.verifiedFailedBegin(binding3, id6, lease, args, prior);
+      verified2 = await this.verifiedFailedBegin(binding3, id6, lease, args, prior2);
     } catch {
       throw new Error("operator revocation refused: original Begin is not verified terminal pre-workspace or its attempt is active");
     }
     const completed = await optionalRead(this.dataRoot, "failed-begin-operator-results", args.old_intent_id);
     if (completed) {
-      if (!prior || completed.recovery_id !== prior.recovery_id || digest21(request(completed)) !== digest21(args) || lease.state !== "released" || completed.released_lease_revision !== lease.revision) throw new Error("signed operator revocation result binding changed");
+      if (!prior2 || completed.recovery_id !== prior2.recovery_id || digest21(request(completed)) !== digest21(args) || lease.state !== "released" || completed.released_lease_revision !== lease.revision) throw new Error("signed operator revocation result binding changed");
       return completed;
     }
     const recoveryId = digest21({ kind: "failed_begin_operator_revocation", ...args });
-    const journal3 = prior ?? { schema_version: 1, kind: "failed_begin_operator_selection", ...args, recovery_id: recoveryId, lease_id: id6, binding: binding3, graph_sha256: verified2.graphHash };
+    const journal3 = prior2 ?? { schema_version: 1, kind: "failed_begin_operator_selection", ...args, recovery_id: recoveryId, lease_id: id6, binding: binding3, graph_sha256: verified2.graphHash };
     if (journal3.graph_sha256 !== verified2.graphHash) throw new Error("signed original Begin graph changed");
     await putAuthorizedOnceExact(this.dataRoot, "failed-begin-operator-selections", args.old_intent_id, journal3);
     return this.withGuard(args, recoveryId, async (guard) => {
@@ -40438,7 +40552,7 @@ var BranchLeaseRecoveryStore = class {
     try {
       evidence2 = await lifecycle.readBeginCancellationEvidence(selection.old_intent_id);
     } catch (error2) {
-      const bucket6 = typeof error2.path === "string" ? path44.basename(path44.dirname(error2.path)) : void 0;
+      const bucket6 = typeof error2.path === "string" ? path45.basename(path45.dirname(error2.path)) : void 0;
       throw new FailedBeginVerificationError({ refusal_code: "original_checkpoint_read_failed", error_class: error2.code === "ENOENT" ? "missing_checkpoint" : "untrusted_checkpoint", ...bucket6 && signedBuckets.includes(bucket6) ? { checkpoint_bucket: bucket6 } : {} });
     }
     const intent = evidence2.intent, operation4 = evidence2.operation;
@@ -40588,7 +40702,7 @@ var BranchLeaseRecoveryStore = class {
         owner_state: owner
       };
     };
-    const resource = (saved) => saved && typeof saved.commonGitDir === "string" && typeof saved.branch === "string" ? hash10(`${path44.resolve(saved.commonGitDir)}\0refs/heads/${saved.branch}`.toLowerCase()) : void 0;
+    const resource = (saved) => saved && typeof saved.commonGitDir === "string" && typeof saved.branch === "string" ? hash10(`${path45.resolve(saved.commonGitDir)}\0refs/heads/${saved.branch}`.toLowerCase()) : void 0;
     const [sourceBinding2, targetBinding, operationLease, sourceResource, targetResource] = await Promise.all([
       savedMergeBindingDiagnostic(v.source_worktree, v.source_binding, binding3),
       savedMergeBindingDiagnostic(v.target_worktree, v.target_binding, binding3),
@@ -40642,7 +40756,7 @@ var BranchLeaseRecoveryStore = class {
     const embedded = v.finalizations === void 0 ? [] : v.finalizations;
     if (!requests || typeof requests !== "object" || Array.isArray(requests) || !Array.isArray(embedded) || Object.keys(requests).some((side) => !["source", "target"].includes(side))) return refused;
     const receipts = /* @__PURE__ */ new Map(), worktreeIds = /* @__PURE__ */ new Set();
-    const request2 = (value) => ({ worktree: path44.resolve(value.worktree), session_id: value.session_id, task_id: value.task_id, paths: [...value.paths].sort(), subject: value.subject, disposition: value.disposition });
+    const request2 = (value) => ({ worktree: path45.resolve(value.worktree), session_id: value.session_id, task_id: value.task_id, paths: [...value.paths].sort(), subject: value.subject, disposition: value.disposition });
     try {
       for (const item of embedded) {
         if (!item || typeof item.finalization_id !== "string" || !/^[A-Za-z0-9_-]+$/.test(item.finalization_id) || receipts.has(item.finalization_id) || typeof item.worktree !== "string") return refused;
@@ -40652,7 +40766,7 @@ var BranchLeaseRecoveryStore = class {
         const receipt = await new BookkeepingFinalizationStore(this.dataRoot).status({ finalization_id: item.finalization_id, session_id: v.session_id, worktree: item.worktree });
         if (digest21(item) !== digest21(receipt) || !Array.isArray(receipt.paths) || !receipt.paths.length || receipt.paths.some((p) => typeof p !== "string") || new Set(receipt.paths).size !== receipt.paths.length || !["commit", "stash"].includes(receipt.disposition) || receipt.request_sha256 !== digest21(request2(receipt)) || receipt.policy_sha256 !== digest21(v.captured_policy) || receipt.before.branch !== saved.branch || !["topLevel", "commonGitDir", "gitDir"].every((key8) => samePath15(receipt.before[key8], saved[key8])) || receipt.state !== (receipt.disposition === "stash" ? "stashed" : "committed")) return refused;
         receipts.set(receipt.finalization_id, receipt);
-        worktreeIds.add(hash10(("bookkeeping-worktree\0" + path44.resolve(saved.commonGitDir) + "\0" + path44.resolve(saved.gitDir)).toLowerCase()));
+        worktreeIds.add(hash10(("bookkeeping-worktree\0" + path45.resolve(saved.commonGitDir) + "\0" + path45.resolve(saved.gitDir)).toLowerCase()));
       }
       const currentIds = /* @__PURE__ */ new Set();
       for (const [side, pending] of Object.entries(requests)) {
@@ -40782,7 +40896,7 @@ var BranchLeaseRecoveryStore = class {
       operation_reference: matching.some(operationMatches),
       session_match: sessionMatch,
       recorded_root_matches_repository: recordedRootMatches,
-      ...exactCaller ? { next_tool: "captain_begin_diagnose", args: { intent_id: owner.intentId, session_id: args.session_id, project_root: path44.resolve(intent.projectRoot), target_worktree: path44.resolve(intent.projectRoot), target_branch: binding3.branch } } : {}
+      ...exactCaller ? { next_tool: "captain_begin_diagnose", args: { intent_id: owner.intentId, session_id: args.session_id, project_root: path45.resolve(intent.projectRoot), target_worktree: path45.resolve(intent.projectRoot), target_branch: binding3.branch } } : {}
     };
   }
   async marker(intent) {
@@ -40817,9 +40931,9 @@ var BranchLeaseRecoveryStore = class {
     const selectors = [owner.intentId, ...typeof owner.operationToken === "string" ? [owner.operationToken] : []];
     if (entries3.some((entry2) => selectors.some((selector) => entry2.id === selector || contains3(entry2.value, selector)))) return "surviving_authority";
     if (entries3.some((entry2) => ownerApplies(entry2, binding3) && isActive(entry2))) return "active_worktree_owner";
-    const names2 = [...await directoryNames3(path44.join(this.dataRoot, "lease-revisions")), ...await directoryNames3(path44.join(this.dataRoot, "lease-watermarks"))];
+    const names2 = [...await directoryNames3(path45.join(this.dataRoot, "lease-revisions")), ...await directoryNames3(path45.join(this.dataRoot, "lease-watermarks"))];
     const ids = new Set(names2.map((name2) => /^(.+)-[0-9]+\.json$/.exec(name2)?.[1]).filter((id6) => Boolean(id6)));
-    for (const name2 of await directoryNames3(path44.join(this.dataRoot, "leases"))) if (name2.endsWith(".json")) ids.add(name2.slice(0, -5));
+    for (const name2 of await directoryNames3(path45.join(this.dataRoot, "leases"))) if (name2.endsWith(".json")) ids.add(name2.slice(0, -5));
     for (const id6 of ids) {
       if (id6 === selectedId) continue;
       const current2 = await readAuthorizedLeaseSnapshotReadOnly(this.dataRoot, safeId5(id6));
@@ -40865,7 +40979,7 @@ function request(args) {
 }
 function normalizeDiagnostic(args) {
   for (const [name2, value] of Object.entries(args)) if (typeof value !== "string" || !value.trim() || value.length > 4096) throw new Error(`lease recovery ${name2} is invalid`);
-  return { project_root: path44.resolve(args.project_root), target_worktree: path44.resolve(args.target_worktree), target_branch: args.target_branch, session_id: args.session_id };
+  return { project_root: path45.resolve(args.project_root), target_worktree: path45.resolve(args.target_worktree), target_branch: args.target_branch, session_id: args.session_id };
 }
 function normalizeRequest(args) {
   const base = normalizeDiagnostic({ project_root: args.project_root, target_worktree: args.target_worktree, target_branch: args.target_branch, session_id: args.session_id });
@@ -40882,9 +40996,9 @@ function selectionMatches(binding3, id6, lease, args, allowReleased) {
 }
 var readGit = (cwd, args) => git(["--no-optional-locks", ...args], cwd);
 async function readBinding(args) {
-  const root = path44.resolve(args.project_root), target = path44.resolve(args.target_worktree);
+  const root = path45.resolve(args.project_root), target = path45.resolve(args.target_worktree);
   for (const location of [root, target]) if (!samePath15(await realpath19(location), location) || !samePath15(await readGit(location, ["rev-parse", "--show-toplevel"]), location)) throw new Error("lease recovery worktree path binding is invalid");
-  const commonGitDir = path44.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+  const commonGitDir = path45.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
   if (!samePath15(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-dir"]), commonGitDir)) throw new Error("lease recovery project_root must be the primary repository checkout");
   if (!samePath15(await readGit(target, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), commonGitDir)) throw new Error("lease recovery target belongs to another Git repository");
   const branch = await readGit(target, ["symbolic-ref", "--quiet", "--short", "HEAD"]), head = await readGit(target, ["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -40898,7 +41012,7 @@ async function readBinding(args) {
       if (error2.code !== "ENOENT") throw error2;
     }
   }
-  return { projectRoot: root, branch, head, commonGitDir, gitDir: path44.resolve(await readGit(target, ["rev-parse", "--path-format=absolute", "--git-dir"])), topLevel: target };
+  return { projectRoot: root, branch, head, commonGitDir, gitDir: path45.resolve(await readGit(target, ["rev-parse", "--path-format=absolute", "--git-dir"])), topLevel: target };
 }
 async function directoryNames3(directory2) {
   try {
@@ -40913,9 +41027,9 @@ async function hasTaskWorkspaceFootprint(binding3, intentId) {
   const named = new RegExp(`^refs/heads/captain/.+-${intentBranchDisambiguator(intentId)}(?:-(?:[2-9]|[1-9][0-9]))?$`);
   if (refs.includes(`refs/heads/captain/${safeId5(intentId)}`) || refs.some((ref) => named.test(ref))) return true;
   const worktrees = await readGit(binding3.topLevel, ["worktree", "list", "--porcelain"]);
-  if (worktrees.split(/\r?\n/).some((line) => line.startsWith("worktree ") && path44.basename(line.slice(9)) === intentId)) return true;
+  if (worktrees.split(/\r?\n/).some((line) => line.startsWith("worktree ") && path45.basename(line.slice(9)) === intentId)) return true;
   try {
-    await lstat23(path44.join(binding3.projectRoot, ".captain-sdlc", "worktrees", intentId));
+    await lstat23(path45.join(binding3.projectRoot, ".captain-sdlc", "worktrees", intentId));
     return true;
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
@@ -40985,7 +41099,7 @@ async function savedMergeBindingDiagnostic(location, saved, selected) {
   };
   if (!shape) return basic;
   try {
-    const root = await realpath19(location), top = path44.resolve(await readGit(root, ["rev-parse", "--show-toplevel"])), common2 = path44.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])), gitDir = path44.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-dir"]));
+    const root = await realpath19(location), top = path45.resolve(await readGit(root, ["rev-parse", "--show-toplevel"])), common2 = path45.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])), gitDir = path45.resolve(await readGit(root, ["rev-parse", "--path-format=absolute", "--git-dir"]));
     const branch = await readGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]), head = await readGit(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
     const exists3 = await readGit(root, ["rev-parse", "--verify", `${saved.head}^{commit}`]) === saved.head;
     let pending = false;
@@ -41041,7 +41155,7 @@ function stopped(pid) {
   }
 }
 async function leaseInventory(root) {
-  const [revisions, watermarks2, projections] = await Promise.all(["lease-revisions", "lease-watermarks", "leases"].map((bucket6) => directoryNames3(path44.join(root, bucket6))));
+  const [revisions, watermarks2, projections] = await Promise.all(["lease-revisions", "lease-watermarks", "leases"].map((bucket6) => directoryNames3(path45.join(root, bucket6))));
   const ids = new Set([...revisions, ...watermarks2].map((name2) => /^(.+)-[0-9]+\.json$/.exec(name2)?.[1]).filter((id6) => Boolean(id6)));
   for (const name2 of projections) if (name2.endsWith(".json")) ids.add(name2.slice(0, -5));
   const snapshots = await Promise.all([...ids].map(async (id6) => ({ id: safeId5(id6), snapshot: await readAuthorizedLeaseSnapshotReadOnly(root, safeId5(id6)) })));
@@ -41052,7 +41166,7 @@ async function inventory(root, buckets = signedBuckets, validateRunRevision = as
   for (const bucket6 of buckets) {
     const map = /* @__PURE__ */ new Map();
     byBucket.set(bucket6, map);
-    for (const name2 of await directoryNames3(path44.join(root, bucket6))) {
+    for (const name2 of await directoryNames3(path45.join(root, bucket6))) {
       if (!name2.endsWith(".json")) continue;
       const id6 = safeId5(name2.slice(0, -5)), value = await readAuthorizedReadOnly(root, bucket6, id6);
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("signed lease recovery authority record is invalid");
@@ -41111,7 +41225,7 @@ var readAuthorityInventory = (root) => inventory(root, [
 var readLeaseInventory = leaseInventory;
 
 // src/target-diagnostics.ts
-import path46 from "node:path";
+import path47 from "node:path";
 import { createHash as createHash43 } from "node:crypto";
 init_intent_display();
 init_lifecycle();
@@ -41121,7 +41235,7 @@ init_bookkeeping();
 init_workspace();
 import { createHash as createHash42 } from "node:crypto";
 import { lstat as lstat24, open as open10 } from "node:fs/promises";
-import path45 from "node:path";
+import path46 from "node:path";
 var notebook = ".captain-sdlc/notebook/";
 var maxNotebookBytes = 1024 * 1024;
 var operationMarkers = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer", "index.lock"];
@@ -41143,7 +41257,7 @@ function changes2(raw) {
 async function gitOperations(gitDir) {
   const indicators = await Promise.all(operationMarkers.map(async (marker2) => {
     try {
-      await lstat24(path45.join(gitDir, marker2));
+      await lstat24(path46.join(gitDir, marker2));
       return { marker: marker2, state: "present" };
     } catch (error2) {
       return { marker: marker2, state: error2.code === "ENOENT" ? "absent" : "inaccessible" };
@@ -41229,7 +41343,7 @@ async function inspectBoundDirt(binding3) {
     const current2 = await Promise.all(notebookChanges.map((change) => snapshot2(binding3, change.path)));
     changed_during_inspection = JSON.stringify(snapshots) !== JSON.stringify(current2);
   }
-  const expected_files = notebook_changes.map(({ path: path63, index_oid, working_sha256 }) => ({ path: path63, index_oid, working_sha256 }));
+  const expected_files = notebook_changes.map(({ path: path64, index_oid, working_sha256 }) => ({ path: path64, index_oid, working_sha256 }));
   const requirements = [];
   if (dirty.length !== notebookChanges.length) requirements.push("Resolve the other changed paths separately and inspect again.");
   if (finalStatus.uninspected.length) requirements.push("Verify paths with Git index flags or submodule content before deciding.");
@@ -41278,9 +41392,9 @@ async function workingFile(root, relative2) {
   if (segments.some((segment) => !segment || segment === "." || segment === ".." || /[\\:\ufffd]/.test(segment))) return unsupported;
   try {
     for (let offset = 1; offset < segments.length; offset++) {
-      if (!(await lstat24(path45.join(root, ...segments.slice(0, offset)))).isDirectory()) return unsupported;
+      if (!(await lstat24(path46.join(root, ...segments.slice(0, offset)))).isDirectory()) return unsupported;
     }
-    const target = path45.join(root, ...segments), before = await lstat24(target);
+    const target = path46.join(root, ...segments), before = await lstat24(target);
     if (!before.isFile() || before.size > maxNotebookBytes) return unsupported;
     const file = await open10(target, "r");
     try {
@@ -41342,7 +41456,7 @@ function fields2(events, key8) {
 
 // src/target-diagnostics.ts
 init_workspace();
-var samePath16 = (a, b) => typeof a === "string" && (process.platform === "win32" ? path46.resolve(a).toLowerCase() === path46.resolve(b).toLowerCase() : path46.resolve(a) === path46.resolve(b));
+var samePath16 = (a, b) => typeof a === "string" && (process.platform === "win32" ? path47.resolve(a).toLowerCase() === path47.resolve(b).toLowerCase() : path47.resolve(a) === path47.resolve(b));
 var safeId6 = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 var action2 = (tool, args, guidance3) => ({ tool, arguments: args, guidance: guidance3 });
 var validTime = (time3) => typeof time3 === "string" && /^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d\.\d{3}Z$/.test(time3) ? time3 : null;
@@ -41363,7 +41477,7 @@ function ownerRecords(entries3, lease) {
 function errorClass(error2) {
   const e = error2;
   if (e.code === "EACCES" || e.code === "EPERM") return "access_denied";
-  if (e.code === "ENOENT" && path46.basename(e.path ?? "") === "authority.key") return "store_unavailable";
+  if (e.code === "ENOENT" && path47.basename(e.path ?? "") === "authority.key") return "store_unavailable";
   if (e.code === "ENOENT") return "record_changed";
   return "unverified_authority";
 }
@@ -41581,10 +41695,10 @@ init_intent_display();
 
 // src/intent-lookup.ts
 init_authority();
-import path47 from "node:path";
+import path48 from "node:path";
 init_intent_display();
 init_workspace();
-var pathKey7 = (value) => process.platform === "win32" ? path47.resolve(value).toLowerCase() : path47.resolve(value);
+var pathKey7 = (value) => process.platform === "win32" ? path48.resolve(value).toLowerCase() : path48.resolve(value);
 var samePath17 = (left, right) => typeof left === "string" && pathKey7(left) === pathKey7(right);
 async function lookupRepositoryIntent(dataRoot, { checkout, query }, operator) {
   if (!operator) return {
@@ -41598,7 +41712,7 @@ async function lookupRepositoryIntent(dataRoot, { checkout, query }, operator) {
     }
   };
   const topLevel = await git(["--no-optional-locks", "rev-parse", "--show-toplevel"], checkout);
-  const common2 = path47.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], topLevel));
+  const common2 = path48.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], topLevel));
   const primary = await primaryRepositoryRoot(topLevel, common2);
   const repository = { primary_checkout: primary, common_git_dir: common2 };
   const result = (status, candidates = null) => ({ read_only: true, repository, status, candidates });
@@ -41676,11 +41790,11 @@ init_output_retention();
 init_worktree_storage();
 init_workspace();
 import { lstat as lstat25, opendir as opendir3, realpath as realpath20 } from "node:fs/promises";
-import path48 from "node:path";
+import path49 from "node:path";
 var maxInventoryEntries = 8192;
 var maxEnrollmentEntries = 1024;
 var unverifiedReverseDependencies = "Reverse Git dependencies outside Captain-managed records are unverified.";
-var same4 = (a, b) => path48.relative(a, b) === "";
+var same4 = (a, b) => path49.relative(a, b) === "";
 var exact = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function cloneRegistrationNamespace(registration) {
   return `owned-temp-clones-${storageRegistrationId(registration.common_git_dir, registration.worktree_path)}`;
@@ -41708,16 +41822,16 @@ async function assertCloneOuterBinding(dataRoot, registration, root, configuredS
   const verified2 = await readWorktreeRegistration(dataRoot, registration.common_git_dir, checkout);
   if (!exact(verified2, registration)) throw new Error("Temporary clone lost the exact signed checkout registration.");
   await assertWorktreeBinding(checkout, registration.branch, registration.common_git_dir, void 0, false, registration.git_dir);
-  const output = path48.join(checkout, outputRoot(configuredSlot));
-  if (!same4(path48.dirname(root), output) || !await exactDirectory(checkout, identity3)) {
+  const output = path49.join(checkout, outputRoot(configuredSlot));
+  if (!same4(path49.dirname(root), output) || !await exactDirectory(checkout, identity3)) {
     throw new Error("Temporary clone checkout or output slot changed.");
   }
-  for (let cursor = output; !same4(cursor, checkout); cursor = path48.dirname(cursor)) {
-    if (!await exactDirectory(cursor) || await stat3(path48.join(cursor, ".git"))) {
+  for (let cursor = output; !same4(cursor, checkout); cursor = path49.dirname(cursor)) {
+    if (!await exactDirectory(cursor) || await stat3(path49.join(cursor, ".git"))) {
       throw new Error("Temporary clone output crosses linked or nested storage.");
     }
   }
-  const name2 = path48.relative(checkout, root).split(path48.sep).join("/");
+  const name2 = path49.relative(checkout, root).split(path49.sep).join("/");
   if (await gitRaw(["ls-files", "--stage", "-z", "--", name2], checkout) || await gitRaw(["ls-tree", "-z", "HEAD", "--", name2], checkout)) {
     throw new Error("Temporary clone overlaps tracked outer worktree content.");
   }
@@ -41735,7 +41849,7 @@ async function exactCloneHead(root, gitDir) {
   if (!top || !administration || !common2 || extra.length || !same4(top, root) || !same4(administration, gitDir) || !same4(common2, gitDir)) {
     throw new Error("Temporary clone Git checkout or common-directory binding differs.");
   }
-  for (const alternate of ["alternates", "http-alternates"]) if (await stat3(path48.join(gitDir, "objects", "info", alternate))) {
+  for (const alternate of ["alternates", "http-alternates"]) if (await stat3(path49.join(gitDir, "objects", "info", alternate))) {
     throw new Error("Temporary clone uses an external Git object dependency.");
   }
   const head = await git(["--no-lazy-fetch", "rev-parse", "--verify", "HEAD^{commit}"], root);
@@ -41751,13 +41865,13 @@ async function scanClone(root, gitDir, max, independent) {
         issues.add("Inventory reached its entry bound.");
         return;
       }
-      const absolute4 = path48.join(named, child.name), info = await stat3(absolute4);
+      const absolute4 = path49.join(named, child.name), info = await stat3(absolute4);
       if (!info || !info.ino || info.isSymbolicLink()) {
         issues.add("An entry disappeared or has an unverified filesystem identity.");
         continue;
       }
       if (info.isDirectory()) {
-        if (!await exactDirectory(absolute4) || !same4(absolute4, gitDir) && await stat3(path48.join(absolute4, ".git"))) {
+        if (!await exactDirectory(absolute4) || !same4(absolute4, gitDir) && await stat3(path49.join(absolute4, ".git"))) {
           issues.add("Inventory found a nested checkout or reparse point.");
           continue;
         }
@@ -41783,7 +41897,7 @@ async function scanClone(root, gitDir, max, independent) {
   return { bytes, issues };
 }
 async function enrollManagedClone(dataRoot, registration, selection, producer, assertOwner) {
-  const checkout = registration.worktree_path, root = path48.join(checkout, selection.path), gitDir = path48.join(root, ".git"), id6 = path48.basename(root);
+  const checkout = registration.worktree_path, root = path49.join(checkout, selection.path), gitDir = path49.join(root, ".git"), id6 = path49.basename(root);
   if (!/^[a-f0-9]{32}$/.test(id6) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(selection.head) || !/^[a-z][a-z-]*$/.test(producer.scope) || !Number.isSafeInteger(producer.revision) || producer.revision < 0 || !/^[a-f0-9]{64}$/.test(producer.sha256)) throw new Error("Temporary clone enrollment requires an exact signed producer selection.");
   return withReadOnlyGit(async () => {
     await assertOwner();
@@ -41812,8 +41926,8 @@ async function enrollManagedClone(dataRoot, registration, selection, producer, a
 async function measureManagedClone(dataRoot, registration, root, options2 = {}) {
   const max = options2.maxEntries ?? maxInventoryEntries;
   if (!Number.isSafeInteger(max) || max <= 0 || max > maxInventoryEntries) throw new Error("Temporary clone inventory entry bound is invalid.");
-  const id6 = path48.basename(root);
-  if (!path48.isAbsolute(root) || !/^[a-f0-9]{32}$/.test(id6)) return;
+  const id6 = path49.basename(root);
+  if (!path49.isAbsolute(root) || !/^[a-f0-9]{32}$/.test(id6)) return;
   let record6;
   try {
     record6 = await readAuthorizedReadOnly(dataRoot, cloneRegistrationNamespace(registration), id6);
@@ -41828,7 +41942,7 @@ async function measureManagedClone(dataRoot, registration, root, options2 = {}) 
   const rootEntry = record6.files.find((entry2) => entry2.name === "" && entry2.kind === "dir");
   const gitEntry = record6.files.find((entry2) => entry2.name === ".git" && entry2.kind === "dir");
   if (!rootEntry || !gitEntry) return withheld("Signed temporary clone lacks its physical identity.");
-  const gitDir = path48.join(root, ".git");
+  const gitDir = path49.join(root, ".git");
   try {
     await withReadOnlyGit(() => assertCloneOuterBinding(dataRoot, registration, root, record6.owner.outputRoot, record6.checkout));
   } catch (error2) {
@@ -41916,14 +42030,14 @@ function createRetainedLifecycleStorage(dataRoot, engine = new WorktreeCompactio
 init_authority();
 import { createHash as createHash46 } from "node:crypto";
 import { readdir as readdir25 } from "node:fs/promises";
-import path50 from "node:path";
+import path51 from "node:path";
 init_lifecycle();
 
 // src/repository-audit.ts
 init_authority();
 import { createHash as createHash45 } from "node:crypto";
 import { lstat as lstat26, readdir as readdir24, realpath as realpath21 } from "node:fs/promises";
-import path49 from "node:path";
+import path50 from "node:path";
 init_intent_display();
 init_lifecycle();
 init_worktree_storage();
@@ -41964,11 +42078,11 @@ function continuityEvidenceDigest(evidence2) {
 }
 var hash11 = (input) => createHash45("sha256").update(input).digest("hex");
 var digest23 = (value) => hash11(JSON.stringify(value));
-var samePath18 = (a, b) => process.platform === "win32" ? path49.resolve(a).toLowerCase() === path49.resolve(b).toLowerCase() : path49.resolve(a) === path49.resolve(b);
-var pathKey9 = (value) => process.platform === "win32" ? path49.resolve(value).toLowerCase() : path49.resolve(value);
+var samePath18 = (a, b) => process.platform === "win32" ? path50.resolve(a).toLowerCase() === path50.resolve(b).toLowerCase() : path50.resolve(a) === path50.resolve(b);
+var pathKey9 = (value) => process.platform === "win32" ? path50.resolve(value).toLowerCase() : path50.resolve(value);
 var oid4 = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
 var id5 = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]+$/.test(value);
-var absolute3 = (value) => typeof value === "string" && path49.isAbsolute(value) && !value.includes("\0");
+var absolute3 = (value) => typeof value === "string" && path50.isAbsolute(value) && !value.includes("\0");
 var strings = (values) => values.filter((value) => typeof value === "string");
 var localRef = (branch) => branch.startsWith("refs/heads/") ? branch : "refs/heads/" + branch;
 var validDate = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value);
@@ -41993,8 +42107,8 @@ var fields3 = (value) => value.split("\0").filter(Boolean);
 var absent = (error2) => error2?.code === "ENOENT";
 var exitOne = (error2) => error2?.code === 1;
 async function repositoryIdentity2(checkout) {
-  const canonical = await realpath21(path49.resolve(checkout));
-  const topLevel = path49.resolve((await readGit2(canonical, "rev-parse", "--show-toplevel")).trim());
+  const canonical = await realpath21(path50.resolve(checkout));
+  const topLevel = path50.resolve((await readGit2(canonical, "rev-parse", "--show-toplevel")).trim());
   if (!samePath18(canonical, topLevel)) throw new Error("Audit checkout must name a Git worktree root");
   const common2 = await realpath21((await readGit2(topLevel, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim());
   return { checkout: topLevel, common_git_dir: common2 };
@@ -42041,7 +42155,7 @@ async function inspectWorktree(entry2, common2) {
   const result = { ...entry2, inspection: "verified", staged: [], unstaged: [], untracked: [], ignored: [], operations: [] };
   try {
     const actual = await repositoryIdentity2(entry2.checkout);
-    const gitDir = path49.resolve((await readGit2(entry2.checkout, "rev-parse", "--path-format=absolute", "--git-dir")).trim());
+    const gitDir = path50.resolve((await readGit2(entry2.checkout, "rev-parse", "--path-format=absolute", "--git-dir")).trim());
     result.git_dir = gitDir;
     if (!samePath18(entry2.checkout, actual.checkout) || !samePath18(actual.common_git_dir, common2)) return { ...result, inspection: "changed" };
     const [observedHead, observedRef] = await Promise.all([
@@ -42068,7 +42182,7 @@ async function inspectWorktree(entry2, common2) {
     }
     for (const item of gitOperations2) {
       try {
-        await lstat26(path49.join(gitDir, item));
+        await lstat26(path50.join(gitDir, item));
         result.operations.push(item);
       } catch (error2) {
         if (!absent(error2)) throw error2;
@@ -42322,7 +42436,7 @@ async function intentRows(context, tasks, registrations, resources, operations) 
     const taskMerges = matchingOperations.filter((operation4) => operation4.merge_id && operation4.state !== "merged");
     const retained_stashes = matchingOperations.filter((operation4) => run && id5(operation4.finalization_id) && operation4.state === "stashed" && operation4.task_id === run.taskId && operation4.session_id === run.sessionId && oid4(operation4.stash_oid) && state.stashes.includes(operation4.stash_oid)).map((operation4) => ({ oid: operation4.stash_oid, finalization_id: operation4.finalization_id }));
     const holdings = resources.filter((resource) => resource.owner_id === intentId);
-    const possibleFootprint = state.refs.some((ref) => [begin?.generatedBranch, intent?.generatedBranch, "captain/" + intentId].some((expected) => typeof expected === "string" && ref.ref === localRef(expected))) || state.worktrees.some((tree2) => path49.basename(tree2.checkout) === intentId);
+    const possibleFootprint = state.refs.some((ref) => [begin?.generatedBranch, intent?.generatedBranch, "captain/" + intentId].some((expected) => typeof expected === "string" && ref.ref === localRef(expected))) || state.worktrees.some((tree2) => path50.basename(tree2.checkout) === intentId);
     const cancelled = marker2 && !run && !beginWorkspace && !associated.length && !holdings.length && !possibleFootprint ? await verifiedCancellation(context, intentId, marker2) : false;
     const signedTerminal = run?.phase === "complete" && run.status === "green";
     const terminal2 = Boolean(signedTerminal && work || cancelled);
@@ -42638,7 +42752,7 @@ async function ordinaryRetirementObligations(context) {
 async function externalRetirementObligations(context) {
   const common2 = context.repository.common_git_dir;
   const bucket6 = externalRetirementBucket(common2);
-  const names2 = await readdir24(path49.join(context.dataRoot, bucket6)).catch((error2) => {
+  const names2 = await readdir24(path50.join(context.dataRoot, bucket6)).catch((error2) => {
     if (absent(error2)) return [];
     throw error2;
   });
@@ -43000,7 +43114,7 @@ var mergeScanLimit = 128;
 var priorityStates = /* @__PURE__ */ new Set(["blocked", "retirement_pending", "integrated_with_open_requirements"]);
 var oid5 = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 var safeId7 = /^[a-zA-Z0-9_-]+$/;
-var keyPath2 = (value) => process.platform === "win32" ? path50.resolve(value).toLowerCase() : path50.resolve(value);
+var keyPath2 = (value) => process.platform === "win32" ? path51.resolve(value).toLowerCase() : path51.resolve(value);
 var fileMissing = (error2) => error2?.code === "ENOENT";
 var recordHash = (value) => createHash46("sha256").update(JSON.stringify(value)).digest("hex");
 var cache = /* @__PURE__ */ new Map();
@@ -43023,7 +43137,7 @@ function describeTask(intent, run, registered) {
   return { ...exact3, state: "active", next_action: "Continue with the current owner or recover an eligible interrupted session." };
 }
 async function revisionIndex(dataRoot, bucket6) {
-  const names2 = await readdir25(path50.join(dataRoot, bucket6)).catch((error2) => {
+  const names2 = await readdir25(path51.join(dataRoot, bucket6)).catch((error2) => {
     if (fileMissing(error2)) return [];
     throw error2;
   });
@@ -43033,8 +43147,8 @@ async function revisionIndex(dataRoot, bucket6) {
     if (!match) continue;
     const revision2 = Number(match[2]);
     if (!Number.isSafeInteger(revision2)) throw new Error("Signed revision number is outside the supported bounds.");
-    const prior = records3.get(match[1]);
-    records3.set(match[1], { latest: Math.max(prior?.latest ?? -1, revision2), count: (prior?.count ?? 0) + 1 });
+    const prior2 = records3.get(match[1]);
+    records3.set(match[1], { latest: Math.max(prior2?.latest ?? -1, revision2), count: (prior2?.count ?? 0) + 1 });
   }
   return records3;
 }
@@ -43059,7 +43173,7 @@ async function readRunSnapshot(dataRoot, id6, revisions, watermarks2) {
 async function listTasks(dataRoot, registered, common2, limit, observations2) {
   let filenames;
   try {
-    filenames = await readdir25(path50.join(dataRoot, "intents"));
+    filenames = await readdir25(path51.join(dataRoot, "intents"));
   } catch (error2) {
     observations2.push(fileMissing(error2) ? "No signed intent directory was available." : "The signed intent directory could not be read.");
     return [];
@@ -43398,7 +43512,7 @@ async function observeHostedContinuity(checkout, enabled) {
 init_workspace();
 import { createHash as createHash47 } from "node:crypto";
 import { lstat as lstat27, readFile as readFile18, readdir as readdir26, realpath as realpath22, statfs } from "node:fs/promises";
-import path51 from "node:path";
+import path52 from "node:path";
 var maxRoots = 20;
 var maxChildren = 64;
 var maxFiles2 = 64;
@@ -43406,11 +43520,11 @@ var manifestLimit = 1024 * 1024;
 var evidenceLimit = 32 * 1024 * 1024;
 var isMissing2 = (error2) => error2?.code === "ENOENT";
 var oid6 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-var key6 = (value) => process.platform === "win32" ? path51.resolve(value).toLowerCase() : path51.resolve(value);
+var key6 = (value) => process.platform === "win32" ? path52.resolve(value).toLowerCase() : path52.resolve(value);
 var digest24 = (value) => createHash47("sha256").update(value).digest("hex");
 var inside4 = (root, file) => {
-  const relative2 = path51.relative(key6(root), key6(file));
-  return relative2 === "" || !path51.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(`..${path51.sep}`);
+  const relative2 = path52.relative(key6(root), key6(file));
+  return relative2 === "" || !path52.isAbsolute(relative2) && relative2 !== ".." && !relative2.startsWith(`..${path52.sep}`);
 };
 function evidence(kind, file, state, next_action) {
   return { kind, path: file, state, evidence_id: digest24(`${kind}\0${key6(file)}`), next_action };
@@ -43427,7 +43541,7 @@ async function boundedFile(file, maximum2) {
   return contents;
 }
 async function readArchive(directory2) {
-  const file = path51.join(directory2, "manifest.json");
+  const file = path52.join(directory2, "manifest.json");
   let data;
   try {
     data = await boundedFile(file, manifestLimit);
@@ -43455,7 +43569,7 @@ async function readArchive(directory2) {
     const binding3 = entry2;
     if (typeof binding3.path !== "string" || typeof binding3.bytes !== "number" || !Number.isSafeInteger(binding3.bytes) || binding3.bytes < 0 || typeof binding3.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(binding3.sha256)) continue;
     const parts2 = binding3.path.split(/[/\\]/);
-    const target = path51.resolve(directory2, binding3.path);
+    const target = path52.resolve(directory2, binding3.path);
     if (!inside4(directory2, target) || parts2.some((part) => !part || /^(?:\.{1,2}|\.git|\.env(?:\..*)?|credentials(?:\..*)?|secrets?(?:\..*)?)$/i.test(part) || /[:\x00-\x1f]/.test(part))) {
       items.push(evidence("archive_file", file, "ownership-unverified", "The manifest contains an unsafe or sensitive file selector. Verify its disposition without reading its payload."));
       continue;
@@ -43482,7 +43596,7 @@ async function readArchive(directory2) {
   return items;
 }
 async function observeGit(directory2, authorizedGitRoots) {
-  const marker2 = path51.join(directory2, ".git");
+  const marker2 = path52.join(directory2, ".git");
   let isMarker;
   try {
     const stat4 = await lstat27(marker2);
@@ -43495,7 +43609,7 @@ async function observeGit(directory2, authorizedGitRoots) {
   if (isMarker) {
     const content = await boundedFile(marker2, 4096).catch(() => void 0);
     const gitDir = content && /^gitdir: (.+)$/m.exec(content.toString("utf8"))?.[1]?.trim();
-    const resolved = gitDir ? await realpath22(path51.resolve(directory2, gitDir)).catch(() => void 0) : void 0;
+    const resolved = gitDir ? await realpath22(path52.resolve(directory2, gitDir)).catch(() => void 0) : void 0;
     if (!resolved || !authorizedGitRoots.some((root) => inside4(root, resolved))) {
       return [evidence("git", directory2, "ownership-unverified", "Match the displaced worktree marker to an explicitly selected retained Git common directory.")];
     }
@@ -43524,11 +43638,11 @@ async function observeGit(directory2, authorizedGitRoots) {
 async function inventoryRecoveryRoots(selected, knownCommonGitDir) {
   if (selected.length > maxRoots) throw new Error(`Select at most ${maxRoots} recovery roots per pass`);
   const roots = [], items = [];
-  const allowed = [...new Map(selected.map((root) => [key6(root), path51.resolve(root)])).values()].sort();
+  const allowed = [...new Map(selected.map((root) => [key6(root), path52.resolve(root)])).values()].sort();
   const authorizedGitRoots = [...allowed, ...knownCommonGitDir ? [knownCommonGitDir] : []];
   for (const root of allowed) {
     try {
-      if (root === path51.parse(root).root || !(await lstat27(root)).isDirectory() || key6(await realpath22(root)) !== key6(root)) throw new Error("Inventory root must be a dedicated ordinary directory");
+      if (root === path52.parse(root).root || !(await lstat27(root)).isDirectory() || key6(await realpath22(root)) !== key6(root)) throw new Error("Inventory root must be a dedicated ordinary directory");
       const children = (await readdir26(root, { withFileTypes: true })).filter((entry2) => entry2.isDirectory() && !entry2.name.startsWith(".")).map((entry2) => entry2.name).sort();
       const space = await statfs(root).catch(() => void 0);
       roots.push({
@@ -43536,7 +43650,7 @@ async function inventoryRecoveryRoots(selected, knownCommonGitDir) {
         state: children.length > maxChildren ? "partial" : "observed",
         ...space ? { available_bytes: space.bavail * space.bsize } : {}
       });
-      for (const directory2 of [root, ...children.slice(0, maxChildren).map((child) => path51.join(root, child))]) {
+      for (const directory2 of [root, ...children.slice(0, maxChildren).map((child) => path52.join(root, child))]) {
         if (key6(await realpath22(directory2)) !== key6(directory2)) continue;
         items.push(...await observeGit(directory2, authorizedGitRoots), ...await readArchive(directory2));
       }
@@ -43593,7 +43707,7 @@ init_authority();
 import { createHash as createHash48 } from "node:crypto";
 import { mkdtemp as mkdtemp7, realpath as realpath23, rm as rm6 } from "node:fs/promises";
 import { tmpdir as tmpdir4 } from "node:os";
-import path52 from "node:path";
+import path53 from "node:path";
 init_lifecycle();
 init_workspace();
 var approvalsBucket = "draft-publication-selections";
@@ -43720,7 +43834,7 @@ async function verifiedSourcePublication(run, head) {
 async function publishExactRef(run, url, ref, head, expected) {
   require2(!await assertSafeGitAttributesAtCommit(run.worktreePath, head), "Use the existing approved publication route for the Git LFS source.");
   const parent = await realpath23(tmpdir4());
-  const isolated = await mkdtemp7(path52.join(parent, "captain-draft-transport-"));
+  const isolated = await mkdtemp7(path53.join(parent, "captain-draft-transport-"));
   try {
     await git(["init", "--bare", "--template="], isolated);
     await git(["config", "--local", "http.followRedirects", "false"], isolated);
@@ -43728,7 +43842,7 @@ async function publishExactRef(run, url, ref, head, expected) {
     require2(await git(["rev-parse", "--verify", `${head}^{commit}`], isolated) === head, "The isolated publication transport lacks the approved commit.");
     await gitForGitHub(["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, url, `${head}:${ref}`], isolated);
   } finally {
-    if (path52.dirname(isolated) === parent && path52.basename(isolated).startsWith("captain-draft-transport-")) await rm6(isolated, { recursive: true });
+    if (path53.dirname(isolated) === parent && path53.basename(isolated).startsWith("captain-draft-transport-")) await rm6(isolated, { recursive: true });
   }
 }
 async function prepareTaskPublication(transport2, dataRoot, store, selection, automatic) {
@@ -43891,7 +44005,7 @@ import { createHash as createHash50 } from "node:crypto";
 init_authority();
 import { createHash as createHash49, randomBytes as randomBytes4 } from "node:crypto";
 import { lstat as lstat28, readdir as readdir27 } from "node:fs/promises";
-import path53 from "node:path";
+import path54 from "node:path";
 var issuePublicationGrantBucket = "issue-publication-grants";
 var issuePublicationAttemptBucket = "issue-publication-attempts";
 var issuePublicationReceiptBucket = "issue-publication-receipts";
@@ -43956,7 +44070,7 @@ async function readSigned(root, bucket6, id6) {
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
     try {
-      await lstat28(path53.join(root, bucket6, `${id6}.json`));
+      await lstat28(path54.join(root, bucket6, `${id6}.json`));
     } catch (missing7) {
       if (missing7.code === "ENOENT") return void 0;
       throw missing7;
@@ -43984,7 +44098,7 @@ async function findReceiptByIssue(root, repositoryId2, number3) {
     requireBinding2(receipt && validReceipt(receipt, indexed2.operationId) && matches2(receipt) && digest26(receipt) === indexed2.receiptSha256, "authority_unverified");
     return { receipt, indexed: true };
   }
-  const directory2 = path53.join(root, issuePublicationReceiptBucket);
+  const directory2 = path54.join(root, issuePublicationReceiptBucket);
   const entries3 = await readdir27(directory2, { withFileTypes: true }).catch((error2) => {
     if (error2.code === "ENOENT") return [];
     throw error2;
@@ -44482,8 +44596,8 @@ var ProjectMembershipService = class {
         requireBinding3(attempt2.schemaVersion === 1 && attempt2.operationId === operationId && sameScope4(attempt2.scope, scope) && sameCheckpoint2(attempt2.checkpoint, checkpoint) && attempt2.grantId === grantId && attempt2.grantSha256 === expected.grantSha256 && attempt2.actorId === grant.actorId && sha2568.test(attempt2.clientMutationId) && (attempt2.priorItemNodeId === null || validNodeId(attempt2.priorItemNodeId)), "binding-drift");
         return attempt2;
       };
-      const prior = await this.readAttempt(operationId);
-      if (prior) return await this.reconcile(verifyAttempt(prior));
+      const prior2 = await this.readAttempt(operationId);
+      if (prior2) return await this.reconcile(verifyAttempt(prior2));
       if (!await this.dependencies.verifyCheckpoint(request2)) return { state: "awaiting-verification", operationId, reason: "checkpoint-unverified" };
       await this.verifyActor(grant.actorId);
       let observation2 = await this.observe(scope);
@@ -44684,7 +44798,7 @@ function createProjectMembershipBindings(dataRoot, store, dependencies = { host:
 init_authority();
 import { createHash as createHash54 } from "node:crypto";
 import { readdir as readdir28 } from "node:fs/promises";
-import path54 from "node:path";
+import path55 from "node:path";
 
 // src/issue-progress.ts
 init_authority();
@@ -44914,7 +45028,7 @@ var IssueProgressService = class {
 init_lifecycle();
 var operation2 = "publish-issue-progress";
 var digest29 = (value) => createHash54("sha256").update(JSON.stringify(value)).digest("hex");
-var journal2 = (run) => path54.join("issue-progress-by-run", digest29([run.intentId, run.runId]));
+var journal2 = (run) => path55.join("issue-progress-by-run", digest29([run.intentId, run.runId]));
 function scopeFor(run, issue2) {
   const policy = run.policy.repositoryNative;
   if (!policy || !run.taskId || issue2.repositoryId !== policy.repository.id) return void 0;
@@ -44948,7 +45062,7 @@ async function reconcileTaskIssueProgress(root, run, issue2, host2) {
   const bucket6 = journal2(run);
   let names2;
   try {
-    names2 = await readdir28(path54.join(root, bucket6));
+    names2 = await readdir28(path55.join(root, bucket6));
   } catch (error2) {
     if (error2.code === "ENOENT") return void 0;
     throw error2;
@@ -45164,7 +45278,7 @@ async function archiveTaskEvidence(dataRoot, store, selection, archiveRoot = pro
 init_authority();
 import { createHash as createHash62 } from "node:crypto";
 import { mkdir as mkdir14 } from "node:fs/promises";
-import path61 from "node:path";
+import path62 from "node:path";
 
 // src/task-evidence-budget.ts
 init_authority();
@@ -45232,14 +45346,14 @@ init_authority();
 import { spawn as spawn4 } from "node:child_process";
 import { createHash as createHash57 } from "node:crypto";
 import { lstat as lstat30, mkdir as mkdir13, readdir as readdir29, readFile as readFile19, realpath as realpath24 } from "node:fs/promises";
-import path56 from "node:path";
+import path57 from "node:path";
 import { setTimeout as delay4 } from "node:timers/promises";
 
 // src/task-evidence-git-publication.ts
 init_authority();
 import { createHash as createHash56, randomBytes as randomBytes7 } from "node:crypto";
 import { lstat as lstat29 } from "node:fs/promises";
-import path55 from "node:path";
+import path56 from "node:path";
 var gitEvidenceManifestPath = ".captain/evidence-manifest.json";
 var GitEvidencePublicationError = class extends Error {
   constructor(code) {
@@ -45401,7 +45515,7 @@ var TaskEvidenceGitPublication = class {
     } catch (error2) {
       if (error2.code !== "ENOENT") throw error2;
       try {
-        await lstat29(path55.join(this.dataRoot, bucket5, `${operationId}.json`));
+        await lstat29(path56.join(this.dataRoot, bucket5, `${operationId}.json`));
       } catch (missing7) {
         if (missing7.code === "ENOENT") return void 0;
         throw missing7;
@@ -45525,8 +45639,8 @@ function selectedFiles(input) {
   return { files, reference };
 }
 async function canonicalStaging(directory2) {
-  requireMatch4(typeof directory2 === "string" && path56.isAbsolute(directory2), "unsafe-staging");
-  const root = path56.resolve(directory2);
+  requireMatch4(typeof directory2 === "string" && path57.isAbsolute(directory2), "unsafe-staging");
+  const root = path57.resolve(directory2);
   try {
     const [stat4, canonical] = await Promise.all([lstat30(root), realpath24(root)]);
     requireMatch4(stat4.isDirectory() && !stat4.isSymbolicLink() && canonical === root, "unsafe-staging");
@@ -45593,8 +45707,8 @@ function addObject(objects, object6) {
 function newTree() {
   return { files: /* @__PURE__ */ new Map(), children: /* @__PURE__ */ new Map() };
 }
-function place(root, path63, id6) {
-  const segments = path63.split("/");
+function place(root, path64, id6) {
+  const segments = path64.split("/");
   const file = segments.pop();
   let current2 = root;
   for (const segment of segments) {
@@ -45653,7 +45767,7 @@ async function readOwner(authority, id6) {
   } catch (error2) {
     if (!hasCode(error2, "ENOENT")) throw error2;
     try {
-      await lstat30(path56.join(authority, ownerBucket, `${id6}.json`));
+      await lstat30(path57.join(authority, ownerBucket, `${id6}.json`));
     } catch (missing7) {
       if (hasCode(missing7, "ENOENT")) return void 0;
       throw missing7;
@@ -45703,14 +45817,14 @@ async function inspectLayout(directory2, plan) {
   }
   const known = /* @__PURE__ */ new Set();
   async function inspect(relative2) {
-    const entries3 = await readdir29(path56.join(directory2, relative2));
+    const entries3 = await readdir29(path57.join(directory2, relative2));
     requireMatch4(entries3.length <= allowedFiles.size + allowedDirectories.size, "candidate-layout-conflict");
     for (const entry2 of entries3) {
       const child = relative2 ? `${relative2}/${entry2}` : entry2;
       if (entry2.endsWith(".lock") || relative2.startsWith("objects/") && entry2.startsWith("tmp_obj_")) throw failure("candidate-busy");
       const directoryEntry = allowedDirectories.has(child);
       requireMatch4(directoryEntry || allowedFiles.has(child), "candidate-layout-conflict");
-      const stat4 = await lstat30(path56.join(directory2, child));
+      const stat4 = await lstat30(path57.join(directory2, child));
       if (relative2.startsWith("objects/") && stat4.isFile() && stat4.nlink > 1) throw failure("candidate-busy");
       requireMatch4(!stat4.isSymbolicLink() && (directoryEntry ? stat4.isDirectory() : stat4.isFile() && stat4.nlink === 1), "candidate-layout-conflict");
       known.add(child);
@@ -45719,11 +45833,11 @@ async function inspectLayout(directory2, plan) {
   }
   await inspect("");
   if (known.has("HEAD")) {
-    requireMatch4(await readFile19(path56.join(directory2, "HEAD"), "utf8") === "ref: refs/heads/candidate\n", "candidate-layout-conflict");
+    requireMatch4(await readFile19(path57.join(directory2, "HEAD"), "utf8") === "ref: refs/heads/candidate\n", "candidate-layout-conflict");
   }
-  if (known.has("config")) requireMatch4(trustedConfig(await readFile19(path56.join(directory2, "config"), "utf8")), "candidate-layout-conflict");
+  if (known.has("config")) requireMatch4(trustedConfig(await readFile19(path57.join(directory2, "config"), "utf8")), "candidate-layout-conflict");
   if (known.has(retainedRef)) {
-    requireMatch4(await readFile19(path56.join(directory2, retainedRef), "utf8") === `${plan.commit}
+    requireMatch4(await readFile19(path57.join(directory2, retainedRef), "utf8") === `${plan.commit}
 `, "candidate-ref-conflict");
   }
   return { pinned: known.has(retainedRef), initialized: ["HEAD", "config", "objects", "refs"].every((entry2) => known.has(entry2)) };
@@ -45763,7 +45877,7 @@ async function prepareTaskEvidenceCandidate(input) {
   const parent = await canonicalStaging(input.stagingDirectory);
   const authority = await canonicalStaging(input.authorityRoot);
   const id6 = digest33(Buffer.from(JSON.stringify([1, parent, reference.sha256])));
-  const directory2 = path56.join(parent, `captain-evidence-candidate-${id6.slice(0, 32)}`);
+  const directory2 = path57.join(parent, `captain-evidence-candidate-${id6.slice(0, 32)}`);
   const scope = { schemaVersion: 1, stagingDirectory: parent, candidateDirectory: directory2, manifestSha256: reference.sha256 };
   const owner = await claimOwner(authority, id6, scope);
   const plan = planObjects(files);
@@ -45784,7 +45898,7 @@ async function prepareTaskEvidenceCandidate(input) {
 init_task_evidence();
 import { createHash as createHash58 } from "node:crypto";
 import { lstat as lstat31, open as open11, realpath as realpath25 } from "node:fs/promises";
-import path57 from "node:path";
+import path58 from "node:path";
 var maxBlobBytes2 = 9e6;
 var maxFiles3 = 32;
 var samePath19 = (left, right) => process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
@@ -45792,7 +45906,7 @@ async function readCapture(root, source) {
   const { sourcePath: sourcePath2, byteLength, sha256: sha25613 } = source;
   let filename = root;
   for (const name2 of sourcePath2.split("/")) {
-    filename = path57.join(filename, name2);
+    filename = path58.join(filename, name2);
     if ((await lstat31(filename)).isSymbolicLink()) throw new Error("Evidence selection crosses a link or reparse point");
   }
   if (!samePath19(await realpath25(filename), filename)) throw new Error("Evidence selection crosses a link or reparse point");
@@ -45833,13 +45947,13 @@ async function readTaskEvidenceCapture(worktree, policy, selection) {
   }
   if (!selection.length) return [];
   const root = await realpath25(worktree);
-  if (!samePath19(root, path57.resolve(worktree)) || (await lstat31(worktree)).isSymbolicLink()) {
+  if (!samePath19(root, path58.resolve(worktree)) || (await lstat31(worktree)).isSymbolicLink()) {
     throw new Error("Evidence worktree is a link or reparse point");
   }
   const artifacts = [];
   for (const file of selection) {
-    const { path: path63, mediaType, encoding, visibility, required: required2 } = file;
-    artifacts.push({ path: path63, mediaType, encoding, visibility, required: required2, bytes: await readCapture(root, file) });
+    const { path: path64, mediaType, encoding, visibility, required: required2 } = file;
+    artifacts.push({ path: path64, mediaType, encoding, visibility, required: required2, bytes: await readCapture(root, file) });
   }
   return artifacts;
 }
@@ -45848,7 +45962,7 @@ async function readTaskEvidenceCapture(worktree, policy, selection) {
 init_intent_display();
 init_repository_native_policy();
 import { createHash as createHash59 } from "node:crypto";
-import path58 from "node:path";
+import path59 from "node:path";
 init_task_evidence();
 var oidPattern5 = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 var sha256Pattern = /^[0-9a-f]{64}$/;
@@ -45868,8 +45982,8 @@ function objectId5(value) {
   return exact2(oidPattern5, value) && /[1-9a-f]/.test(value);
 }
 function samePath20(left, right) {
-  if (!path58.isAbsolute(left) || !path58.isAbsolute(right)) return false;
-  const names2 = [path58.resolve(left), path58.resolve(right)];
+  if (!path59.isAbsolute(left) || !path59.isAbsolute(right)) return false;
+  const names2 = [path59.resolve(left), path59.resolve(right)];
   return process.platform === "win32" ? names2[0].toLowerCase() === names2[1].toLowerCase() : names2[0] === names2[1];
 }
 function headRef2(value) {
@@ -46025,7 +46139,7 @@ init_authority();
 init_task_evidence();
 import { createHash as createHash60, randomBytes as randomBytes8 } from "node:crypto";
 import { lstat as lstat32 } from "node:fs/promises";
-import path59 from "node:path";
+import path60 from "node:path";
 var stagedBucket = "task-evidence-custody-staged";
 var attemptBucket2 = "task-evidence-custody-attempts";
 var receiptBucket = "task-evidence-custody-receipts";
@@ -46044,8 +46158,8 @@ function recordHash2(value) {
 function retaining(state, reason, previousReceipt) {
   return { state, retainOriginal: true, ...reason ? { reason } : {}, ...previousReceipt ? { previousReceipt } : {} };
 }
-function goodPath(path63) {
-  return typeof path63 === "string" && path63 === path63.trim() && !/[\\:%\u0000-\u001f\u007f]/.test(path63) && path63.split("/").every((segment) => segment && segment.toLowerCase() !== ".git" && !/[. ]$/.test(segment));
+function goodPath(path64) {
+  return typeof path64 === "string" && path64 === path64.trim() && !/[\\:%\u0000-\u001f\u007f]/.test(path64) && path64.split("/").every((segment) => segment && segment.toLowerCase() !== ".git" && !/[. ]$/.test(segment));
 }
 function goodSelection(selection) {
   const { repository, visibility, commit: commit2, selectedPaths: selectedPaths2 } = selection;
@@ -46065,15 +46179,15 @@ function makePlan(operationId, manifest, selection) {
   }
   const artifacts = [];
   let size = 0;
-  for (const path63 of paths) {
-    const artifact = descriptors.get(path63);
+  for (const path64 of paths) {
+    const artifact = descriptors.get(path64);
     if (!artifact) return "invalid-selection";
     if (artifact.visibility === "local-only" || destination.visibility === "public" && artifact.visibility !== "public-safe") {
       return "artifact-visibility-denied";
     }
     size += artifact.bytes;
     if (!Number.isSafeInteger(size)) return "budget-exceeded";
-    artifacts.push({ path: path63, sha256: artifact.sha256, bytes: artifact.bytes });
+    artifacts.push({ path: path64, sha256: artifact.sha256, bytes: artifact.bytes });
   }
   const exactSelection2 = { ...destination, selectedPaths: [...paths] };
   const scopeSha256 = recordHash2({ schemaVersion: 1, operationId, manifestSha256: recordHash2(manifest), selection: exactSelection2 });
@@ -46090,7 +46204,7 @@ async function signed2(root, bucket6, id6) {
   } catch (error2) {
     if (error2.code !== "ENOENT") throw error2;
     try {
-      await lstat32(path59.join(root, bucket6, `${id6}.json`));
+      await lstat32(path60.join(root, bucket6, `${id6}.json`));
     } catch (missing7) {
       if (missing7.code === "ENOENT") return void 0;
       throw missing7;
@@ -46243,7 +46357,7 @@ import { execFile as execFile8 } from "node:child_process";
 import { createHash as createHash61 } from "node:crypto";
 import { mkdtemp as mkdtemp8, realpath as realpath26, rm as rm7 } from "node:fs/promises";
 import { tmpdir as tmpdir5 } from "node:os";
-import path60 from "node:path";
+import path61 from "node:path";
 import { setTimeout as delay5 } from "node:timers/promises";
 import { promisify as promisify8 } from "node:util";
 init_workspace();
@@ -46343,12 +46457,12 @@ function validateTree2(input, maxBytes2, commit2) {
   let remaining = maxBytes2;
   for (const entry2 of input) {
     const row = jsonObject(entry2, "tree-mismatch");
-    const { path: path63, mode, type, sha: sha3, size } = row;
-    requireMatch6(evidencePath(path63) && !paths.has(path63.toLowerCase()) && objectId6(sha3) && sha3.length === commit2.length, "tree-mismatch");
-    paths.add(path63.toLowerCase());
+    const { path: path64, mode, type, sha: sha3, size } = row;
+    requireMatch6(evidencePath(path64) && !paths.has(path64.toLowerCase()) && objectId6(sha3) && sha3.length === commit2.length, "tree-mismatch");
+    paths.add(path64.toLowerCase());
     if (type === "tree") {
       requireMatch6(mode === "040000", "tree-mismatch");
-      directories.add(path63);
+      directories.add(path64);
     } else {
       requireMatch6(
         type === "blob" && mode === "100644" && typeof size === "number" && Number.isSafeInteger(size) && size >= 0,
@@ -46356,7 +46470,7 @@ function validateTree2(input, maxBytes2, commit2) {
       );
       requireMatch6(size <= maxBlobBytes3 && size <= remaining, "budget-exceeded");
       remaining -= size;
-      files.push({ path: path63, mode, type, sha: sha3, size });
+      files.push({ path: path64, mode, type, sha: sha3, size });
     }
   }
   const usedDirectories = /* @__PURE__ */ new Set();
@@ -46421,8 +46535,8 @@ async function inspectLocal(directory2, commit2, maxBytes2) {
   const files = validateTree2(decoded.slice(0, -1).split("\0").map((line) => {
     const parsed = row.exec(line);
     requireMatch6(parsed, "tree-mismatch");
-    const [, mode, type, sha3, size, path63] = parsed;
-    return { path: path63, mode, type, sha: sha3, size: size === "-" ? void 0 : Number(size) };
+    const [, mode, type, sha3, size, path64] = parsed;
+    return { path: path64, mode, type, sha: sha3, size: size === "-" ? void 0 : Number(size) };
   }), maxBytes2, commit2);
   const entries3 = [];
   for (const row2 of files) {
@@ -46433,7 +46547,7 @@ async function inspectLocal(directory2, commit2, maxBytes2) {
 }
 function createGitHubEvidencePublicationTransport(input, dependencies = {}) {
   const { repository: { id: id6, fullName }, commit: commit2, candidateDirectory, origin: origin2, ref, visibility, maxBytes: maxBytes2 } = input;
-  requireMatch6(Number.isSafeInteger(id6) && id6 > 0 && exactText3(name, fullName) && !/\/\.{1,2}$/.test(fullName) && objectId6(commit2) && exactText3(evidenceRef2, ref) && (visibility === "private" || visibility === "public") && origin2 === `https://github.com/${fullName}.git` && path60.isAbsolute(candidateDirectory) && Number.isSafeInteger(maxBytes2) && maxBytes2 > 0, "scope-mismatch");
+  requireMatch6(Number.isSafeInteger(id6) && id6 > 0 && exactText3(name, fullName) && !/\/\.{1,2}$/.test(fullName) && objectId6(commit2) && exactText3(evidenceRef2, ref) && (visibility === "private" || visibility === "public") && origin2 === `https://github.com/${fullName}.git` && path61.isAbsolute(candidateDirectory) && Number.isSafeInteger(maxBytes2) && maxBytes2 > 0, "scope-mismatch");
   const repository = { id: id6, fullName };
   const invoke3 = dependencies.invoke ?? gh;
   const push = dependencies.push ?? gitForGitHub;
@@ -46485,7 +46599,7 @@ function createGitHubEvidencePublicationTransport(input, dependencies = {}) {
       const candidate = await realpath26(candidateDirectory);
       await inspectLocal(candidate, commit2, maxBytes2);
       const parent = await realpath26(tmpdir5());
-      const isolated = await mkdtemp8(path60.join(parent, "captain-evidence-push-"));
+      const isolated = await mkdtemp8(path61.join(parent, "captain-evidence-push-"));
       try {
         await git(["init", "--quiet", "--bare", "--template=", `--object-format=${commit2.length === 40 ? "sha1" : "sha256"}`], isolated);
         await git(["config", "--local", "http.followRedirects", "false"], isolated);
@@ -46511,7 +46625,7 @@ function createGitHubEvidencePublicationTransport(input, dependencies = {}) {
           requireMatch6(false, "push-indeterminate");
         }
       } finally {
-        if (path60.dirname(isolated) === parent && path60.basename(isolated).startsWith("captain-evidence-push-")) {
+        if (path61.dirname(isolated) === parent && path61.basename(isolated).startsWith("captain-evidence-push-")) {
           await rm7(isolated, { recursive: true });
         }
       }
@@ -46644,7 +46758,7 @@ function createTaskEvidenceBindings(dataRoot, store, dependencies = {}) {
       if (!policy?.evidence) return { state: "local-only", retain_original: true };
       const origin2 = projectCaptainEvidenceAttempt(run, selection.receiptIndex, "1");
       const task2 = taskBudgetKey(run);
-      const files = selection.captures.map(({ path: path63, sourcePath: sourcePath2, sha256: sha25613, byteLength, mediaType, encoding, visibility, required: required2 }) => ({ path: path63, sourcePath: sourcePath2, sha256: sha25613, byteLength, mediaType, encoding, visibility, required: required2 })).sort((left, right) => left.path < right.path ? -1 : left.path === right.path ? 0 : 1);
+      const files = selection.captures.map(({ path: path64, sourcePath: sourcePath2, sha256: sha25613, byteLength, mediaType, encoding, visibility, required: required2 }) => ({ path: path64, sourcePath: sourcePath2, sha256: sha25613, byteLength, mediaType, encoding, visibility, required: required2 })).sort((left, right) => left.path < right.path ? -1 : left.path === right.path ? 0 : 1);
       const stageId = hash12({
         task: task2,
         attempt: origin2.binding.attemptId,
@@ -46737,14 +46851,14 @@ function createTaskEvidenceBindings(dataRoot, store, dependencies = {}) {
         }
       }
       if (plan.schemaVersion !== 1 || plan.stageId !== stageId || plan.task !== task2 || plan.visibility !== policy.visibility || plan.targetRef !== policy.targetRef || plan.manifest.binding.attemptId !== origin2.binding.attemptId || plan.manifest.binding.runId !== run.runId) throw new Error("Signed evidence staging plan does not match the proof selection");
-      const publication = { schemaVersion: 1, artifacts: plan.manifest.artifacts.map(({ path: path63, sha256: sha25613, bytes: bytes2 }) => ({ path: path63, sha256: sha25613, bytes: bytes2 })) };
+      const publication = { schemaVersion: 1, artifacts: plan.manifest.artifacts.map(({ path: path64, sha256: sha25613, bytes: bytes2 }) => ({ path: path64, sha256: sha25613, bytes: bytes2 })) };
       const bytes = gitEvidenceManifestBytes(publication).byteLength + publication.artifacts.reduce((total, item) => total + item.bytes, 0);
       if (bytes > policy.evidence.maxSelectedBytes) return { state: "blocked", reason: "selection_byte_budget", retain_original: true };
       const budget2 = await reserveTaskEvidenceBytes(dataRoot, { task: task2, selection: stageId, bytes, limit: policy.evidence.maxRetainedBytes });
       if (budget2.state === "blocked") {
         return { state: "blocked", reason: budget2.reason, retained_bytes: budget2.retainedBytes, retain_original: true };
       }
-      const stagingDirectory = path61.join(dataRoot, "evidence-git");
+      const stagingDirectory = path62.join(dataRoot, "evidence-git");
       await mkdir14(stagingDirectory, { recursive: true, mode: 448 });
       const candidate = await prepareTaskEvidenceCandidate({
         authorityRoot: dataRoot,
@@ -46821,9 +46935,9 @@ function createTaskEvidenceBindings(dataRoot, store, dependencies = {}) {
         async authorize(scope) {
           return await verify() ? { id: first.id, scopeSha256: scope.scopeSha256 } : void 0;
         },
-        async readOriginal(path63) {
+        async readOriginal(path64) {
           localCandidate ??= transport2.inspectCandidate(reference.commit, staged.bytes);
-          const entry2 = (await localCandidate).entries.find((item) => item.path === path63);
+          const entry2 = (await localCandidate).entries.find((item) => item.path === path64);
           if (!entry2) throw new Error("Staged evidence artifact is unavailable");
           return entry2.bytes;
         },
@@ -46978,7 +47092,7 @@ var manifestSchema3 = external_exports.object({ schemaVersion: external_exports.
 })).min(1).max(33) });
 var sha25612 = (bytes) => createHash63("sha256").update(bytes).digest("hex");
 var sameRepository10 = (a, b) => a.id === b.id && a.fullName === b.fullName;
-var blocked3 = (reason, path63) => ({ state: "blocked", reason, ...path63 === void 0 ? {} : { path: path63 } });
+var blocked3 = (reason, path64) => ({ state: "blocked", reason, ...path64 === void 0 ? {} : { path: path64 } });
 var parse3 = (bytes) => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 async function recoverTaskEvidence(input, reader) {
   const { reference, ref, visibility, maxBytes: maxBytes2 } = input;
@@ -47289,17 +47403,17 @@ async function captainIssueIntent(store, { session_id, turn_id, project_root, pr
   const references = { ...plan_reference ? { planReference: plan_reference } : {}, ...external_task_ref ? { externalTaskReference: external_task_ref } : {} };
   const issued = await store.issueIdempotentIntent({ sessionId: session_id, turnId: turn_id, projectRoot: project_root, prompt, taskId: task_id, taskTitle: safeTaskTitle(task_title), milestone: safeTaskTitle(milestone), resumeOf: resume_of, targetBranch: target_branch, ...hosted_base ? { hostedBase: hosted_base } : {}, action: action3, requestKind: request_kind, sourceRequestId: source_request_id, ...references, ...source ? { adapterPrompt } : {} }, async () => {
     if (!resume_of && task_id && action3 !== "start") {
-      const commonGitDir2 = path62.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
-      const selected2 = (await store.doctor(commonGitDir2)).activeRuns.filter((run) => run.taskId === task_id && path62.resolve(run.projectRoot) === path62.resolve(project_root));
+      const commonGitDir2 = path63.resolve(await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
+      const selected2 = (await store.doctor(commonGitDir2)).activeRuns.filter((run) => run.taskId === task_id && path63.resolve(run.projectRoot) === path63.resolve(project_root));
       const candidates = await Promise.all(selected2.map((run) => store.status(run.intentId)));
-      const matching = candidates.filter((run) => (run.status !== "green" || isPendingPlanReview(run)) && run.taskId === task_id && path62.resolve(run.projectRoot) === path62.resolve(project_root));
+      const matching = candidates.filter((run) => (run.status !== "green" || isPendingPlanReview(run)) && run.taskId === task_id && path63.resolve(run.projectRoot) === path63.resolve(project_root));
       if (matching.length > 1) throw new Error("task resume is ambiguous; supply resume_of for the intended run");
       resume_of = matching[0]?.intentId;
     }
     if (action3 === "resume" && !resume_of) throw new Error("no unfinished run found; supply task_id or resume_of");
     if (resume_of) {
       const run = await store.status(resume_of);
-      if (run.status === "green" && !isPendingPlanReview(run) || path62.resolve(run.projectRoot) !== path62.resolve(project_root)) throw new Error("resume target is completed or belongs to a different project");
+      if (run.status === "green" && !isPendingPlanReview(run) || path63.resolve(run.projectRoot) !== path63.resolve(project_root)) throw new Error("resume target is completed or belongs to a different project");
       if (task_id && run.taskId !== task_id) throw new Error("resume task_id conflicts with the existing run");
       if (external_task_ref) {
         const previousSelector = (await store.intentRecord(run.intentId))?.externalTaskReference;
@@ -47343,14 +47457,14 @@ async function captainIssueIntent(store, { session_id, turn_id, project_root, pr
       targetOid = await git(["rev-parse", "--verify", `refs/heads/${target_branch}^{commit}`], project_root);
       await repositoryIdentity(project_root, target_branch, targetOid);
     }
-    const commonGitDir = task_id && !resume_of ? path62.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root)) : void 0;
+    const commonGitDir = task_id && !resume_of ? path63.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root)) : void 0;
     const intentId2 = commonGitDir && task_id ? scopedTaskIntentId(commonGitDir, task_id, target_branch) : `intent-${randomUUID15()}`;
     const selected = {
       intentId: intentId2,
       issuedAt: source?.recordedAt ?? (/* @__PURE__ */ new Date()).toISOString(),
       sessionId: session_id,
       turnId: turn_id,
-      projectRoot: path62.resolve(project_root),
+      projectRoot: path63.resolve(project_root),
       prompt,
       ...task_id ? { taskId: task_id } : {},
       ...resume_of ? { resumeOf: resume_of } : newIntentDisplay(intentId2, task_id, task_title, milestone),
@@ -47369,14 +47483,14 @@ async function captainIssueIntent(store, { session_id, turn_id, project_root, pr
       next_action: issued.consumed ? "Resume the existing task through its signed handoff when ownership allows." : "The initial Begin belongs to the recorded owner. Continue its original request or establish an authorized handoff."
     };
   }
-  const prior = resume_of ? await store.status(resume_of) : void 0;
-  await store.recordUserRequest({ projectRoot: issued.projectRoot, sessionId: issued.sessionId, turnId: issued.turnId, prompt: issued.prompt, source: source ? "UserPromptSubmit" : "client-adapter", sourceRecordedAt: source?.recordedAt ?? issued.issuedAt, sourceIntentId: intentId, intentId: resume_of ?? intentId, taskId: prior?.taskId ?? task_id, targetBranch: prior?.targetBranch ?? issued.targetBranch, requestKind: request_kind });
+  const prior2 = resume_of ? await store.status(resume_of) : void 0;
+  await store.recordUserRequest({ projectRoot: issued.projectRoot, sessionId: issued.sessionId, turnId: issued.turnId, prompt: issued.prompt, source: source ? "UserPromptSubmit" : "client-adapter", sourceRecordedAt: source?.recordedAt ?? issued.issuedAt, sourceIntentId: intentId, intentId: resume_of ?? intentId, taskId: prior2?.taskId ?? task_id, targetBranch: prior2?.targetBranch ?? issued.targetBranch, requestKind: request_kind });
   const user_request = await store.userRequests({ projectRoot: issued.projectRoot, intentId: resume_of ?? intentId });
   await store.recordUserAuthorization({ projectRoot: project_root, sessionId: session_id, turnId: turn_id, prompt, intentId: resume_of ?? intentId, taskId: task_id, source: "client-adapter" });
   const displayed = resume_of ? await store.intentRecord?.(resume_of) : issued;
   return {
     intent_id: intentId,
-    intent: formatIntentDisplay(displayed ?? { intentId: resume_of ?? intentId, projectRoot: issued.projectRoot, taskId: prior?.taskId }),
+    intent: formatIntentDisplay(displayed ?? { intentId: resume_of ?? intentId, projectRoot: issued.projectRoot, taskId: prior2?.taskId }),
     user_request,
     ...lineagePlanPath && !resume_of ? { plan_paths: [lineagePlanPath] } : {},
     ...resume_of ? { resume_instruction: `Call captain_resume_implementation with resume_intent_id=${intentId}.` } : { begin_instruction: `Call captain_begin_implementation with intent_id=${intentId}.` }
@@ -47619,7 +47733,7 @@ async function captainAbortMerge(store, { intent_id }, dependencies = mergeDepen
 async function startCaptainMcp(dispatchHost) {
   const loadedAt = (/* @__PURE__ */ new Date()).toISOString();
   const entrySha256 = "sha256:" + createHash64("sha256").update(readFileSync(fileURLToPath3(import.meta.url))).digest("hex");
-  const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path62.join(process.env.CODEX_HOME || path62.join(os8.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
+  const dataRoot = process.env.CAPTAIN_PLUGIN_DATA || process.env.CODEX_PLUGIN_DATA || process.env.PLUGIN_DATA || path63.join(process.env.CODEX_HOME || path63.join(os8.homedir(), ".codex"), "plugins", "data", "captain-sdlc-personal");
   const operatorDiagnostics = process.env.CAPTAIN_DIAGNOSTIC_SCOPE === "operator";
   const checkpointMetrics = createCheckpointObserver(process.env.CAPTAIN_METRICS_CONFIG, dataRoot);
   const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
@@ -47630,7 +47744,7 @@ async function startCaptainMcp(dispatchHost) {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.27.1" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.28.0" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -47650,7 +47764,7 @@ async function startCaptainMcp(dispatchHost) {
       ...fingerprints,
       pid: process.pid,
       loadedAt,
-      ...include_local_paths ? { root, authorityRoot: path62.resolve(dataRoot) } : {}
+      ...include_local_paths ? { root, authorityRoot: path63.resolve(dataRoot) } : {}
     };
   }));
   server.registerTool("captain_runtime_task_compatibility", {
@@ -47658,9 +47772,9 @@ async function startCaptainMcp(dispatchHost) {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { intent_id: external_exports.string().regex(/^[A-Za-z0-9_-]+$/), project_root: external_exports.string().min(1) }
   }, async ({ intent_id, project_root }) => guarded(async () => {
-    const actual = path62.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
+    const actual = path63.resolve(await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], project_root));
     const run = await store.readRuntimeCompatibleRun(intent_id);
-    const expected = path62.resolve(run.commonGitDir);
+    const expected = path63.resolve(run.commonGitDir);
     const matches2 = process.platform === "win32" ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
     if (!matches2) throw new Error("Signed task belongs to a different repository");
     return {
@@ -47972,7 +48086,7 @@ async function startCaptainMcp(dispatchHost) {
   }, async (args) => guarded(async () => {
     const run = await store.readHistoricalRun(args.intent_id);
     const common2 = await git(["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], args.checkout);
-    const sameRepository11 = process.platform === "win32" ? path62.resolve(common2).toLowerCase() === path62.resolve(run.commonGitDir).toLowerCase() : path62.resolve(common2) === path62.resolve(run.commonGitDir);
+    const sameRepository11 = process.platform === "win32" ? path63.resolve(common2).toLowerCase() === path63.resolve(run.commonGitDir).toLowerCase() : path63.resolve(common2) === path63.resolve(run.commonGitDir);
     if (!sameRepository11) throw new Error("Evidence attempt belongs to another local Git repository");
     return projectCaptainEvidenceAttempt(run, args.receipt_index, "1");
   }));
@@ -48417,19 +48531,40 @@ async function startCaptainMcp(dispatchHost) {
       ...recovery ? { commit_recovery: recovery } : {}
     };
   }));
-  const receiver = dispatchHost && "grant" in dispatchHost ? await connectDispatchReceiver(dataRoot, store, dispatchHost) : void 0;
+  let receiver;
   server.registerTool("captain_dispatch_status", {
     description: "Inspect a single signed dispatch request for its originating repository and session. No grant, claim or action is created.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { project_root: external_exports.string().min(1), session_id: external_exports.string().min(1), request_id: external_exports.string().regex(/^[a-f0-9]{64}$/) }
-  }, async (query) => guarded(() => receiver ? receiver.status(query) : dispatchStatus(dataRoot, store, query)));
-  const admissions = receiver ?? (dispatchHost && "resolve" in dispatchHost ? await observeDispatchRequests(dataRoot, dispatchHost) : void 0);
-  if (admissions) server.server.onclose = () => {
-    void admissions.close();
-  };
+  }, async (query) => guarded(async () => receiver ? (await receiver).status(query) : dispatchStatus(dataRoot, store, query)));
+  if (dispatchHost) {
+    const abort = new AbortController();
+    let admissions;
+    const close = () => {
+      if (abort.signal.aborted) return;
+      abort.abort();
+      process.stdin.off("end", close);
+      process.stdin.off("close", close);
+      void admissions?.then((observer) => observer.close(), () => void 0);
+    };
+    process.stdin.once("end", close);
+    process.stdin.once("close", close);
+    server.server.onclose = close;
+    server.server.oninitialized = () => {
+      if (admissions || abort.signal.aborted || !server.server.getClientVersion()) return;
+      if ("grant" in dispatchHost) {
+        receiver = connectDispatchReceiver(dataRoot, store, dispatchHost, abort.signal);
+        admissions = receiver;
+      } else admissions = observeDispatchRequests(dataRoot, dispatchHost);
+      void admissions.catch((error2) => {
+        close();
+        dispatchHost.onError?.(error2);
+      });
+    };
+  }
   await server.connect(new StdioServerTransport());
 }
-if (process.argv[1] && path62.resolve(process.argv[1]) === fileURLToPath3(import.meta.url)) await startCaptainMcp();
+if (process.argv[1] && path63.resolve(process.argv[1]) === fileURLToPath3(import.meta.url)) await startCaptainMcp();
 export {
   captainAbortMerge,
   captainBegin,

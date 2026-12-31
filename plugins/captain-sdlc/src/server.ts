@@ -547,7 +547,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.27.1" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.28.0" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -1096,14 +1096,36 @@ server.registerTool("captain_status", { description: "Return the task display na
     effective_gates: effectiveGateDisclosure(run), local_checkpoint: await store.checkpointProjection(run),
     ...(recovery ? { commit_recovery: recovery } : {}) };
 }));
-const receiver = dispatchHost && "grant" in dispatchHost ? await connectDispatchReceiver(dataRoot, store, dispatchHost) : undefined;
+let receiver: ReturnType<typeof connectDispatchReceiver> | undefined;
 server.registerTool("captain_dispatch_status", {
   description: "Inspect a single signed dispatch request for its originating repository and session. No grant, claim or action is created.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: { project_root: z.string().min(1), session_id: z.string().min(1), request_id: z.string().regex(/^[a-f0-9]{64}$/) },
-}, async query => guarded(() => receiver ? receiver.status(query) : dispatchStatus(dataRoot, store, query)));
-const admissions = receiver ?? (dispatchHost && "resolve" in dispatchHost ? await observeDispatchRequests(dataRoot, dispatchHost) : undefined);
-if (admissions) server.server.onclose = () => { void admissions.close(); };
+}, async query => guarded(async () => receiver ? (await receiver).status(query) : dispatchStatus(dataRoot, store, query)));
+if (dispatchHost) {
+  const abort = new AbortController();
+  let admissions: Promise<{ close(): Promise<void> }> | undefined;
+  const close = () => {
+    if (abort.signal.aborted) return;
+    abort.abort();
+    process.stdin.off("end", close);
+    process.stdin.off("close", close);
+    void admissions?.then(observer => observer.close(), () => undefined);
+  };
+  // The stdio transport does not close the server on EOF. Start only after
+  // initialization so a disconnect can also interrupt the first queued scan.
+  process.stdin.once("end", close);
+  process.stdin.once("close", close);
+  server.server.onclose = close;
+  server.server.oninitialized = () => {
+    if (admissions || abort.signal.aborted || !server.server.getClientVersion()) return;
+    if ("grant" in dispatchHost) {
+      receiver = connectDispatchReceiver(dataRoot, store, dispatchHost, abort.signal);
+      admissions = receiver;
+    } else admissions = observeDispatchRequests(dataRoot, dispatchHost);
+    void admissions.catch(error => { close(); dispatchHost.onError?.(error); });
+  };
+}
 await server.connect(new StdioServerTransport());
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await startCaptainMcp();
