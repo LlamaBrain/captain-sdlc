@@ -61,6 +61,10 @@ export type UserRequestStatus = {
     reason?: string;
     guidance: string;
 };
+export declare function dispatchLine(prompt: string): string;
+export declare function steersExistingWork(prompt: string): boolean;
+export declare function requestedTaskName(prompt: string): string | undefined;
+export declare function requestsAdditionalWork(prompt: string): boolean;
 export declare function requestsTaskContinuation(prompt: string): boolean;
 /** Persist original user evidence. The caller authenticates task ownership and resume links. */
 export declare function recordUserRequest(data: string, input: UserRequestInput): Promise<UserRequestReceipt>;

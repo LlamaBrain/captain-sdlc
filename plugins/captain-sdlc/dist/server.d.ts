@@ -1,3 +1,5 @@
+import { connectDispatchReceiver, type ReceiverConnection } from "./dispatch-receiver.js";
+export { connectDispatchReceiver };
 import { type HostedBase } from "./workspace.js";
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
 import { z } from "zod";
@@ -5,6 +7,7 @@ import { LifecycleStore, checkpointStatus, type ExternalTaskReference, type Hitl
 import { git } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, loadPolicy, prepareMerge, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity } from "./workspace.js";
 import type { IssueIdentity } from "./task-association.js";
+import { type DispatchHost } from "./dispatch-admission.js";
 export declare const taskIdSchema: z.ZodString;
 export type CaptainBeginStage = "reservation" | "lease-acquired" | "worktree-created" | "run" | "permit" | "active";
 export type ClientOwnerArgs = {
@@ -632,4 +635,4 @@ export declare function captainPrepareMerge(store: LifecycleStore, { intent_id, 
 export declare function captainAbortMerge(store: LifecycleStore, { intent_id }: {
     intent_id: string;
 }, dependencies?: CaptainMergeDependencies): Promise<Run>;
-export declare function startCaptainMcp(): Promise<void>;
+export declare function startCaptainMcp(dispatchHost?: DispatchHost | ReceiverConnection): Promise<void>;

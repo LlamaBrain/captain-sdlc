@@ -99,6 +99,39 @@ function soleOperation(lines) {
 const baseOperation = (value) => value.toLowerCase().replace(/committing$/, "commit").replace(/merging$/, "merge").replace(/pushing$/, "push").replace(/publishing$/, "publish");
 const discussion = /^(?:if\b|when i (?:say|ask)\b|one idea\b|it (?:would|could|might)\b|explain\b|what\b|why\b|should\b|for discussion\b|hypothetically\b)/i;
 const cleanLine = (line) => line.trim().replace(/^(?:[-*+]\s+|[0-9]+[.)]\s+)/, "");
+export function dispatchLine(prompt) {
+    return cleanLine(prompt).replace(/[.!?]+$/, "").trim();
+}
+// This only suspends or routes proposals. Scope and consent still come from
+// the authenticated assignment. Preserve nouns such as "a stop button".
+export function steersExistingWork(prompt) {
+    const text = prompt.split(/\r?\n/).map(dispatchLine).join("\n").replace(/"[^"]*"|“[^”]*”/g, "quoted").replace(/[’‘]/g, "'");
+    return /(?:^|[.!?,:;\n]\s*|\b(?:and|but|then)\s+)(?:(?:please|just|now|actually|i|can you|could you|would you)\s+)*(?:actually|stop|cancel|withdraw|revoke|do not|don't|pause|redirect|correction|correct|never\s*mind|forget it|scratch that|fix it|change that|update it)\b/i.test(text) ||
+        /\b(?:instead|rather than|do not|don't)\b/i.test(text) ||
+        /\b(?:this|that|same|previous|current|earlier)\s+(?:change|patch|task|fix|work|request|implementation)\b/i.test(text) ||
+        /\b(?:in|on|of|to|for|from|with)\s+(?:this|that)\s+\w+/i.test(text) ||
+        /\bthe linked\s+(?!list\b)/i.test(text);
+}
+export function requestedTaskName(prompt) {
+    const line = dispatchLine(prompt);
+    const verb = direct.exec(line) ?? conditionalAction.exec(line);
+    if (!verb)
+        return;
+    return /^(?:an? |the )?([\w -]+)$/i.exec(line.slice(verb[0].length).trim())?.[1].toLowerCase();
+}
+// Intake triage only. Continuation, approval and operation restrictions retain
+// their existing task handling. An informational verb differs from a noun in scope.
+export function requestsAdditionalWork(prompt) {
+    const lines = objectiveCandidates(prompt).map(cleanLine).filter(Boolean);
+    if (lines.some(line => revocation.test(line) || operationRestriction.test(line) ||
+        continuation.test(line) || explicitApproval.test(line) || explicitAgain.test(line) ||
+        /^(?:(?:can|could|would) you\s+)?(?:please\s+)?do (?:that|it)[.!?]*$/i.test(line)))
+        return false;
+    return lines.some(line => {
+        const verb = direct.exec(line) ?? conditionalAction.exec(line);
+        return verb && !/\b(?:list|show|review)\s*$/i.test(verb[0]);
+    });
+}
 // A held session is context, not a request to resume on every conversational turn.
 export function requestsTaskContinuation(prompt) {
     const lines = objectiveCandidates(prompt).map(cleanLine).filter(Boolean);

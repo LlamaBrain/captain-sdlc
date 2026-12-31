@@ -231,6 +231,17 @@ test("installed hook and MCP enforce prepare and blocker-link boundaries", async
       assert.ok(captainCapability(prefix + tool.name), tool.name + " must have an explicit disposition");
     }
   }
+  const query = { project_root: run.projectRoot, session_id: "owner", request_id: "a".repeat(64) };
+  for (const prefix of ["mcp__captain_sdlc__", "tools.captain_sdlc__", "captain_sdlc__"]) {
+    const name = prefix + "captain_dispatch_status";
+    assert.equal(hook(name, query, "owner", "no-permit"), "allow");
+    assert.equal(hook(name, query, "foreign", "no-permit"), "deny");
+    for (const invalid of [
+      { ...query, project_root: plugin }, { ...query, extra: true },
+      { ...query, request_id: undefined }, { ...query, request_id: "short" },
+      { ...query, request_id: "A".repeat(64) },
+    ]) assert.equal(hook(name, invalid, "owner", "no-permit"), "deny");
+  }
   const request = { intent_id: run.intentId, session_id: "owner", package_root: packageRoot };
   assert.equal(hook("mcp__captain_sdlc__captain_prepare_dependencies", request, "foreign", "no-permit"), "deny");
   assert.equal(hook("mcp__lookalike__captain_prepare_dependencies", request, "owner", "no-permit"), "deny");

@@ -8,6 +8,7 @@ import { putAuthorizedOnceExact, readAuthorized, writeAuthorized } from "../dist
 import { recordUserAuthorizations, userAuthorizationStatus } from "../dist/user-authorization.js";
 import { recordUserRequest, requestsTaskContinuation, userRequestStatus } from "../dist/user-request.js";
 import { recordPromptSubmission } from "../dist/user-request-source.js";
+import { captureDispatchRequest } from "../dist/dispatch-admission.js";
 import { git } from "../dist/workspace.js";
 import { sessionStartup, latestRun } from "./authoritative-state.mjs";
 import { hooksEnabled } from "./hook-control.mjs";
@@ -32,11 +33,29 @@ async function captureSourceRecord(projectRoot) {
   const { source, supplementId } = await recordPromptSubmission(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
     prompt, source: "UserPromptSubmit",
     ...(requestKind === "goal" || requestKind === "instruction" ? { requestKind } : {}) });
+  let dispatch;
+  if (activeRun && !plannedTaskId && !explicitResumeOf && (supplementId || source.turnId !== activeRun.turnId) &&
+      prompt.trim() !== activeRun.objective?.trim()) {
+    const queued = await captureDispatchRequest(data, {
+      projectRoot, sourceId: source.id, sessionId: source.sessionId, turnId: source.turnId,
+      ...(supplementId ? { supplementId } : {}), activeIntentId: activeRun.intentId, runId: activeRun.runId,
+    });
+    if (queued) {
+      dispatch = "CAPTAIN DISPATCH REQUEST: " + queued +
+        "\nKeep the existing writer and its scope. The active supervisor should reconcile this signed request now with a connected authorized host. " +
+        "Start only independently authorized, disjoint work. If no host is available, keep this request pending for reconnect and report that state. This request grants no additional operation.";
+      if (!supplementId) {
+        emitContext(dispatch);
+        process.exit(0);
+      }
+    }
+  }
   if (supplementId) {
     await recordUserAuthorizations(data, { projectRoot, sessionId: input.session_id, turnId: input.turn_id,
       prompt, intentId: existingBinding?.intentId, taskId: existingBinding?.taskId, source: "UserPromptSubmit", supplementId });
     emitContext("CAPTAIN SUPPLEMENTAL INSTRUCTION: " + JSON.stringify({ source_request_id: source.id, supplement_id: supplementId })
-      + "\nPreserve the original task and honor any restrictions. New scope or additional approval requires a fresh turn.");
+      + "\nPreserve the original task and honor any restrictions. New scope or additional approval requires a fresh turn."
+      + (dispatch ? "\n" + dispatch : ""));
     process.exit(0);
   }
   requestSource = source;
