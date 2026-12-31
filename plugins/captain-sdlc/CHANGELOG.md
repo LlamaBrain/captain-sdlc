@@ -72,6 +72,7 @@
 
 ### Fixed
 
+- Keep the stopped compactor’s process ID reserved during the Windows recovery test so another process cannot claim it before the ownership check (v0.28.3).
 - Restore LF line endings in the tester handoff code and its regression tests so the committed change passes Git whitespace checks (v0.28.2).
 - Hold a fresh tester assignment if a duplicate arrives during verification or the host loses exclusive access before it can run the test (v0.28.1).
 - Prepare locked dependencies before Red in owned worktrees and make blocker links safe to retry (v0.15.3).

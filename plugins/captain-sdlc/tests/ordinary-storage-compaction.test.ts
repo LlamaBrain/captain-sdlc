@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { captureOrdinaryActivity, withOrdinaryStorageMutation } from "../src/storage-activity.js";
@@ -196,6 +197,38 @@ test("ordinary terminal compaction preserves approved evidence and keeps the dir
     assert.equal(await readFile(path.join(worktree, "authored.txt"), "utf8"), "retain exact dirty bytes");
   });
 
+// Windows can reuse the compactor PID for Git while the recovery command runs.
+// Hold the real process object until the PID-based ownership check has finished.
+async function withCompactorIdentity(pid: number, recover: () => Promise<void>) {
+  if (process.platform !== "win32") return recover();
+  const command = `$ErrorActionPreference='Stop'; $p=Get-Process -Id ${pid}
+    try { $null=$p.Handle; [Console]::WriteLine('H'); $null=[Console]::ReadLine() }
+    finally { $p.Dispose() }`;
+  const keeper = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command],
+    { windowsHide: true, timeout: 60_000 });
+  let error = "";
+  keeper.stderr.on("data", bytes => { error = (error + bytes.toString()).slice(-4000); });
+  const closed = once(keeper, "close");
+  const timer = new AbortController();
+  const failures: unknown[] = [];
+  try {
+    const [ready] = await Promise.race([once(keeper.stdout, "data"), closed,
+      delay(15_000, [], { signal: timer.signal, ref: false })]);
+    assert.equal(String(ready).trim(), "H", error || "compactor identity holder did not start");
+    await recover();
+    assert.equal(keeper.exitCode, null, "compactor identity holder ended during recovery");
+  } catch (cause) {
+    failures.push(cause);
+  } finally {
+    timer.abort();
+    keeper.stdin.end();
+    const [code, signal] = await closed;
+    if (code !== 0) failures.push(new Error(`compactor identity holder exited with ${signal ?? code}: ${error}`));
+  }
+  if (failures.length > 1) throw new AggregateError(failures, "Recovery and compactor identity holder both failed");
+  if (failures.length) throw failures[0];
+}
+
 test("unrelated create recovers a stopped ordinary compactor while preserving its active task reservation",
   { timeout: 120_000 }, async t => {
     const { project, worktree, authority, commonGitDir, registration } = await fixture(t);
@@ -237,7 +270,7 @@ test("unrelated create recovers a stopped ordinary compactor while preserving it
     worker.stderr.on("data", bytes => { stderr = (stderr + bytes.toString()).slice(-4000); });
     const exited = new Promise<void>((resolve, reject) => {
       worker.once("error", reject);
-      worker.once("exit", () => { stopped = true; resolve(); });
+      worker.once("close", () => { stopped = true; resolve(); });
     });
     try {
       for (let attempt = 0; attempt < 240 && !stopped; attempt++) {
@@ -246,14 +279,21 @@ test("unrelated create recovers a stopped ordinary compactor while preserving it
       }
       assert.equal(await readFile(marker, "utf8").catch(() => ""), "moved", stderr);
       assert.equal(stopped, false, stderr);
-      assert.equal(worker.kill("SIGKILL"), true);
-      await exited;
-      const result = await runStorageCommand(["create", "--project", project, "--task", "unrelated"]);
-      assert.match(JSON.stringify(result.compaction_recovery), /"recoveredBytes":5/);
-      assert.deepEqual(await captureOrdinaryActivity(authority, registration), previous);
-      assert.deepEqual(await new WorktreeCompaction(authority).pendingOperations(commonGitDir), []);
-      await assert.rejects(access(path.join(worktree, output, "test-1.bin")), { code: "ENOENT" });
-      assert.equal(await readFile(path.join(worktree, output, "test-2.bin"), "utf8"), "owned");
+      assert.ok(worker.pid);
+      const pid = worker.pid;
+      await withCompactorIdentity(pid, async () => {
+        await assert.rejects(withOrdinaryStorageMutation(authority, registration, "compaction",
+          async () => assert.fail("live compactor lost ownership")), /owner is active or cannot be verified stopped/);
+        assert.equal(worker.kill("SIGKILL"), true);
+        await exited;
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+        const result = await runStorageCommand(["create", "--project", project, "--task", "unrelated"]);
+        assert.match(JSON.stringify(result.compaction_recovery), /"recoveredBytes":5/);
+        assert.deepEqual(await captureOrdinaryActivity(authority, registration), previous);
+        assert.deepEqual(await new WorktreeCompaction(authority).pendingOperations(commonGitDir), []);
+        await assert.rejects(access(path.join(worktree, output, "test-1.bin")), { code: "ENOENT" });
+        assert.equal(await readFile(path.join(worktree, output, "test-2.bin"), "utf8"), "owned");
+      });
     } finally {
       if (!stopped) worker.kill("SIGKILL");
       await exited;
