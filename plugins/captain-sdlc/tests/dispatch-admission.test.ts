@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -436,4 +438,570 @@ test("the same provider cannot coalesce operations from distinct authority roots
     assert.equal(second.parts[0].state, "started");
   } finally { clearTimeout(timeout); release(); await first; }
   assert.equal(calls, 2);
+});
+
+test("repeated wake during a scan rechecks the same request, reporting each distinct refusal once", async t => {
+  const f = await occupied(t);
+  const { observeDispatchRequests } = await import("../src/dispatch-admission.js");
+  f.ask(f.prompt);
+  await f.authorize();
+  let checks = 0;
+  const errors: string[] = [];
+  const host: DispatchHost = {
+    ...f.host,
+    async resolve() { checks++; return "B"; },
+    subscribe(wake) { wake(); wake(); return () => {}; },
+    onError(error) { errors.push(String(error)); },
+  };
+  f.view.activeIntentId = f.intentId;
+  f.view.activeRunId = "changed";
+  const first = await observeDispatchRequests(f.data, host);
+  await first.close();
+  assert.ok(checks >= 2, "Each pending scan must inspect authenticated ownership again");
+  assert.deepEqual(errors, ["Error: Dispatch owner changed"]);
+  assert.equal(f.effects.size, 0);
+
+  checks = 0;
+  host.resolve = async () => { throw new Error(++checks === 1 ? "offline" : "other"); };
+  const second = await observeDispatchRequests(f.data, host);
+  await second.close();
+  assert.deepEqual(errors, ["Error: Dispatch owner changed", "Error: offline", "Error: other"]);
+  assert.equal(f.effects.size, 0);
+});
+
+test("same-turn and fresh-turn steering retain the current scope without creating a second writer", async t => {
+  const f = await occupied(t);
+  const authority = await f.held();
+  const messages = [
+    "Keep going", "Carry on", "Do that", "Approved", "I authorize it", "Perform the task again",
+    "Implement the linked receipt reader",
+  ];
+  const misdirected: string[] = [];
+  for (const [i, message] of messages.entries()) {
+    const supplement = f.ask(message);
+    assert.match(supplement, /CAPTAIN SUPPLEMENTAL INSTRUCTION/);
+    if (/CAPTAIN DISPATCH REQUEST/.test(supplement)) misdirected.push("supplement " + message);
+    const fresh = f.ask(message, "continue-" + i);
+    if (/CAPTAIN DISPATCH REQUEST/.test(fresh)) misdirected.push("fresh " + message);
+  }
+  assert.deepEqual(misdirected, []);
+  assert.deepEqual(await f.held(), authority);
+  assert.equal((await f.store.status(f.intentId)).revision, f.active.revision);
+});
+
+test("a linked list is a feature, while a list request remains informational", async t => {
+  const f = await occupied(t);
+  const before = await f.held();
+  for (const prompt of ["List the build failures", "Please show a list of the failures", "Review the list"])
+    assert.doesNotMatch(f.ask(prompt), /CAPTAIN DISPATCH REQUEST/);
+  const prompt = "Add a linked list for build failures";
+  assert.match(f.ask(prompt), /CAPTAIN DISPATCH REQUEST/);
+  assert.match(f.ask(prompt, "separate"), /CAPTAIN DISPATCH REQUEST/);
+  assert.equal((await readdir(path.join(f.data, "dispatch-requests"))).length, 2);
+  assert.equal((await readdir(path.join(f.data, "dispatch-admissions")).catch(() => [])).length, 0);
+  assert.equal((await readdir(path.join(f.data, "intents"))).length, 1);
+  assert.deepEqual(await f.held(), before);
+});
+
+async function queuedSteering(t: TestContext, sibling = false, before?: string, second?: string) {
+  const f = await occupied(t);
+  if (before) f.ask(before);
+  const lease = await f.held();
+  assert.equal(lease?.state, "held");
+  const { observeDispatchRequests, admitIndependentWork } = await import("../src/dispatch-admission.js");
+  const prompts = new Map([["B", f.prompt]]);
+  if (sibling) prompts.set("C", second ?? "Add a smoke test for the settings panel");
+  const offers: (typeof f.selector & { activeIntentId: string; runId: string; supplementId: string })[] = [];
+  // Independent, disposable fixture grants. Submitting the messages never grants assignment.
+  for (const [intentId, prompt] of prompts) {
+    const { projectRoot, sessionId, turnId } = f.selector;
+    await recordUserRequest(f.data, { projectRoot, sessionId, turnId, prompt, source: "UserPromptSubmit",
+      sourceIntentId: intentId, intentId });
+    const context = f.ask(prompt);
+    const supplementId = /CAPTAIN DISPATCH REQUEST: ([a-f0-9]{64})/.exec(context)?.[1];
+    assert.ok(supplementId);
+    offers.push({ ...f.selector, intentId, supplementId, activeIntentId: f.intentId, runId: f.active.runId });
+  }
+
+  const disclosed: string[] = [], claims: string[] = [], effects: string[] = [], errors: string[] = [];
+  f.view.freeSlots = 0;
+  f.view.remaining = prompts.size;
+  const host: DispatchHost = {
+    ...f.host,
+    async resolve(request) {
+      const offer = offers.find(item => item.supplementId === request.supplementId);
+      if (!offer) return;
+      disclosed.push(offer.intentId);
+      assert.equal(request.prompt, prompts.get(offer.intentId));
+      return offer.intentId;
+    },
+    async inspect(receipt) {
+      return { ...f.view, activeIntentId: f.intentId, activeRunId: f.active.runId,
+        parts: [{ id: "smoke", paths: ["tests/" + receipt.intentId + ".test.ts"] }] };
+    },
+    async reserveOnce(job, fence) {
+      await fence();
+      claims.push(job.intentId);
+      const result = await f.host.reserveOnce(job, fence);
+      effects.push(job.intentId);
+      return result;
+    },
+    onError(error) { errors.push(String(error)); },
+  };
+  const replace = async () => {
+    const observer = await observeDispatchRequests(f.data, host);
+    await observer.close();
+  };
+  await replace();
+  assert.deepEqual(errors, []);
+  assert.equal((await readdir(path.join(f.data, "dispatch-admissions"))).length, prompts.size);
+  assert.equal(claims.length, 0);
+  assert.equal(effects.length, 0);
+  disclosed.length = 0;
+  f.view.freeSlots = prompts.size;
+
+  const replay = async () => {
+    // A stale wake can bypass the observer and try the original selection directly.
+    for (const offer of offers) await admitIndependentWork(f.data, offer, host);
+    await replace();
+    assert.deepEqual(await f.held(), lease);
+    const active = await f.store.status(f.intentId);
+    assert.deepEqual([active.runId, active.revision, active.sessionId],
+      [f.active.runId, f.active.revision, f.active.sessionId]);
+    assert.equal((await readdir(path.join(f.data, "intents"))).length, 1);
+  };
+  return { f, host, replace, replay, disclosed, claims, effects, errors };
+}
+
+for (const [kind, amendment] of [
+  ["stop", "Cancel the build report smoke test."],
+  ["redirect", "Instead of the build report smoke test, check the release report."],
+  ["correction", "Correction: the smoke test should cover the release report, not the build report."],
+]) {
+  test("queued steering keeps a fresh-turn " + kind + " in force on duplicate delivery", async t => {
+    const { f, replace, replay, disclosed, claims, effects, errors } = await queuedSteering(t);
+    assert.doesNotMatch(f.ask(amendment, "later-turn"), /CAPTAIN DISPATCH REQUEST/);
+    f.ask(f.prompt);
+    await replace();
+    await replay();
+    assert.deepEqual({ disclosed, claims, effects, errors }, { disclosed: [], claims: [], effects: [], errors: [] });
+  });
+  test("queued steering prevents stale disclosure and work after a same-turn " + kind, async t => {
+    const trial = await queuedSteering(t);
+    const { f, replace, replay, disclosed, claims, effects, errors } = trial;
+    assert.match(f.ask(amendment), /CAPTAIN SUPPLEMENTAL INSTRUCTION/);
+    f.ask(f.prompt); // Duplicate original event cannot reverse the newer instruction.
+    await replace();
+    await replay();
+    assert.deepEqual({ disclosed, claims, effects, errors }, { disclosed: [], claims: [], effects: [], errors: [] });
+  });
+}
+
+test("queued steering stops the quoted proposal while an independent sibling remains eligible", async t => {
+  const { f, replace, replay, disclosed, claims, effects, errors } = await queuedSteering(t, true);
+  assert.match(f.ask('Cancel only this request: "' + f.prompt + '".'), /CAPTAIN SUPPLEMENTAL INSTRUCTION/);
+  await replace();
+  await replay();
+  assert.deepEqual({ disclosed: [...new Set(disclosed)], claims, effects, errors },
+    { disclosed: ["C"], claims: ["C"], effects: ["C"], errors: [] });
+});
+
+test("queued steering holds both plausible targets when the later instruction is ambiguous", async t => {
+  const { f, replace, replay, disclosed, claims, effects, errors } = await queuedSteering(t, true);
+  assert.match(f.ask("Cancel one of those smoke tests."), /CAPTAIN SUPPLEMENTAL INSTRUCTION/);
+  await replace();
+  await replay();
+  assert.deepEqual({ disclosed, claims, effects, errors }, { disclosed: [], claims: [], effects: [], errors: [] });
+});
+
+test("queued steering rechecks same-turn withdrawal after reservation at the receiver effect", async t => {
+  const { f, host, replace, replay, disclosed, claims, effects, errors } = await queuedSteering(t);
+  let withdrawal: string | undefined;
+  host.reserveOnce = async (job, fence) => {
+    await fence();
+    claims.push(job.intentId);
+    withdrawal = f.ask("Cancel the build report smoke test.");
+    // A receiver must fence again after accepting and before reading the target.
+    await fence();
+    effects.push(job.intentId);
+    f.effects.add(job.operationId);
+    return "started";
+  };
+  await replace();
+  assert.match(withdrawal ?? "", /CAPTAIN SUPPLEMENTAL INSTRUCTION/);
+  disclosed.length = 0;
+  await replay();
+  assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: ["B"], effects: [] });
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /withdrawn|superseded/);
+});
+
+test("fresh B and a later withdrawal retain the original order across replacement and replay", async t => {
+  const f = await occupied(t);
+  const { admitIndependentWork } = await import("../src/dispatch-admission.js");
+  const { projectRoot, sessionId } = f.selector;
+  const turnId = "independent";
+  const response = f.ask(f.prompt, turnId);
+  const sourceId = /CAPTAIN DISPATCH REQUEST: ([a-f0-9]{64})/.exec(response)?.[1];
+  assert.ok(sourceId);
+  await recordUserRequest(f.data, { projectRoot, sessionId, turnId, prompt: f.prompt, source: "UserPromptSubmit",
+    intentId: "B", sourceIntentId: "B" });
+  const run = () => admitIndependentWork(f.data, { projectRoot, sessionId, turnId, sourceId, intentId: "B" }, f.host);
+  f.view.freeSlots = 0;
+  assert.equal((await run()).parts[0].state, "capacity");
+  f.ask("Cancel the build report smoke test.", "withdrawal");
+  f.ask(f.prompt, turnId);
+  f.view.freeSlots = 1;
+  assert.equal((await run()).parts.length, 0);
+  assert.equal(f.effects.size, 0);
+});
+
+for (const position of [2, 3]) {
+  test("queued steering holds a missing receipt or order gap at slot " + position, async t => {
+    const { f, replace, disclosed, claims, effects } = await queuedSteering(t);
+    const { putAuthorizedOnceExact } = await import("../src/authority.js");
+    const parent = f.selector.sourceId;
+    await putAuthorizedOnceExact(f.data, "instruction-order", parent + "-" + position,
+      { id: "a".repeat(64), parent, instructionSequence: position });
+    await replace();
+    assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+  });
+}
+
+test("linked list updates are ordinary additions even with a definite article", async t => {
+  const f = await occupied(t);
+  assert.match(f.ask("Update the linked list implementation"), /CAPTAIN DISPATCH REQUEST/);
+});
+
+test("queued steering fences fresh withdrawal appended while reading the signed history", async t => {
+  const { f, replace, disclosed, claims, effects } = await queuedSteering(t);
+  const read = fs.promises.readFile;
+  let appended = false;
+  fs.promises.readFile = (async (...args: Parameters<typeof read>) => {
+    const bytes = await read(...args);
+    if (!appended && path.dirname(String(args[0])) === path.join(f.data, "dispatch-instruction-order")) {
+      appended = true;
+      f.ask("Cancel the build report smoke test.", "later");
+    }
+    return bytes;
+  }) as typeof read;
+  syncBuiltinESMExports();
+  try { await replace(); }
+  finally { fs.promises.readFile = read; syncBuiltinESMExports(); }
+  assert.ok(appended);
+  assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+});
+
+test("queued steering holds after losing the last fresh-turn order slot", async t => {
+  const { f, replace, disclosed, claims, effects } = await queuedSteering(t);
+  f.ask("Cancel the build report smoke test.", "later");
+  const dir = path.join(f.data, "dispatch-instruction-order");
+  const last = (await readdir(dir)).find(file => file.endsWith("-3.json"));
+  assert.ok(last);
+  await fs.promises.rename(path.join(dir, last), path.join(dir, last + ".unavailable"));
+  await replace();
+  assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+  f.ask("Cancel the build report smoke test.", "later");
+  assert.ok((await readdir(dir)).includes(last), "An exact replay repairs its own lost slot");
+  await replace();
+  assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+});
+
+test("queued steering checks withdrawal during the receiver's final owner inspection", async t => {
+  const { f, host, replace, claims, effects, errors } = await queuedSteering(t);
+  host.reserveOnce = async (job, fence) => {
+    await fence();
+    claims.push(job.intentId);
+    const inspect = host.inspect;
+    host.inspect = async receipt => {
+      const view = await inspect(receipt);
+      f.ask("Cancel the build report smoke test.", "withdraw");
+      return view;
+    };
+    await fence();
+    effects.push(job.intentId);
+    return "started";
+  };
+  await replace();
+  assert.deepEqual(claims, ["B"]);
+  assert.deepEqual(effects, []);
+  assert.match(errors[0], /withdrawn|superseded/);
+});
+
+for (const control of ["Never mind the build report smoke test", "Don’t do that", "Stop."]) {
+  test("queued steering honors a later control even without a unique client event ID " + control, async t => {
+    const { f, replace, replay, disclosed, claims, effects } =
+      await queuedSteering(t, false, control === "Stop." ? control : undefined);
+    f.ask(control);
+    await replace();
+    await replay();
+    assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+  });
+}
+
+test("queued steering keeps stop nouns distinct from a cancellation", async t => {
+  const { f, replace, effects } = await queuedSteering(t);
+  const question = f.ask("Show the stop logs");
+  const addition = f.ask("Add a stop button");
+  await replace();
+  assert.deepEqual(effects, ["B"]);
+  assert.doesNotMatch(question, /CAPTAIN DISPATCH REQUEST/);
+  assert.match(addition, /CAPTAIN DISPATCH REQUEST/);
+});
+
+test("queued steering binds new supplements under a legacy parent without assigning the parent a new order", async t => {
+  const f = await fixture(t, false);
+  const { recordUserRequestSource } = await import("../src/user-request-source.js");
+  const { readCurrentDispatchPrompt } = await import("../src/dispatch-admission.js");
+  const { projectRoot, sessionId } = f.selector;
+  const event = { projectRoot, sessionId, turnId: "legacy", source: "UserPromptSubmit" as const };
+  const parent = await recordUserRequestSource(f.data, { ...event, prompt: "Fix the launcher" });
+  const key = { ...event, sourceId: parent.id };
+  assert.equal(await readCurrentDispatchPrompt(f.data, key), undefined);
+  const message = "Add a new task";
+  const { supplementId } = await recordPromptSubmission(f.data, { ...event, prompt: message });
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, supplementId }), message);
+  assert.equal(await readCurrentDispatchPrompt(f.data, key), undefined);
+});
+
+test("queued steering refuses a parent substituted for a signed supplement", async t => {
+  const f = await fixture(t, false);
+  const { readCurrentDispatchPrompt } = await import("../src/dispatch-admission.js");
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...f.selector, supplementId: f.selector.sourceId }), undefined);
+});
+
+test("queued steering keeps a distinct sibling when a cancellation names a unique smoke test", async t => {
+  const { f, replace, replay, disclosed, claims, effects, errors } = await queuedSteering(t, true);
+  f.ask("Cancel the build report smoke test.");
+  await replace();
+  await replay();
+  assert.deepEqual({ disclosed: [...new Set(disclosed)], claims, effects, errors },
+    { disclosed: ["C"], claims: ["C"], effects: ["C"], errors: [] });
+});
+
+test("queued steering keeps a continuation question and a quoted example out of cancellation", async t => {
+  const { f, replace, effects } = await queuedSteering(t);
+  const response = f.ask("Can you do that?");
+  const label = f.ask('Add a label reading "Don’t stop"');
+  await replace();
+  assert.doesNotMatch(response, /CAPTAIN DISPATCH REQUEST/);
+  assert.match(label, /CAPTAIN DISPATCH REQUEST/);
+  assert.deepEqual(effects, ["B"]);
+});
+
+test("historical order keeps unsequenced supplements pending without poisoning new work", async t => {
+  const f = await fixture(t, false);
+  const { putAuthorizedOnceExact } = await import("../src/authority.js");
+  const { readCurrentDispatchPrompt } = await import("../src/dispatch-admission.js");
+  const { recordUserRequestSource } = await import("../src/user-request-source.js");
+  const { projectRoot, sessionId } = f.selector;
+  const event = { projectRoot, sessionId, turnId: "historical", source: "UserPromptSubmit" as const };
+  const parent = await recordUserRequestSource(f.data, { ...event, prompt: "Fix the launcher" });
+  const key = { ...event, sourceId: parent.id };
+  const hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const legacy = async (originalText: string) => {
+    const binding = { schemaVersion: 1, sourceId: parent.id, sourceSha256: hash(parent), source: parent.source,
+      commonGitDir: parent.commonGitDir, sessionId: parent.sessionId, turnId: parent.turnId, originalText };
+    const id = hash(binding);
+    const record = { id, ...binding, recordedAt: new Date().toISOString() };
+    await putAuthorizedOnceExact(f.data, "user-request-supplements", id, record);
+    return async () => {
+      const submitted = await recordPromptSubmission(f.data, { ...event, prompt: originalText });
+      assert.equal(submitted.supplementId, id);
+      assert.deepEqual(await readAuthorizedReadOnly(f.data, "user-request-supplements", id), record);
+      assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, supplementId: id }), undefined);
+    };
+  };
+  const replay = await legacy("Add a legacy panel");
+  const stop = await legacy("Stop.");
+  await replay();
+  const prompt = "Build a settings dialog";
+  const { supplementId } = await recordPromptSubmission(f.data, { ...event, prompt });
+  await replay();
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, supplementId }), prompt);
+  await stop();
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, supplementId }), undefined);
+  const next = await recordPromptSubmission(f.data, { ...event, turnId: "next", prompt });
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, turnId: "next", sourceId: next.source.id }), prompt);
+});
+
+test("historical order treats a repeated unsequenced parent stop as a hold only", async t => {
+  const f = await fixture(t, false);
+  const { readCurrentDispatchPrompt } = await import("../src/dispatch-admission.js");
+  const { recordUserRequestSource } = await import("../src/user-request-source.js");
+  const { projectRoot, sessionId } = f.selector;
+  const event = { projectRoot, sessionId, turnId: "historical", source: "UserPromptSubmit" as const };
+  const parent = await recordUserRequestSource(f.data, { ...event, prompt: "Stop." });
+  const key = { ...event, sourceId: parent.id };
+  const prompt = "Build a settings dialog";
+  const { supplementId } = await recordPromptSubmission(f.data, { ...event, prompt });
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, supplementId }), prompt);
+  await recordPromptSubmission(f.data, { ...event, prompt: parent.originalText });
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, supplementId }), undefined);
+  assert.equal(await readCurrentDispatchPrompt(f.data, key), undefined);
+});
+
+test("historical order respects Markdown cancellation on replay", async t => {
+  const { f, replace, replay, disclosed, claims, effects } = await queuedSteering(t);
+  f.ask("- Cancel the build report smoke test.");
+  await replace();
+  await replay();
+  assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+});
+
+test("historical order allows only matching replay to repair a missing watermark", async t => {
+  const f = await fixture(t, false);
+  const { projectRoot, sessionId, turnId } = f.selector;
+  const event = { projectRoot, sessionId, turnId, source: "UserPromptSubmit" as const };
+  const dir = path.join(f.data, "dispatch-instruction-marks");
+  const [name] = await readdir(dir);
+  await fs.promises.rename(path.join(dir, name), path.join(dir, name + ".unavailable"));
+  await assert.rejects(recordPromptSubmission(f.data, { ...event, prompt: "Build a settings dialog" }), /order/);
+  assert.equal((await readdir(dir)).includes(name), false);
+  await recordPromptSubmission(f.data, { ...event, prompt: "Fix the launcher" });
+  assert.ok((await readdir(dir)).includes(name));
+});
+
+test("historical order rechecks independent permission after asynchronous host inspection", async t => {
+  const f = await fixture(t);
+  await f.authorize();
+  const inspect = f.host.inspect;
+  const reserve = f.host.reserveOnce;
+  f.host.reserveOnce = async (job, fence) => {
+    f.host.inspect = async receipt => {
+      const view = await inspect(receipt);
+      await f.withdraw();
+      return view;
+    };
+    return reserve(job, fence);
+  };
+  await assert.rejects(f.run(), /withdrawn|changed|superseded/);
+  assert.equal(f.effects.size, 0);
+});
+
+test("upgrade order keeps a signed DELIV prefix and starts new children after it", async t => {
+  const f = await fixture(t, false);
+  const { putAuthorizedOnceExact } = await import("../src/authority.js");
+  const { readCurrentDispatchPrompt } = await import("../src/dispatch-admission.js");
+  const { recordUserRequestSource } = await import("../src/user-request-source.js");
+  const { projectRoot, sessionId } = f.selector;
+  const event = { projectRoot, sessionId, turnId: "pre-stream", source: "UserPromptSubmit" as const };
+  const parent = await recordUserRequestSource(f.data, { ...event, prompt: "Fix the launcher" });
+  const key = { ...event, sourceId: parent.id };
+  const hash = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const binding = { schemaVersion: 1, sourceId: parent.id, sourceSha256: hash(parent), source: parent.source,
+    commonGitDir: parent.commonGitDir, sessionId: parent.sessionId, turnId: parent.turnId, originalText: "Stop." };
+  const id = hash(binding);
+  const order = { id, parent: parent.id, instructionSequence: 1 };
+  const note = { id, ...binding, instructionSequence: 1, recordedAt: new Date().toISOString() };
+  await putAuthorizedOnceExact(f.data, "instruction-order", parent.id + "-1", order);
+  await putAuthorizedOnceExact(f.data, "user-request-supplements", id, note);
+  const prompt = "Build a settings dialog";
+  const { supplementId } = await recordPromptSubmission(f.data, { ...event, prompt });
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, supplementId }), prompt);
+  assert.deepEqual(await readAuthorizedReadOnly(f.data, "instruction-order", parent.id + "-2"),
+    { id: supplementId, parent: parent.id, instructionSequence: 2 });
+  await recordPromptSubmission(f.data, { ...event, prompt: "Stop." });
+  assert.deepEqual(await readAuthorizedReadOnly(f.data, "instruction-order", parent.id + "-1"), order);
+  assert.deepEqual(await readAuthorizedReadOnly(f.data, "user-request-supplements", id), note);
+  assert.equal(await readCurrentDispatchPrompt(f.data, { ...key, supplementId }), undefined);
+});
+
+test("upgrade order preserves a correction in ordinary language", async t => {
+  const { f, replace, replay, disclosed, claims, effects } = await queuedSteering(t);
+  f.ask("Actually, use the release report.");
+  await replace();
+  await replay();
+  assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+});
+
+test("upgrade order refuses an ambiguous name across different implementation verbs", async t => {
+  const { f, replace, replay, disclosed, claims, effects } =
+    await queuedSteering(t, true, undefined, "Implement a smoke test for the build report");
+  f.ask("Cancel the build report smoke test.");
+  await replace();
+  await replay();
+  assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+});
+
+for (const gap of ["watermark", "receipt"]) {
+  test("simultaneous signed submissions survive the publication gap before " + gap, async t => {
+    const f = await fixture(t, false);
+    const { readCurrentDispatchPrompt, captureDispatchRequest } = await import("../src/dispatch-admission.js");
+    const { projectRoot, sessionId, turnId } = f.selector;
+    const event = { projectRoot, sessionId, turnId, source: "UserPromptSubmit" as const };
+    const marks = path.join(f.data, "dispatch-instruction-marks");
+    const notes = path.join(f.data, "user-request-supplements");
+    let blocked = "";
+    const { link, readFile } = fs.promises;
+    let observe!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => { observe = resolve; });
+    const resumed = new Promise<void>(resolve => { release = resolve; });
+    let observed = 0;
+    fs.promises.link = async (from, to) => {
+      if (!blocked && (gap === "receipt" ? path.dirname(String(to)) === notes :
+          path.dirname(String(to)) === marks && String(to).endsWith("-2.json"))) {
+        blocked = String(to);
+        observe();
+        await resumed;
+      }
+      await link(from, to);
+    };
+    fs.promises.readFile = (async (...args: Parameters<typeof readFile>) => {
+      try { return await readFile(...args); }
+      catch (error) {
+        if (String(args[0]) === blocked) {
+          observed++;
+          setTimeout(release, 10);
+        }
+        throw error;
+      }
+    }) as typeof readFile;
+    const submit = async (prompt: string) => {
+      const { source, supplementId } = await recordPromptSubmission(f.data, { ...event, prompt });
+      const key = { projectRoot, sourceId: source.id, sessionId, turnId, supplementId };
+      const id = await captureDispatchRequest(f.data, { ...key, activeIntentId: "A", runId: "run-A" });
+      assert.ok(id);
+      assert.equal(await readCurrentDispatchPrompt(f.data, key), prompt);
+      return id;
+    };
+    syncBuiltinESMExports();
+    const guard = setTimeout(release, 5000);
+    let outcomes;
+    try {
+      const first = submit("Add a first task");
+      await Promise.race([waiting, first]);
+      outcomes = await Promise.allSettled([first, submit("Add a second task")]);
+    } finally {
+      clearTimeout(guard);
+      release();
+      fs.promises.link = link;
+      fs.promises.readFile = readFile;
+      syncBuiltinESMExports();
+    }
+    assert.ok(observed > 0);
+    for (const item of outcomes) if (item.status === "rejected") throw item.reason;
+    assert.equal((await readdir(path.join(f.data, "dispatch-requests"))).length, 2);
+  });
+}
+
+for (const other of ["Can you implement a smoke test for the build report?",
+  "Please create a smoke test for the build report (including warnings)"]) {
+  test("normalized steering keeps ambiguous task names pending with " + other, async t => {
+    const { f, replace, replay, disclosed, claims, effects } = await queuedSteering(t, true, undefined, other);
+    f.ask("Cancel the build report smoke test.");
+    await replace();
+    await replay();
+    assert.deepEqual({ disclosed, claims, effects }, { disclosed: [], claims: [], effects: [] });
+  });
+}
+
+test("normalized steering applies a Markdown cancellation only to its unique target", async t => {
+  const { f, replace, replay, disclosed, claims, effects } =
+    await queuedSteering(t, true, undefined, "Can you add a smoke test for the settings panel?");
+  f.ask("- Cancel the build report smoke test!");
+  await replace();
+  await replay();
+  assert.deepEqual({ disclosed: [...new Set(disclosed)], claims, effects },
+    { disclosed: ["C"], claims: ["C"], effects: ["C"] });
 });

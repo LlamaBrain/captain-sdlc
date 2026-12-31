@@ -5933,6 +5933,7 @@ var init_user_request_source = __esm({
     "use strict";
     init_authority();
     init_workspace();
+    init_user_request();
   }
 });
 

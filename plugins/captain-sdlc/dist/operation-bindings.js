@@ -7,6 +7,10 @@ const strings = v => Array.isArray(v) && v.length > 0 && v.every(text);
 const oneOf = (...values) => v => text(v) && values.includes(v);
 const owner = { session_id: text, intent_id: id };
 const bindings = {
+    dispatch_status: {
+        required: { session_id: text, project_root: text, request_id: v => text(v) && /^[a-f0-9]{64}$/.test(v) },
+        recovery: "Use this session and repository with the exact signed dispatch request ID",
+    },
     prepare_dependencies: {
         required: { ...owner, package_root: text },
         recovery: "Use the active Red owner and a package root in the captured dependencyPreparation policy",

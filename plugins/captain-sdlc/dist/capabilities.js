@@ -28,6 +28,7 @@ register(permit(["implement", "prove"]), ["commit"]);
 register(permit(["prove"]), ["prove"]);
 register(permit(["hitl"]), ["record_plan_review"]);
 register({ category: "implementation", route: "permit", phases: allActive }, ["pause_implementation", "record_hitl_feedback"]);
+register(session("inspection", ["project_root", "request_id"]), ["dispatch_status"]);
 register(session("bootstrap", ["intent_id", "package_root"]), ["prepare_dependencies"]);
 register(session("recovery", ["intent_id", "target_branch", "target_worktree", "resource_generation"]), ["cancel_failed_begin"]);
 register(session("recovery", ["intent_id", "resource_generation"]), ["recover_interrupted_session"]);

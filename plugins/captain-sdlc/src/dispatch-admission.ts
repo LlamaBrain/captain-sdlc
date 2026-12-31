@@ -3,8 +3,8 @@ import { watch } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
-import { readUserRequestSource } from "./user-request-source.js";
-import { requestsTaskContinuation, userRequestStatus, type UserRequestReceipt } from "./user-request.js";
+import { readDispatchInstructions, readUserRequestSource } from "./user-request-source.js";
+import { dispatchLine, requestedTaskName, requestsAdditionalWork, steersExistingWork, userRequestStatus, type UserRequestReceipt } from "./user-request.js";
 
 type Source = { projectRoot: string; sourceId: string; sessionId: string; turnId: string; supplementId?: string };
 type Request = Source & { activeIntentId: string; runId: string };
@@ -37,37 +37,57 @@ export type DispatchHost = AdmissionHost & {
 
 const admissionHash = (input: unknown) => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 const dispatchRequestsBucket = "dispatch-requests";
-async function signedMessage(data: string, key: Source) {
-  const source = await readUserRequestSource(data, key);
-  if (!source) return;
-  if (!key.supplementId) return source.originalText;
-  const note = await readAuthorizedReadOnly<{
-    id: string; sourceId: string; sourceSha256: string; originalText: string; recordedAt: string;
-  }>(data, "user-request-supplements", key.supplementId);
-  const { id, recordedAt, ...binding } = note;
-  if (id !== key.supplementId || admissionHash(binding) !== id || binding.sourceId !== source.id ||
-      binding.sourceSha256 !== admissionHash(source)) throw new Error("Supplement does not match the authenticated source");
-  return binding.originalText;
+// Only a unique exact quotation or full task name can narrow a hold.
+// "Add a report for X" can be addressed as "Cancel the X report".
+function namedTarget(message: string, prior: { id: string; text: string }[]) {
+  message = dispatchLine(message);
+  const quote = /^(?:please\s+)?cancel only this request:\s*"([^"]+)"$/i.exec(message);
+  const name = /^(?:please\s+)?cancel (?:the )?([\w -]+)$/i.exec(message)?.[1].toLowerCase();
+  // An unparseable alternative cannot prove a name unique.
+  if (name && prior.some(item => requestsAdditionalWork(item.text) && !requestedTaskName(item.text))) return;
+  const targets = prior.filter(item => {
+    if (quote) return item.text === quote[1];
+    if (!name) return false;
+    const task = requestedTaskName(item.text);
+    if (task === name) return true;
+    const parts = task?.split(/ for (?:the )?/);
+    return parts?.length === 2 && parts[1] + " " + parts[0] === name;
+  });
+  return targets.length === 1 ? targets[0].id : undefined;
 }
 
-// Only route possible additions for assessment. Preserve explicit pauses, corrections,
-// redirects, restrictions and existing Captain directives on the original intake path.
+// Used by recovery, admission and the receiver immediately before its effect.
+// Missing or ambiguous order holds work. Invalid signed evidence must propagate.
+export async function readCurrentDispatchPrompt(data: string, key: Source) {
+  const source = await readUserRequestSource(data, key);
+  if (!source || key.supplementId === source.id) return;
+  const history = await readDispatchInstructions(data, source);
+  if (!history) return;
+  const position = history.findIndex(item => item.sourceId === source.id && item.id === (key.supplementId ?? source.id));
+  if (position < 0 || history[position].holdOnly) return;
+  for (let index = position + 1; index < history.length; index++) {
+    const message = history[index].text.trim();
+    if (!steersExistingWork(message)) continue;
+    const target = namedTarget(message, history.slice(0, index));
+    if (!target || target === history[position].id) return;
+  }
+  return history[position].text;
+}
+
 export async function captureDispatchRequest(data: string, request: Request) {
-  const message = (await signedMessage(data, request))?.trim();
-  if (!message || !requestsTaskContinuation(message) ||
-      /\[Captain |\b(?:stop|cancel|withdraw|revoke|instead|rather than|do not|don't|pause|commit|merge|push|publish)\b/i.test(message) ||
-      /\b(?:this|that|same|previous|current|earlier)\s+(?:change|patch|task|fix|work|request|implementation)\b/i.test(message) ||
-      /\b(?:in|on|of|to|for|from|with)\s+(?:this|that)\s+\w+/i.test(message) ||
-      /^(?:please\s+)?(?:continue|resume|go ahead|fix it|do it|approve|authorize)\b/i.test(message)) return;
+  const message = (await readCurrentDispatchPrompt(data, request))?.trim();
+  if (!message || steersExistingWork(message) || !requestsAdditionalWork(message) ||
+      /\[Captain |\b(?:commit|merge|push|publish)\b/i.test(message) ||
+      /^(?:please\s+)?(?:continue|resume|go ahead|do it|approve|authorize)\b/i.test(message)) return;
   const id = request.supplementId ?? request.sourceId;
   await putAuthorizedOnceExact(data, dispatchRequestsBucket, id, request);
   return id;
 }
 
 async function admissionPermission(data: string, key: Selection) {
-  const prompt = await signedMessage(data, key);
-  if (!prompt) return "unverified" as const;
   const status = await userRequestStatus(data, key);
+  const prompt = await readCurrentDispatchPrompt(data, key);
+  if (!prompt) return "unverified" as const;
   if (status.status === "revoked") return "stop" as const;
   const receipt = status.receipts.find(r => r.objectiveLines.length);
   if (status.status !== "expressed" || receipt?.decision !== "expressed" || receipt.basis !== "direct_instruction" ||
@@ -148,7 +168,12 @@ export async function admitIndependentWork(data: string, key: Selection, host: A
       const view = await host.inspect(current);
       if (view.disposition !== "add" || admissionHash(admissionBinding(view, current)) !== planHash)
         throw new Error("Admission changed before reservation");
-      return admissionBlocker(view, job);
+      const blocker = admissionBlocker(view, job);
+      if (blocker) return blocker;
+      const permission = await admissionPermission(data, key);
+      if (typeof permission === "string" || permission.id !== receipt.id)
+        throw new Error("Dispatch superseded or withdrawn during owner inspection");
+      return undefined;
     };
     const wait = await recheck();
     if (wait) { parts.push(wait); continue; }
@@ -191,18 +216,24 @@ export async function observeDispatchRequests(data: string, host: DispatchHost) 
     const id = file.slice(0, -5);
     const key = await readAuthorizedReadOnly<Request>(data, dispatchRequestsBucket, id);
     if ((key.supplementId ?? key.sourceId) !== id) throw new Error("Dispatch request identity changed");
-    const prompt = await signedMessage(data, key);
+    const prompt = await readCurrentDispatchPrompt(data, key);
     if (!prompt || closed) return;
     const intentId = await host.resolve({ ...key, prompt });
     if (!intentId || closed || intentId === key.activeIntentId) return;
     await admitIndependentWork(data, { ...key, intentId }, host);
   };
   const scan = async () => {
+    const seen = new Set<string>();
     do {
       pending = false;
       for (const file of await readdir(dir)) {
         if (closed) return;
-        if (/^[a-f0-9]{64}\.json$/.test(file)) await inspect(file).catch(host.onError);
+        if (/^[a-f0-9]{64}\.json$/.test(file)) await inspect(file).catch(error => {
+          const signature = JSON.stringify([file, error instanceof Error ? error.name : typeof error, String(error)]);
+          if (seen.has(signature)) return;
+          seen.add(signature);
+          host.onError(error);
+        });
       }
     } while (pending && !closed);
   };

@@ -18,6 +18,7 @@
 - Exercise supervisor ownership, dependency refresh and durable coordination (v0.15.3).
 
 ### Fixed
+- Restrict dispatch status to the requesting session and repository. Recheck cancellations and corrections before sharing or starting queued work (v0.27.1).
 - Use authenticated ownership discovery for historical and legacy workers and scope message deduplication to a worker revision (v0.25.3).
 - Bind hosted starts to verified commits, prepare locked dependencies before Red, and check task-specific recovery authority (v0.24.6).
 - Recover an interrupted proof after verifying that the owning process and its children stopped. Keep partial test output separate from passing evidence and release only the observed lease generation (DF-016, v0.24.8).
