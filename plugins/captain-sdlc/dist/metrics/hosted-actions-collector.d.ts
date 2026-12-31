@@ -549,9 +549,6 @@ declare const runSchema: z.ZodObject<{
     workflowId: number;
     event: string;
     status: string;
-    url: string;
-    conclusion: string | null;
-    createdAt: string;
     attempts: {
         number: number;
         status: string;
@@ -590,6 +587,9 @@ declare const runSchema: z.ZodObject<{
             sha: string;
         }[] | undefined;
     }[];
+    url: string;
+    conclusion: string | null;
+    createdAt: string;
     headSha: string;
     headRepositoryId: number | null;
     headBranch: string | null;
@@ -631,9 +631,6 @@ declare const runSchema: z.ZodObject<{
     workflowId: number;
     event: string;
     status: string;
-    url: string;
-    conclusion: string | null;
-    createdAt: string;
     attempts: {
         number: number;
         status: string;
@@ -672,6 +669,9 @@ declare const runSchema: z.ZodObject<{
             sha: string;
         }[] | undefined;
     }[];
+    url: string;
+    conclusion: string | null;
+    createdAt: string;
     headSha: string;
     headRepositoryId: number | null;
     headBranch: string | null;
@@ -1011,9 +1011,6 @@ declare const repositorySchema: z.ZodObject<{
         workflowId: number;
         event: string;
         status: string;
-        url: string;
-        conclusion: string | null;
-        createdAt: string;
         attempts: {
             number: number;
             status: string;
@@ -1052,6 +1049,9 @@ declare const repositorySchema: z.ZodObject<{
                 sha: string;
             }[] | undefined;
         }[];
+        url: string;
+        conclusion: string | null;
+        createdAt: string;
         headSha: string;
         headRepositoryId: number | null;
         headBranch: string | null;
@@ -1093,9 +1093,6 @@ declare const repositorySchema: z.ZodObject<{
         workflowId: number;
         event: string;
         status: string;
-        url: string;
-        conclusion: string | null;
-        createdAt: string;
         attempts: {
             number: number;
             status: string;
@@ -1134,6 +1131,9 @@ declare const repositorySchema: z.ZodObject<{
                 sha: string;
             }[] | undefined;
         }[];
+        url: string;
+        conclusion: string | null;
+        createdAt: string;
         headSha: string;
         headRepositoryId: number | null;
         headBranch: string | null;
@@ -1213,9 +1213,6 @@ declare const repositorySchema: z.ZodObject<{
         workflowId: number;
         event: string;
         status: string;
-        url: string;
-        conclusion: string | null;
-        createdAt: string;
         attempts: {
             number: number;
             status: string;
@@ -1254,6 +1251,9 @@ declare const repositorySchema: z.ZodObject<{
                 sha: string;
             }[] | undefined;
         }[];
+        url: string;
+        conclusion: string | null;
+        createdAt: string;
         headSha: string;
         headRepositoryId: number | null;
         headBranch: string | null;
@@ -1308,9 +1308,6 @@ declare const repositorySchema: z.ZodObject<{
         workflowId: number;
         event: string;
         status: string;
-        url: string;
-        conclusion: string | null;
-        createdAt: string;
         attempts: {
             number: number;
             status: string;
@@ -1349,6 +1346,9 @@ declare const repositorySchema: z.ZodObject<{
                 sha: string;
             }[] | undefined;
         }[];
+        url: string;
+        conclusion: string | null;
+        createdAt: string;
         headSha: string;
         headRepositoryId: number | null;
         headBranch: string | null;
@@ -1709,9 +1709,6 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
             workflowId: number;
             event: string;
             status: string;
-            url: string;
-            conclusion: string | null;
-            createdAt: string;
             attempts: {
                 number: number;
                 status: string;
@@ -1750,6 +1747,9 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     sha: string;
                 }[] | undefined;
             }[];
+            url: string;
+            conclusion: string | null;
+            createdAt: string;
             headSha: string;
             headRepositoryId: number | null;
             headBranch: string | null;
@@ -1791,9 +1791,6 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
             workflowId: number;
             event: string;
             status: string;
-            url: string;
-            conclusion: string | null;
-            createdAt: string;
             attempts: {
                 number: number;
                 status: string;
@@ -1832,6 +1829,9 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     sha: string;
                 }[] | undefined;
             }[];
+            url: string;
+            conclusion: string | null;
+            createdAt: string;
             headSha: string;
             headRepositoryId: number | null;
             headBranch: string | null;
@@ -1911,9 +1911,6 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
             workflowId: number;
             event: string;
             status: string;
-            url: string;
-            conclusion: string | null;
-            createdAt: string;
             attempts: {
                 number: number;
                 status: string;
@@ -1952,6 +1949,9 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     sha: string;
                 }[] | undefined;
             }[];
+            url: string;
+            conclusion: string | null;
+            createdAt: string;
             headSha: string;
             headRepositoryId: number | null;
             headBranch: string | null;
@@ -2006,9 +2006,6 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
             workflowId: number;
             event: string;
             status: string;
-            url: string;
-            conclusion: string | null;
-            createdAt: string;
             attempts: {
                 number: number;
                 status: string;
@@ -2047,6 +2044,9 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     sha: string;
                 }[] | undefined;
             }[];
+            url: string;
+            conclusion: string | null;
+            createdAt: string;
             headSha: string;
             headRepositoryId: number | null;
             headBranch: string | null;
@@ -2122,9 +2122,6 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
             workflowId: number;
             event: string;
             status: string;
-            url: string;
-            conclusion: string | null;
-            createdAt: string;
             attempts: {
                 number: number;
                 status: string;
@@ -2163,6 +2160,9 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     sha: string;
                 }[] | undefined;
             }[];
+            url: string;
+            conclusion: string | null;
+            createdAt: string;
             headSha: string;
             headRepositoryId: number | null;
             headBranch: string | null;
@@ -2232,9 +2232,6 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
             workflowId: number;
             event: string;
             status: string;
-            url: string;
-            conclusion: string | null;
-            createdAt: string;
             attempts: {
                 number: number;
                 status: string;
@@ -2273,6 +2270,9 @@ export declare const hostedActionsSnapshotSchema: z.ZodObject<{
                     sha: string;
                 }[] | undefined;
             }[];
+            url: string;
+            conclusion: string | null;
+            createdAt: string;
             headSha: string;
             headRepositoryId: number | null;
             headBranch: string | null;
@@ -2724,9 +2724,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -2765,6 +2762,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -2806,9 +2806,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -2847,6 +2844,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -2926,9 +2926,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -2967,6 +2964,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -3021,9 +3021,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -3062,6 +3059,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -3137,9 +3137,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -3178,6 +3175,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -3247,9 +3247,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -3288,6 +3285,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -3375,9 +3375,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -3416,6 +3413,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -3508,9 +3508,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -3549,6 +3546,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -3641,9 +3641,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -3682,6 +3679,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;
@@ -3774,9 +3774,6 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                 workflowId: number;
                 event: string;
                 status: string;
-                url: string;
-                conclusion: string | null;
-                createdAt: string;
                 attempts: {
                     number: number;
                     status: string;
@@ -3815,6 +3812,9 @@ export declare const hostedActionsQuerySchema: z.ZodEffects<z.ZodObject<{
                         sha: string;
                     }[] | undefined;
                 }[];
+                url: string;
+                conclusion: string | null;
+                createdAt: string;
                 headSha: string;
                 headRepositoryId: number | null;
                 headBranch: string | null;

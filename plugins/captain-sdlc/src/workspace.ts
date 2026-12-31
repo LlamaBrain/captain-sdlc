@@ -604,7 +604,8 @@ export async function assertPreparedScope(worktree: string, prepared: PreparedCo
   }
 }
 
-export async function commitAtomic(worktree: string, paths: string[], subject: string, taskOutcome?: "Implements" | "Completes" | "Needs-QA", taskId?: string, commitPolicy: CommitPolicy = defaultCommitPolicy, preparedMerges: PreparedMerge[] = [], expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, expectedGitDir?: string, authorize?: (prepared: PreparedCommitCore) => Promise<void>, revoke?: (prepared: PreparedCommitCore) => Promise<void>, afterRefUpdate?: () => Promise<void>, validateAuthority?: (prepared: PreparedCommitCore) => Promise<void>, breakingDescription?: string, requireCleanPreflight = false, captainRunId?: string, allowUnrelatedIntermediate = false) {
+export async function commitAtomic(worktree: string, paths: string[], subject: string, taskOutcome?: "Implements" | "Completes" | "Needs-QA", taskId?: string, commitPolicy: CommitPolicy = defaultCommitPolicy, preparedMerges: PreparedMerge[] = [], expectedBranch?: string, expectedCommonGitDir?: string, expectedHead?: string, expectedGitDir?: string, authorize?: (prepared: PreparedCommitCore) => Promise<void>, revoke?: (prepared: PreparedCommitCore) => Promise<void>, afterRefUpdate?: () => Promise<void>, validateAuthority?: (prepared: PreparedCommitCore) => Promise<void>, breakingDescription?: string, requireCleanPreflight = false, captainRunId?: string, allowUnrelatedIntermediate = false,
+    planDraft?: (tree: string) => Promise<import("./draft-commit.js").DraftDisposition>) {
   if (!paths.length) throw new Error("commit paths must be explicit safe repository-relative paths"); if (/\r|\n/.test(subject)) throw new Error("commit subject must be a single line");
   if (breakingDescription !== undefined && (typeof breakingDescription !== "string" || !breakingDescription.trim() || breakingDescription !== breakingDescription.trim() || breakingDescription.length > 2000 || /[\r\n\x00-\x1f\x7f]/.test(breakingDescription))) throw new Error("breaking description must be a nonempty single line of at most 2000 characters");
   if (captainRunId !== undefined && (typeof captainRunId !== "string" || !/^[A-Za-z0-9._-]{1,200}$/.test(captainRunId))) throw new Error("Captain run trailer must be one trusted run identifier");
@@ -631,11 +632,17 @@ export async function commitAtomic(worktree: string, paths: string[], subject: s
     if (splitLines(mergeHead).length !== 1) throw new Error("commit preflight rejects octopus merge state");
     candidateArgs.push("-p", mergeHead);
   }
-  candidateArgs.push("-m", subject);
+  const disposition = await planDraft?.(tree);
+  const message = disposition ? (await import("./draft-commit.js")).draftCommitMessage(subject, disposition) : subject;
+  candidateArgs.push("-m", message);
   if (breakingDescription !== undefined) candidateArgs.push("-m", `BREAKING CHANGE: ${breakingDescription}`);
   const trailers = [taskTrailer, captainRunId && `Captain-Run: ${captainRunId}`].filter(Boolean).join("\n");
   if (trailers) candidateArgs.push("-m", trailers);
   const candidate = await git(candidateArgs, worktree); await assertSafeGitAttributesAtCommit(worktree, candidate); if (!(await candidateCommitValid(worktree, candidate, head, commitPolicy, taskId, preparedMerges))) throw new Error("commit preflight rejected semantic version, changelog, trailer, or prepared merge evidence");
+  if (disposition && await git(["show", "-s", "--format=%B", candidate], worktree) !==
+      [message, breakingDescription !== undefined ? "BREAKING CHANGE: " + breakingDescription : "", trailers].filter(Boolean).join("\n\n")) {
+    throw Error("Governed commit message changed during candidate creation");
+  }
   const prepared = { preCommitHead: head, candidate, tree, ...(mergeHead ? { mergeHead } : {}),
     ...(scoped ? { scopedPaths: safePaths } : {}) } satisfies PreparedCommitCore;
   if (scoped) await assertPreparedScope(worktree, prepared);

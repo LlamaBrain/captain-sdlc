@@ -99,6 +99,16 @@ export declare class GitHubHostError extends Error {
 export declare function createGitHubHostTransport(invoke?: GitHubInvocation, invokeEvidence?: GitHubEvidenceInvocation): GitHubHostTransport & {
     openActionsRepository(repository: HostedRepository, control: GitHubActionsReadControl): Promise<GitHubActionsReader>;
     observeRepository(fullName: string): Promise<GitHubRepositoryObservation>;
+    changeDraft(input: {
+        repository: HostedRepository;
+        pullNumber: number;
+        sourceRef: string;
+        targetRef: string;
+        sourceHead: string;
+        targetHead: string;
+        mergeHead: string;
+    }, effect: "ready" | "restore", authorize: () => Promise<boolean>): Promise<void>;
+    draftReader(repository: HostedRepository): (args: string[]) => Promise<string>;
     draft: Omit<DraftPublicationHost, "pushRef">;
     tasks: {
         readIssue(repository: HostedRepository, number: number): Promise<GitHubIssueObservation>;

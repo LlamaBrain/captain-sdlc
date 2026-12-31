@@ -20,7 +20,7 @@ register({ category: "bootstrap", route: "signed-entry" }, ["issue_intent", "beg
 register({ category: "recovery", route: "signed-entry" }, [
     "merge_prep", "merge_back", "merge_begin", "merge_finish", "recover_merge_lease",
 ]);
-register({ category: "publication", route: "signed-entry" }, ["publish_draft"]);
+register(session("publication", ["intent_id", "source_head", "target_ref", "target_head"]), ["publish_draft"]);
 register(permit(["tdd_red", "implement"]), ["prepare_documentation"]);
 register(permit(["tdd_red"]), ["record_red"]);
 register(permit(["implement"]), ["run_check", "prepare_merge", "abort_merge", "record_commit", "migrate_plan_state"]);

@@ -57,7 +57,7 @@ let decision = mutationDecision({ ...request, permit: null });
 if (decision.allow && capability?.route === "session") {
   const roots = ["project_root", "worktree", "target_worktree"].flatMap(key =>
     typeof input.tool_input?.[key] === "string" ? [input.tool_input[key]] : []);
-  if (["captain_prepare_dependencies", "captain_recover_interrupted_session", "captain_reconcile_merge_implementation"].includes(operation)) {
+  if (["captain_prepare_dependencies", "captain_publish_draft", "captain_recover_interrupted_session", "captain_reconcile_merge_implementation"].includes(operation)) {
     const run = await latestRun(data, input.tool_input.intent_id).catch(() => null);
     if (!run || run.sessionId !== input.session_id ||
         (operation === "captain_prepare_dependencies" && (run.phase !== "tdd_red" || run.status !== "running"))) {

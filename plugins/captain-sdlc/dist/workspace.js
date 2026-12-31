@@ -720,7 +720,7 @@ export async function assertPreparedScope(worktree, prepared) {
             throw new Error("scoped intermediate commit selected deletion reappeared");
     }
 }
-export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commitPolicy = defaultCommitPolicy, preparedMerges = [], expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, authorize, revoke, afterRefUpdate, validateAuthority, breakingDescription, requireCleanPreflight = false, captainRunId, allowUnrelatedIntermediate = false) {
+export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId, commitPolicy = defaultCommitPolicy, preparedMerges = [], expectedBranch, expectedCommonGitDir, expectedHead, expectedGitDir, authorize, revoke, afterRefUpdate, validateAuthority, breakingDescription, requireCleanPreflight = false, captainRunId, allowUnrelatedIntermediate = false, planDraft) {
     if (!paths.length)
         throw new Error("commit paths must be explicit safe repository-relative paths");
     if (/\r|\n/.test(subject))
@@ -760,7 +760,9 @@ export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId
             throw new Error("commit preflight rejects octopus merge state");
         candidateArgs.push("-p", mergeHead);
     }
-    candidateArgs.push("-m", subject);
+    const disposition = await planDraft?.(tree);
+    const message = disposition ? (await import("./draft-commit.js")).draftCommitMessage(subject, disposition) : subject;
+    candidateArgs.push("-m", message);
     if (breakingDescription !== undefined)
         candidateArgs.push("-m", `BREAKING CHANGE: ${breakingDescription}`);
     const trailers = [taskTrailer, captainRunId && `Captain-Run: ${captainRunId}`].filter(Boolean).join("\n");
@@ -770,6 +772,10 @@ export async function commitAtomic(worktree, paths, subject, taskOutcome, taskId
     await assertSafeGitAttributesAtCommit(worktree, candidate);
     if (!(await candidateCommitValid(worktree, candidate, head, commitPolicy, taskId, preparedMerges)))
         throw new Error("commit preflight rejected semantic version, changelog, trailer, or prepared merge evidence");
+    if (disposition && await git(["show", "-s", "--format=%B", candidate], worktree) !==
+        [message, breakingDescription !== undefined ? "BREAKING CHANGE: " + breakingDescription : "", trailers].filter(Boolean).join("\n\n")) {
+        throw Error("Governed commit message changed during candidate creation");
+    }
     const prepared = { preCommitHead: head, candidate, tree, ...(mergeHead ? { mergeHead } : {}),
         ...(scoped ? { scopedPaths: safePaths } : {}) };
     if (scoped)

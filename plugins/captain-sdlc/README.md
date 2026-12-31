@@ -38,6 +38,32 @@ Each governed repository must commit `.captain-sdlc/codex-policy.json`. When `co
 Use [repository-native tasks](docs/repository-native-tasks.md) to opt a repository
 into GitHub issue association and authorized issue publication.
 
+## Draft publication and readiness
+
+For a new or existing repository, Captain defaults to continuing one authorized draft per
+independently integrable change. A committed `.captain-sdlc/publication-policy.json` can narrow
+that behavior to `manual` or `local-only`, or pin a `solo` repository and target. Preserve stricter
+instructions. Repository identity, write credentials and a local commit alone grant no publication rights.
+
+1. Preview the public text and exact refs with `captain_publish_draft`. Apply the same selection only
+   under authenticated approval. This can establish a watch before the first substantive commit.
+   Reserve any private evidence for the local record. A withdrawn grant stops further effects.
+2. Use `captain_commit` and `captain_verify_checkpoint` for each meaningful change. An eligible watch
+   adds `[skip ci]` to the outgoing commit before verification when supported push or pull request
+   events match. Keep it out of PR titles and final integration messages. Uncertain workflow coverage,
+   a conflicting rule or an unsuppressible trigger holds the affected operation. Never force-push.
+3. On restart inspect the same signed attempt. Its baseline precedes the write, including a comment.
+   Reconcile refs, PR, tree and the complete Actions window. Queued, cancelled and skipped runs count.
+   Report an unexpected run ID and hold. A previous unmarked head requires a separately authorized
+   signer for one same-tree candidate. Preserve both hashes and renew all head-bound proof and review.
+4. Run signed Merge Prep against the current target. The authenticated host must supply the scoped
+   effect grant, verified topology, provider history and independent review. Missing evidence holds
+   promotion. Worker readiness and landing into a feature draft require zero routine hosted runs.
+   Verify landing and downstream draft suppression. Honor mandatory worker rules separately.
+   A feature or standalone change targeting integration can use one authorized cycle of applicable
+   checks. Adopt matching work, reconcile delayed events and verify the landed tree before scheduling
+   any remaining checks. Readiness grants no merge, release or rollout authority.
+
 ## Documentation-only work
 
 After Begin, use `captain_prepare_documentation` before editing a clean documentation

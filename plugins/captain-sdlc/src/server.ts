@@ -29,7 +29,7 @@ import { lookupRepositoryIntent } from "./intent-lookup.js";
 import { createRetainedLifecycleStorage } from "./worktree-compaction-driver.js";
 import { invalidateRepositoryContinuity } from "./continuity-summary.js";
 import { observeStartupContinuity, reconcileRepository } from "./reconcile-repository.js";
-import { previewDraftPublication, publishTaskDraft, refreshTaskDraft } from "./draft-publication-binding.js";
+import { advancePreparedDraft, planTaskDraftCommit, previewDraftPublication, publishTaskDraft, refreshTaskDraft } from "./draft-publication-binding.js";
 import { readRepositoryDraftPublications } from "./draft-publication.js";
 import { createGitHubHostTransport } from "./github-host-transport.js";
 import { createIssuePublicationBindings, reconcilePublishedTaskIssue } from "./issue-publication-binding.js";
@@ -396,7 +396,9 @@ export async function captainResume(store: LifecycleStore, resumeIntentId: strin
     ...(nativeEvidence ? { native_evidence: nativeEvidence } : {}),
     ...(resumed.storage_compaction ? { storage_compaction: resumed.storage_compaction } : {}) };
 }
-export type CaptainCommitDependencies = { applyPreparedCommit: typeof applyPreparedCommit; assertWorktreeBinding: typeof assertWorktreeBinding; commitAtomic: typeof commitAtomic; commitEvidence: typeof commitEvidence; reconcilePreparedCommit: typeof reconcilePreparedCommit };
+export type CaptainCommitDependencies = {
+  planDraft?: (store: LifecycleStore, run: Run, tree: string) => ReturnType<typeof planTaskDraftCommit>;
+  applyPreparedCommit: typeof applyPreparedCommit; assertWorktreeBinding: typeof assertWorktreeBinding; commitAtomic: typeof commitAtomic; commitEvidence: typeof commitEvidence; reconcilePreparedCommit: typeof reconcilePreparedCommit };
 const commitDependencies: CaptainCommitDependencies = { applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, reconcilePreparedCommit };
 export async function captainCommit(store: LifecycleStore, { intent_id, paths, subject, task_outcome, final, breaking_description }: CaptainCommitArgs, dependencies: CaptainCommitDependencies = commitDependencies) {
   if (!final && task_outcome === "Completes") throw new Error("an intermediate phase commit cannot complete the governed task");
@@ -449,7 +451,8 @@ export async function captainCommit(store: LifecycleStore, { intent_id, paths, s
     const operation = await store.acquireCommitOperation(intent_id, request);
     ownedCommitLeaseToken = operation.leaseToken;
     run = await store.status(intent_id); const expectedHead = executionHead(run);
-    const written = await dependencies.commitAtomic(run.worktreePath, paths, subject, task_outcome, run.taskId, run.policy.commit, run.preparedMerges, run.branch, run.commonGitDir, expectedHead, run.gitDir, prepared => store.recordPreparedCommit(intent_id, { ...prepared, paths, subject, taskOutcome: task_outcome, final, ...(breaking_description !== undefined ? { breakingDescription: breaking_description } : {}) }, operation).then(() => undefined), prepared => store.discardPreparedCommit(intent_id, prepared.candidate).then(() => undefined), undefined, async prepared => { await store.assertWorktreeMutation(intent_id, mutation); await store.assertPreparedCommitAuthority(intent_id, prepared, await store.commitOperationFor(intent_id, request)); }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : undefined, !final);
+    const written = await dependencies.commitAtomic(run.worktreePath, paths, subject, task_outcome, run.taskId, run.policy.commit, run.preparedMerges, run.branch, run.commonGitDir, expectedHead, run.gitDir, prepared => store.recordPreparedCommit(intent_id, { ...prepared, paths, subject, taskOutcome: task_outcome, final, ...(breaking_description !== undefined ? { breakingDescription: breaking_description } : {}) }, operation).then(() => undefined), prepared => store.discardPreparedCommit(intent_id, prepared.candidate).then(() => undefined), undefined, async prepared => { await store.assertWorktreeMutation(intent_id, mutation); await store.assertPreparedCommitAuthority(intent_id, prepared, await store.commitOperationFor(intent_id, request)); }, breaking_description, true, run.policy.commit?.mode === "branch_driven" ? run.runId : undefined, !final,
+      dependencies.planDraft ? tree => dependencies.planDraft!(store, run, tree) : undefined);
     const commit = await evidence();
     if (written && !written.scopedPaths && !commit.clean && written.candidate === commit.head && written.tree === commit.tree)
       throw new PreparedCommitCleanError(written.candidate, await dependencies.reconcilePreparedCommit(run.worktreePath, written, run.branch, run.commonGitDir, run.gitDir, true));
@@ -530,6 +533,15 @@ export async function captainAbortMerge(store: LifecycleStore, { intent_id }: { 
   await dependencies.abortMerge(run.worktreePath, prepared, value => store.assertPreparedMergeAuthority(intent_id, value, mutation, "abort"));
   const discarded = await store.discardPreparedMerge(intent_id, prepared); await store.releaseWorktreeMutation(intent_id, mutation); return discarded;
 }
+export async function preparedDraftsForReadiness(dataRoot: string, merge: MergeStatus) {
+  const repository = merge.hosted_repository;
+  const source = merge.source_binding, target = merge.target_binding;
+  const drafts = await readRepositoryDraftPublications(dataRoot, source.commonGitDir);
+  return drafts.filter(({ scope }) => (!repository || (scope.repository.id === repository.id &&
+      scope.repository.fullName === repository.fullName)) &&
+    scope.sourceRef === `refs/heads/${source.branch}` && scope.targetRef === `refs/heads/${target.branch}`);
+}
+
 export async function startCaptainMcp() {
 const loadedAt = new Date().toISOString();
 const entrySha256 = "sha256:" + createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
@@ -543,7 +555,7 @@ const store = new LifecycleStore(dataRoot, gateRunner, sourceState, {
 const merges = new MergeWorkflowStore(dataRoot, gateRunner);
 const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
 const finalizations = new BookkeepingFinalizationStore(dataRoot);
-const server = new McpServer({ name: "captain-sdlc", version: "0.25.4" });
+const server = new McpServer({ name: "captain-sdlc", version: "0.26.0" });
 const runDisplay = async (run: Parameters<typeof formatIntentDisplay>[0]) => {
   const intent = await store.intentRecord(run.intentId).catch(() => undefined);
   return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });
@@ -964,26 +976,19 @@ const mergePrepConfig = {
     commit: z.object({ paths: z.array(z.string().min(1)).min(1), subject: z.string().min(1), task_outcome: z.enum(["Implements", "Completes", "Needs-QA"]).optional(), task_id: taskIdSchema.optional() }).optional()
   }
 };
-async function preparedDrafts(merge: MergeStatus) {
-  const repository = merge.hosted_repository;
-  if (!repository) return [];
-  const source = merge.source_binding, target = merge.target_binding;
-  const drafts = await readRepositoryDraftPublications(dataRoot, source.commonGitDir);
-  return drafts.filter(({ scope }) => scope.repository.id === repository.id && scope.repository.fullName === repository.fullName &&
-    scope.sourceRef === `refs/heads/${source.branch}` && scope.targetRef === `refs/heads/${target.branch}`);
-}
 for (const name of ["captain_merge_prep", "captain_merge_begin"]) {
   server.registerTool(name, mergePrepConfig, async args => guardedMerge(async () => {
     const prepared = await merges.prep(args);
-    if (prepared.state !== "ready" || !prepared.hosted_repository) return prepared;
-    const drafts = await preparedDrafts(prepared).catch(() => null);
+    if (prepared.state !== "ready") return prepared;
+    const drafts = await preparedDraftsForReadiness(dataRoot, prepared).catch(() => null);
     if (!drafts) return { ...prepared, draft_publication: { state: "unknown", next_action: "Reconcile the existing signed draft binding before hosted integration." } };
     if (drafts.length > 1) return { ...prepared, draft_publication: { state: "ambiguous", next_action: "Resolve the competing signed draft bindings before hosted integration." } };
     const draft = drafts[0];
     if (!draft) return prepared;
     const readyHead = prepared.ready_inputs?.source.head ?? prepared.source_binding.head;
     const matches = draft.publishedHead === readyHead;
-    return { ...prepared, draft_publication: { state: matches ? draft.state : "unpushed", pull_request: draft.pullNumber,
+    const readiness = await advancePreparedDraft(dataRoot, store, prepared, draft);
+    return { ...prepared, readiness, draft_publication: { state: matches ? draft.state : "unpushed", pull_request: draft.pullNumber,
       published_head: draft.publishedHead, prepared_head: readyHead, next_action: matches
         ? "Reuse this pull request in the authorized hosted review and integration workflow. Verify its current readiness and head."
         : "Publish the exact prepared revision to the already-bound draft through the approved publication route." } };
@@ -1002,7 +1007,7 @@ for (const name of ["captain_merge_back", "captain_merge_finish"]) {
   server.registerTool(name, mergeBackConfig, async args => guardedMerge(async () => {
     if (args.hosted) {
       const operation = await merges.status(args);
-      const drafts = await preparedDrafts(operation);
+      const drafts = operation.hosted_repository ? await preparedDraftsForReadiness(dataRoot, operation) : [];
       if (drafts.length > 1 || (drafts.length === 1 && drafts[0].pullNumber !== args.hosted.pull_request)) {
         throw new Error("Reuse the exact signed draft pull request or resolve its ambiguous binding before hosted Merge Back.");
       }
@@ -1045,7 +1050,9 @@ server.registerTool("captain_prepare_merge", { description: "Low-level audited n
 server.registerTool("captain_abort_merge", { description: "Abort the latest signed merge, or reconcile an authorization left before Git started, and restore its clean pre-merge state.", inputSchema: { intent_id: z.string() } }, async args => guarded(() => captainAbortMerge(store, args)));
 server.registerTool("captain_commit", { description: "After explicit user approval, preflight and create one atomic Conventional Commit. Set final=false for an intermediate phase. If Git advanced before the reply, use the exact signed request once to reconcile it. Dirty recovery accounts for the Git write and keeps the clean gate open.", inputSchema: { intent_id: z.string(), paths: z.array(z.string()).min(1), subject: z.string(), task_outcome: z.enum(["Implements", "Completes", "Needs-QA"]).optional(), breaking_description: z.string().min(1).max(2000).regex(/^[^\r\n\x00-\x1f\x7f]+$/).optional(), final: z.boolean().default(true) } }, async args => {
   try {
-    const run = await captainCommit(store, args), recovery = dirtyCommitReply(run, args);
+    const run = await captainCommit(store, args, { ...commitDependencies,
+      planDraft: (owner, current, tree) => planTaskDraftCommit(dataRoot, owner, current, tree) });
+    const recovery = dirtyCommitReply(run, args);
     if (recovery) return { ...reply({ ...run, commit_recovery: recovery }), isError: true };
     invalidateRepositoryContinuity(dataRoot, run.commonGitDir);
     const draft = await refreshTaskDraft(dataRoot, store, run);

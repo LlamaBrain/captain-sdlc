@@ -62,6 +62,7 @@ function validatedRequest(input) {
         (input.existingPullNumber === undefined || Number.isSafeInteger(input.existingPullNumber) && input.existingPullNumber > 0), "Invalid exact publication selection.");
     const text = input.publicText;
     requireMatch(Array.isArray(text.acceptance) && text.acceptance.length > 0 && text.acceptance.length <= 12, "Public draft acceptance must contain a bounded list of criteria.");
+    requireMatch(!/\[(?:skip (?:ci|actions)|ci skip|no ci|actions skip)\]/i.test(text.title), "Remove the suppression directive from the public title.");
     const publicText = { title: publicLine(text.title, 120), scope: publicLine(text.scope, 512),
         acceptance: text.acceptance.map(line => publicLine(line, 256)), nextAction: publicLine(text.nextAction, 256) };
     return { scope, sourceHead: input.sourceHead, targetHead: input.targetHead, expectedRemoteHead: input.expectedRemoteHead,
@@ -220,8 +221,35 @@ export class DraftPublicationService {
             throw new PublicationBlock("denied", `Obtain current ${effect} authority for these exact bindings.`);
         return authorization;
     }
-    async claim(input, id, authorization) {
-        const attempt = { schemaVersion: 1, id, ...input, authorization, correlation: randomBytes(32).toString("hex") };
+    async checkRoute(scope) {
+        const stop = await signed(this.dataRoot, "draft-run-holds", scopeId(scope));
+        requireMatch(!stop, "Unexpected or unresolved Actions run " + stop?.runIds.join(", "));
+    }
+    async claim(input, id, authorization, request, checkpoint) {
+        const { scope, effect, sourceHead, targetHead, expectedRemoteHead, pullNumber, publishedHead } = input;
+        const { repository, sourceRef, targetRef } = scope;
+        const write = { repository, sourceRef, targetRef, effect, targetHead,
+            sourceHead: publishedHead ?? sourceHead, expectedRemoteHead, ...(pullNumber ? { pullNumber } : {}) };
+        const actions = this.dependencies.actions;
+        requireMatch(actions, "Authenticated workflow inspection is unavailable.");
+        await this.checkRoute(scope);
+        const open = await readRepositoryDraftAttempts(this.dataRoot, scope.commonGitDir);
+        if (open.some(item => sameScope(item.scope, scope) && item.state === "pending" && item.attemptId !== id)) {
+            throw new PublicationBlock("uncertain", "Reconcile the earlier draft operation and its Actions history first.");
+        }
+        let baseline;
+        try {
+            baseline = await actions.before(write);
+        }
+        catch (error) {
+            throw new PublicationBlock("blocked", error instanceof Error ? error.message : "Draft workflow coverage is unknown.");
+        }
+        await this.local(request, effect === "push" && expectedRemoteHead !== null);
+        if (effect === "push" && !pullNumber)
+            await this.approval(request, "create");
+        requireMatch(await this.approval(request, effect, checkpoint) === authorization, "The publication grant changed while inspecting workflow coverage.");
+        await this.checkRoute(scope);
+        const attempt = { schemaVersion: 1, id, ...input, authorization, write, baseline, correlation: randomBytes(32).toString("hex") };
         try {
             return { attempt: await putAuthorizedOnceExact(this.dataRoot, attemptBucket, id, attempt), won: true };
         }
@@ -238,7 +266,40 @@ export class DraftPublicationService {
             sameScope(attempt.scope, scope), "Signed publication attempt differs from the requested task.");
         return attempt;
     }
+    async readback(attempt) {
+        const { id, write, baseline, scope } = attempt;
+        await this.checkRoute(scope);
+        const prior = await signed(this.dataRoot, "draft-run-readbacks", id);
+        if (prior)
+            return prior;
+        requireMatch(write && baseline && this.dependencies.actions, "No trusted baseline for this earlier draft attempt.");
+        let observed;
+        let runIds = [];
+        try {
+            observed = await this.dependencies.actions.after(write, baseline);
+            runIds = observed.runIds;
+        }
+        catch (error) {
+            const run = error instanceof Error && /^Unexpected or unresolved Actions run (\d+)$/.exec(error.message);
+            if (run)
+                runIds = [Number(run[1])];
+        }
+        if (runIds.length) {
+            await putAuthorizedOnceExact(this.dataRoot, "draft-run-holds", scopeId(scope), { id, runIds });
+            throw new PublicationBlock("blocked", "Unexpected or unresolved Actions run " + runIds.join(", "));
+        }
+        if (!observed?.verified || observed.sourceHead !== write.sourceHead || observed.targetHead !== write.targetHead ||
+            observed.tree !== baseline.tree || (observed.pullNumber ? observed.draft !== true : observed.draft !== null) ||
+            (write.pullNumber && write.pullNumber !== observed.pullNumber) ||
+            (write.effect !== "push" && !observed.pullNumber)) {
+            await putAuthorizedOnceExact(this.dataRoot, "draft-run-unverified", id, { id, attemptDigest: digest(attempt) });
+            throw new PublicationBlock("uncertain", "Reconcile the signed attempt against its original workflow baseline.");
+        }
+        return putAuthorizedOnceExact(this.dataRoot, "draft-run-readbacks", id, observed);
+    }
     async confirm(attempt, evidence) {
+        const result = await this.readback(attempt);
+        requireMatch(!evidence.pullNumber || result.pullNumber === evidence.pullNumber, "Unexpected pull request in the workflow readback.");
         await putAuthorizedOnceExact(this.dataRoot, effectBucket, attempt.id, { schemaVersion: 1, attempt: attempt.id, attemptDigest: digest(attempt), ...evidence });
     }
     verifyPull(request, observation, pull) {
@@ -290,7 +351,9 @@ export class DraftPublicationService {
             if (creating)
                 await this.approval(request, "create");
             const authorization = await this.approval(request, "push");
-            const claimed = await this.claim({ scope, effect: "push", sourceHead, targetHead, expectedRemoteHead }, id, authorization);
+            const pullNumber = before.pulls.find(pull => pull.state === "open")?.number;
+            const claimed = await this.claim({ scope, effect: "push", sourceHead, targetHead, expectedRemoteHead,
+                ...(pullNumber ? { pullNumber } : {}) }, id, authorization, request);
             attempt = claimed.attempt;
             if (claimed.won) {
                 // A failed reply may follow a successful CAS. Only readback resolves the attempt.
@@ -301,6 +364,7 @@ export class DraftPublicationService {
                 catch { /* Preserve the signed outstanding attempt. */ }
             }
         }
+        await this.readback(attempt);
         const after = await this.observe(request);
         if (after.sourceHead !== sourceHead) {
             if (after.sourceHead !== expectedRemoteHead)
@@ -340,11 +404,13 @@ export class DraftPublicationService {
             await this.local(request, false);
             const { scope, sourceHead, targetHead, expectedRemoteHead, publicText } = request;
             const id = `create-${scopeId(scope)}`, creation = await this.existingAttempt(scope, "create", id);
+            await this.checkRoute(scope);
             let observation = await this.observe(request);
             let pull = current ? observation.pulls.find(item => item.number === current.pullNumber) : undefined;
             if (current)
                 requireMatch(pull && (!request.existingPullNumber || request.existingPullNumber === pull.number), "The bound pull request cannot be verified. Preserve its signed identity.");
             if (!pull && creation) {
+                await this.readback(creation);
                 const candidates = observation.pulls.filter(item => item.correlation === creation.correlation);
                 if (candidates.length !== 1)
                     throw new PublicationBlock("uncertain", "Reconcile the signed draft creation with its exact hosted pull request.");
@@ -377,6 +443,7 @@ export class DraftPublicationService {
                 const state = pull?.sourceHead === request.sourceHead && current ? current.state : "unpushed";
                 return this.result(request, current, state, state === "unpushed" ? "Use the approved manual publication route." : undefined);
             }
+            requireMatch(!pull || pull.draft || observation.sourceHead === sourceHead, "Return the ready PR to draft before repairing its source.");
             observation = await this.advanceBranch(request, observation, !current, readbackOnly);
             confirmedPushHead = observation.confirmedPush?.sourceHead;
             if (readbackOnly && !current) {
@@ -397,7 +464,7 @@ export class DraftPublicationService {
                 requireMatch(before.sourceHead === sourceHead && before.pulls.length === 0, "The hosted topic changed before draft creation.");
                 await this.local(request, false);
                 const authorization = await this.approval(request, "create");
-                const { attempt, won } = await this.claim({ scope, effect: "create", sourceHead, targetHead, expectedRemoteHead }, id, authorization);
+                const { attempt, won } = await this.claim({ scope, effect: "create", sourceHead, targetHead, expectedRemoteHead }, id, authorization, request);
                 if (won) {
                     try {
                         await this.dependencies.host.createDraft({ repository: scope.repository, sourceRef: scope.sourceRef, targetRef: scope.targetRef,
@@ -405,6 +472,7 @@ export class DraftPublicationService {
                     }
                     catch { /* Reconcile the signed effect through the all-state listing. */ }
                 }
+                await this.readback(attempt);
                 observation = await this.observe(request);
                 const candidates = observation.pulls.filter(item => item.correlation === attempt.correlation);
                 if (candidates.length !== 1)
@@ -446,6 +514,7 @@ export class DraftPublicationService {
                 const observation = await this.observe(request), pull = observation.pulls.find(item => item.number === pullNumber);
                 requireMatch(pull && observation.sourceHead === publishedHead, "The bound pull request or its published head changed before the checkpoint.");
                 this.verifyPull(request, observation, pull);
+                requireMatch(pull.draft, "Return the ready PR to draft before publishing a checkpoint.");
                 return pull;
             };
             const listComments = async () => {
@@ -467,7 +536,7 @@ export class DraftPublicationService {
                 await this.local(request, false);
                 const authorization = await this.approval(request, "comment", event);
                 const claimed = await this.claim({ scope, effect: "comment", sourceHead, targetHead, expectedRemoteHead, pullNumber,
-                    publishedHead, contentDigest: digest(content) }, id, authorization);
+                    publishedHead, contentDigest: digest(content) }, id, authorization, request, event);
                 attempt = claimed.attempt;
                 if (claimed.won) {
                     try {
@@ -477,6 +546,7 @@ export class DraftPublicationService {
                     catch { /* Reconcile the existing comment without mutating the human discussion. */ }
                 }
             }
+            await this.readback(attempt);
             const matches = before.some(comment => comment.correlation === attempt.correlation) ? before : await listComments();
             const selected = matches.filter(comment => comment.correlation === attempt.correlation);
             if (selected.length !== 1 || selected[0].body !== `${content}\n\n${marker(attempt.correlation)}`) {

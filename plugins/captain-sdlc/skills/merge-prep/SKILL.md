@@ -5,6 +5,16 @@ description: Pull a target branch into the existing task worktree, resolve confl
 
 # Merge Prep
 
+## Hosted readiness
+
+Use the actual approved destination and its current head to identify workers, integrated features
+and standalone changes. After local qualification and independent review, inspect the existing PR
+and signed transition status. Worker readiness, worker landing and synchronization of the open
+feature draft must incur zero routine hosted runs. Verify the resulting feature message and tree.
+Honor mandatory worker rules or hold for the missing decision. Qualify the net feature change or
+a standalone integration once, adopting exact existing runs and results before any effect.
+Wait for missing trusted evidence and preserve separate human, merge and release gates.
+
 ## Developer changelog artifact
 
 For new work, use the [changelog skill](../changelog/SKILL.md) to prepare a root

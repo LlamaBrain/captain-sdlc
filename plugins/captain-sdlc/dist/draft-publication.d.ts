@@ -1,3 +1,4 @@
+import type { DraftBaseline, DraftReadback, DraftWriteInput } from "./draft-actions.js";
 import type { HostedRepository } from "./hosted-squash.js";
 export type DraftPublicationScope = {
     intentId: string;
@@ -80,6 +81,10 @@ export interface DraftPublicationHost {
     }): Promise<DraftPublicationComment>;
 }
 export interface DraftPublicationDependencies {
+    actions?: {
+        before(input: DraftWriteInput): Promise<DraftBaseline>;
+        after(input: DraftWriteInput, baseline: DraftBaseline): Promise<DraftReadback>;
+    };
     host: DraftPublicationHost;
     /** Check the authoritative run/lease, owned source, current pins, and the substantive commit. */
     inspectLocal(request: Readonly<DraftPublicationRequest>): Promise<{
@@ -141,8 +146,10 @@ export declare class DraftPublicationService {
     private observe;
     private local;
     private approval;
+    private checkRoute;
     private claim;
     private existingAttempt;
+    private readback;
     private confirm;
     private verifyPull;
     private record;

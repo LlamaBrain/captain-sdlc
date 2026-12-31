@@ -1,10 +1,11 @@
 {
   "name": "@captain-sdlc/codex-plugin",
-  "version": "0.25.4",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json && esbuild src/server.ts src/metrics/cli.ts --bundle --platform=node --format=esm --outdir=dist && node scripts/build-windows-launcher.mjs",
+    "build": "tsc -p tsconfig.json && npm run bundle && node scripts/build-windows-launcher.mjs",
+    "bundle": "esbuild src/server.ts src/metrics/cli.ts --bundle --platform=node --format=esm --outdir=dist \"--banner:js=import { createRequire as __nodeRequire } from 'node:module'; const require = __nodeRequire(import.meta.url);\"",
     "test:windows": "node --test tests/windows-launcher.test.mjs",
     "test:windows:hosted": "node scripts/windows-native-ci.mjs",
     "qualify:windows": "node scripts/windows-qualification-runner.mjs",
@@ -19,6 +20,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.17.4",
+    "yaml": "2.9.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

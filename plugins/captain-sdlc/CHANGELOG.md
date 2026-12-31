@@ -4,6 +4,7 @@
 
 ### Added
 
+- Bind verified draft updates to the approved owner and run history, then check feature readiness against signed local and independent evidence (v0.26.0).
 - Coordinate manually launched workers using scoped Captain observations, operator decisions and delivery receipts (v0.25.0).
 
 ### Changed

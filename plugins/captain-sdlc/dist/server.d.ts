@@ -1,9 +1,11 @@
 import { type HostedBase } from "./workspace.js";
 import { captainCancelFailedBegin } from "./failed-begin-cancellation.js";
+import { type MergeStatus } from "./merge-workflow.js";
 import { z } from "zod";
 import { LifecycleStore, checkpointStatus, type ExternalTaskReference, type HitlCheck, type PlanReference, type Run } from "./lifecycle.js";
 import { git } from "./workspace.js";
 import { abortMerge, applyPreparedCommit, assertWorktreeBinding, commitAtomic, commitEvidence, ensureWorktree, loadPolicy, prepareMerge, preparedMergeState, reconcilePreparedCommit, reconcilePreparedMerge, repositoryIdentity } from "./workspace.js";
+import { planTaskDraftCommit } from "./draft-publication-binding.js";
 import type { IssueIdentity } from "./task-association.js";
 export declare const taskIdSchema: z.ZodString;
 export type CaptainBeginStage = "reservation" | "lease-acquired" | "worktree-created" | "run" | "permit" | "active";
@@ -195,7 +197,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "blocked" | "integrated" | "ready" | "unknown" | "draft" | "active" | "paused" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -216,7 +218,7 @@ export declare function captainBegin(store: LifecycleStore, { intent_id, objecti
                 ref?: string;
                 head?: string;
                 evidence_digest?: string;
-                state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                state: "blocked" | "integrated" | "ready" | "unknown" | "draft" | "active" | "paused" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
                 next_action: string;
                 pending_publication_attempts?: string[];
                 local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -515,7 +517,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "blocked" | "integrated" | "ready" | "unknown" | "draft" | "active" | "paused" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -536,7 +538,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
                 ref?: string;
                 head?: string;
                 evidence_digest?: string;
-                state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                state: "blocked" | "integrated" | "ready" | "unknown" | "draft" | "active" | "paused" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
                 next_action: string;
                 pending_publication_attempts?: string[];
                 local_checkpoint?: ReturnType<typeof checkpointStatus>;
@@ -595,6 +597,7 @@ export declare function captainResume(store: LifecycleStore, resumeIntentId: str
     evidence: Array<Record<string, unknown>>;
 }>;
 export type CaptainCommitDependencies = {
+    planDraft?: (store: LifecycleStore, run: Run, tree: string) => ReturnType<typeof planTaskDraftCommit>;
     applyPreparedCommit: typeof applyPreparedCommit;
     assertWorktreeBinding: typeof assertWorktreeBinding;
     commitAtomic: typeof commitAtomic;
@@ -632,4 +635,5 @@ export declare function captainPrepareMerge(store: LifecycleStore, { intent_id, 
 export declare function captainAbortMerge(store: LifecycleStore, { intent_id }: {
     intent_id: string;
 }, dependencies?: CaptainMergeDependencies): Promise<Run>;
+export declare function preparedDraftsForReadiness(dataRoot: string, merge: MergeStatus): Promise<import("./draft-publication.js").SignedDraftPublication[]>;
 export declare function startCaptainMcp(): Promise<void>;

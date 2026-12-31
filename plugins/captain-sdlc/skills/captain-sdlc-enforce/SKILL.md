@@ -176,12 +176,15 @@ and the next action in the signed handoff.
 
 Call `captain_verify_checkpoint` with the checkpoint commit in `expected_head` and the smallest
 applicable captured check in `scope`. The signed result records local verification at that revision.
-Once the first substantive checkpoint verifies, apply the existing publication permission and create or
-update the same draft promptly. For manual publication, preview the exact selection and its approved
-public text and apply the verified authorization. Configured solo publication can continue from its
-existing signed selection. Local-only tasks retain their local commit and next action without network
-publication. Full implementation proof, Merge Prep, hosted checks and release approval continue under
-their captured requirements.
+Preview the approved public text and exact refs with `captain_publish_draft` before the first
+substantive commit when possible. Apply the selection under authenticated authority. The default
+for fresh and upgraded projects continues one signed watch at each verified checkpoint and repair.
+Honor manual, local-only and narrower instructions. Keep each development update at zero hosted
+runs. Inspect triggers, rules and the actual outgoing message before writing. Use `[skip ci]` only
+on outgoing draft commits where it suppresses every matching event. Never place it in public titles
+or final integration messages. Preserve the pre-write baseline and reconcile the complete Actions
+window after each effect. Report unresolved visibility or unexpected run IDs before any further write.
+Full proof, Merge Prep, review and release approval retain their captured requirements.
 
 After an interruption, read the original task and its checkpoint and publication results before taking
 any action. Continue the same branch, exact prepared commit and draft. Reconcile a pending provider

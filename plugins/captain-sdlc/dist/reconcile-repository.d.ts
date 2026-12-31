@@ -123,7 +123,7 @@ export declare function reconcileRepository(dataRoot: string, args: AuditArgs, a
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "blocked" | "integrated" | "ready" | "unknown" | "draft" | "active" | "paused" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof import("./lifecycle.js").checkpointStatus>;
@@ -148,7 +148,7 @@ export declare function reconcileRepository(dataRoot: string, args: AuditArgs, a
                 ref?: string;
                 head?: string;
                 evidence_digest?: string;
-                state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+                state: "blocked" | "integrated" | "ready" | "unknown" | "draft" | "active" | "paused" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
                 next_action: string;
                 pending_publication_attempts?: string[];
                 local_checkpoint?: ReturnType<typeof import("./lifecycle.js").checkpointStatus>;
@@ -853,7 +853,7 @@ export declare function observeStartupContinuity(dataRoot: string, checkout: str
         ref?: string;
         head?: string;
         evidence_digest?: string;
-        state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+        state: "blocked" | "integrated" | "ready" | "unknown" | "draft" | "active" | "paused" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
         next_action: string;
         pending_publication_attempts?: string[];
         local_checkpoint?: ReturnType<typeof import("./lifecycle.js").checkpointStatus>;
@@ -874,7 +874,7 @@ export declare function observeStartupContinuity(dataRoot: string, checkout: str
             ref?: string;
             head?: string;
             evidence_digest?: string;
-            state: "blocked" | "integrated" | "ready" | "unknown" | "paused" | "draft" | "active" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
+            state: "blocked" | "integrated" | "ready" | "unknown" | "draft" | "active" | "paused" | "integrated_with_open_requirements" | "retirement_pending" | "awaiting_begin" | "locally_verified";
             next_action: string;
             pending_publication_attempts?: string[];
             local_checkpoint?: ReturnType<typeof import("./lifecycle.js").checkpointStatus>;

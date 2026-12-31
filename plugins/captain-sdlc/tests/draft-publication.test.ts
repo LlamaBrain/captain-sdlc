@@ -69,6 +69,10 @@ async function fixture(t) {
     },
     async pushRef(input) {
       await signedAttempts("push");
+      const attempts = await readdir(path.join(root,"draft-publication-attempts"));
+      const name = attempts.find(name => name.startsWith("push-") && name.endsWith(".json"));
+      const observed = await readAuthorizedReadOnly(root,"draft-publication-attempts",name.slice(0,-5));
+      guard.captured = observed?.baseline?.runs?.[0] === 42;
       calls.push({ type: "push", ...input });
       assert.deepEqual(input.repository, scope.repository);
       assert.equal(refs.get(input.ref) ?? null, input.expectedHead);
@@ -106,7 +110,26 @@ async function fixture(t) {
     async verifySourcePublication() { return state.sourceVerified; },
     async authorize(_request, effect) { return state.authorized ? `approval-${effect}` : null; },
   };
-  return { root, service: () => new implementation.DraftPublicationService(root, dependencies), refs, pulls, calls, comments, state, exactPull };
+  const guard = { hold: "", before: [], after: [], unavailable: false, unexpected: false, revoke: false, captured: false };
+  const actions = {
+    async before(input) {
+      guard.before.push(input.effect);
+      if (guard.hold === input.effect) throw new Error("Unsuppressible pull_request_target on refs/heads/dev");
+      if (guard.revoke) state.authorized = false;
+      return { binding: "d".repeat(64), since: "2026-12-30T01:02:03.000Z", runs: [42], tree: "1".repeat(40),
+        workflows: ["test.yml"], marked: true };
+    },
+    async after(input, baseline) {
+      guard.after.push(input.effect);
+      assert.deepEqual(baseline.runs, [42]);
+      if (guard.unavailable) throw new Error("Evidence delayed");
+      return { sourceHead: input.sourceHead, targetHead: input.targetHead, tree: baseline.tree,
+        draft: pulls.length ? true : null, ...(pulls.length ? { pullNumber: 42 } : {}),
+        runIds: guard.unexpected ? [77194] : [], verified: !guard.unexpected };
+    },
+  };
+  return { root, service: (checks = actions) => new implementation.DraftPublicationService(root, { ...dependencies, actions: checks }),
+    refs, pulls, calls, comments, state, exactPull, guard };
 }
 
 test("new draft and source effects await local verification without weakening the checkpoint comment", async t => {
@@ -306,4 +329,83 @@ test("read-only repository inventory retains signed bindings and does not create
   assert.equal(bindings.length, 1);
   assert.equal(bindings[0].pullNumber, 42);
   assert.deepEqual(await read(f.root, path.resolve("other-repository", ".git")), []);
+});
+
+// CAP-TSK-CONT exercises the real signed journal with a disposable host.
+test("draft guard refuses missing inspection, unsuppressible triggers and revoked authority before any effect", async t => {
+  const f = await fixture(t);
+  assert.equal((await f.service(null).publish(request)).state, "blocked");
+  for (const effect of ["push", "create"]) {
+    f.guard.hold = effect;
+    const result = await f.service().publish(request);
+    assert.equal(result.state, "blocked");
+    assert.match(result.reason, /pull_request_target/);
+    if (effect === "push") assert.deepEqual(f.calls, []);
+    else assert.deepEqual(f.calls.map(c => c.type), ["push"]);
+  }
+  f.guard.hold = "";
+  f.guard.revoke = true;
+  assert.equal((await f.service().publish(request)).state, "denied");
+  assert.deepEqual(f.calls.map(c => c.type), ["push"]);
+});
+
+test("draft guard preserves original Actions baseline before lost push and restart, including later repair", async t => {
+  const f = await fixture(t);
+  f.state.losePush = true;
+  f.guard.unavailable = true;
+  const first = await f.service().publish(request);
+  assert.equal(first.state, "uncertain");
+  assert.deepEqual(f.calls.map(c => c.type), ["push"]);
+  assert.equal(f.guard.captured, true);
+  assert.deepEqual(f.guard.before, ["push"]);
+  f.guard.unavailable = false;
+  f.state.loseCreate = true;
+  const resumed = await f.service().publish(request);
+  assert.equal(resumed.state, "draft");
+  assert.deepEqual(f.guard.before, ["push","create"]);
+  assert.deepEqual(f.guard.after, ["push","push","create"]);
+  f.state.head = newer;
+  f.guard.hold = "push";
+  const delta = { ...request, expectedRemoteHead: sourceHead, sourceHead: newer };
+  assert.equal((await f.service().publish(delta)).state, "blocked");
+  f.guard.hold = "";
+  assert.equal((await f.service().publish(delta)).publishedHead, newer);
+  assert.equal((await f.service().publish(delta)).pullNumber, 42);
+  assert.deepEqual(f.calls.map(c => c.type), ["push","create","push"]);
+  assert.deepEqual(f.guard.after, ["push","push","create","push"]);
+});
+
+test("draft guard retains an unintended Actions run across restart and blocks further publication", async t => {
+  const f = await fixture(t);
+  f.guard.unexpected = true;
+  const first = await f.service().publish(request);
+  assert.equal(first.state, "blocked");
+  assert.match(first.reason, /77194/);
+  f.guard.unexpected = false;
+  const replay = await f.service().publish(request);
+  assert.equal(replay.state, "blocked");
+  assert.match(replay.reason, /77194/);
+  assert.deepEqual(f.calls.map(c => c.type), ["push"]);
+});
+
+test("draft guard checks comments independently and never advances a ready PR during repair", async t => {
+  const f = await fixture(t);
+  assert.equal((await f.service().publish(request)).state, "draft");
+  f.guard.hold = "comment";
+  const checkpoint = await f.service().checkpoint({ ...request, expectedRemoteHead: sourceHead },
+    { progress: "paused", verifiedHead: null });
+  assert.equal(checkpoint.state, "blocked");
+  assert.deepEqual(f.comments, []);
+  f.pulls[0].draft = false;
+  f.state.head = newer;
+  const repair = await f.service().publish({ ...request, sourceHead: newer, expectedRemoteHead: sourceHead });
+  assert.equal(repair.state, "blocked");
+  assert.deepEqual(f.calls.map(c => c.type), ["push","create"]);
+});
+
+test("draft guard keeps suppression markers out of titles and refuses unverified draft effects", async t => {
+  const f = await fixture(t);
+  const marked = { ...request, publicText: { ...publicText, title: "[skip ci] task" } };
+  assert.equal((await f.service().publish(marked)).state, "blocked");
+  assert.deepEqual(f.calls, []);
 });

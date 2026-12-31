@@ -18,6 +18,16 @@ declare const defaultTransport: import("./github-host-transport.js").GitHubHostT
         exhaustedRateLimit(): void;
     }): Promise<import("./github-host-transport.js").GitHubActionsReader>;
     observeRepository(fullName: string): Promise<import("./github-host-transport.js").GitHubRepositoryObservation>;
+    changeDraft(input: {
+        repository: import("./hosted-squash.js").HostedRepository;
+        pullNumber: number;
+        sourceRef: string;
+        targetRef: string;
+        sourceHead: string;
+        targetHead: string;
+        mergeHead: string;
+    }, effect: "ready" | "restore", authorize: () => Promise<boolean>): Promise<void>;
+    draftReader(repository: import("./hosted-squash.js").HostedRepository): (args: string[]) => Promise<string>;
     draft: Omit<import("./draft-publication.js").DraftPublicationHost, "pushRef">;
     tasks: {
         readIssue(repository: import("./hosted-squash.js").HostedRepository, number: number): Promise<import("./github-host-transport.js").GitHubIssueObservation>;

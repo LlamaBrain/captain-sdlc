@@ -7,6 +7,9 @@ const generation = "a".repeat(64), head = "b".repeat(40);
 const prefixes = ["mcp__captain_sdlc__", "captain_sdlc__", "tools.captain_sdlc__"];
 const session = { session_id: "owner" }, run = { intent_id: "task" };
 const operations: Record<string, [Record<string, unknown>, string[]]> = {
+  publish_draft: [{ ...run, ...session, preview: true, repository: { id: 19, full_name: "Fixture/game" },
+    target_ref: "refs/heads/dev", source_head: head, target_head: head, expected_remote_head: null,
+    public_text: { title: "Game", scope: "Shared change", acceptance: ["Runs"], next_action: "Verify" } }, []],
   prepare_dependencies: [{ ...run, ...session, package_root: "." }, []],
   link_blocker: [{ ...session, blocker_intent_id: "task", blocked_intent_id: "parent" }, ["tdd_red","implement","prove","hitl"]],
   recover_interrupted_session: [{ ...session, ...run, expected_run_revision: 2, expected_session_lease_revision: 1,
@@ -53,4 +56,16 @@ test("operator, client and deferred publication paths reject ordinary permits", 
     assert.equal(mutationDecision({ toolName: prefixes[0]+"captain_"+op, sessionId: "owner", intentId: "task",
       cwd: process.cwd(), permit: { sessionId:"owner", intentId:"task", worktreePath:process.cwd(), phase:"implement" } }).allow, false);
   }
+});
+
+test("draft hook refuses malformed selections and caller-supplied authority", () => {
+  const [args] = operations.publish_draft;
+  const check = (extra: Record<string,unknown>) => mutationDecision({
+    toolName: prefixes[0] + "captain_publish_draft", sessionId: "owner", intentId: "task",
+    cwd: process.cwd(), permit: null, toolArgs: { ...args, preview: false, ...extra },
+  }).allow;
+  assert.equal(check({}), true);
+  for (const extra of [{ approval: "trusted" }, { public_text: { approval: true } }, { source_head: "stale" },
+    { repository: {id:19,full_name:"Fixture/game",approved:true} }, { session_id:"prior-owner" },
+    { checkpoint: {progress:"verified",verified_head:"not-a-head"} }]) assert.equal(check(extra), false);
 });

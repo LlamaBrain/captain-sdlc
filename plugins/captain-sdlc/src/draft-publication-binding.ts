@@ -1,13 +1,21 @@
+import { prepareDraftChild, type ChildSelection } from "./draft-commit.js";
+import { driveReadyDraft } from "./draft-prepared.js";
+import { evaluateReadiness, type ReadyObservation } from "./draft-readiness.js";
+import type { ReadyEvidenceProvider } from "./draft-ready-policy.js";
+import type { MergeStatus } from "./merge-workflow.js";
+import { observeReadyGitHub } from "./draft-ready-github.js";
+import { beforeDraftWrite, afterDraftWrite, planDraftCommit, type DraftReadDeps } from "./draft-actions.js";
+import type { DraftPublicationDependencies, SignedDraftPublication } from "./draft-publication.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { putAuthorizedOnceExact, readAuthorizedReadOnly } from "./authority.js";
-import { DraftPublicationService, type DraftCheckpoint, type DraftPublicationEffect, type DraftPublicationHost,
+import { readRepositoryDraftAttempts, readRepositoryDraftPublications, DraftPublicationService, type DraftCheckpoint, type DraftPublicationEffect, type DraftPublicationHost,
   type DraftPublicationRequest, type DraftPublicationText } from "./draft-publication.js";
 import { createGitHubHostTransport } from "./github-host-transport.js";
 import { checkpointStatus, type LifecycleStore, type Run } from "./lifecycle.js";
-import { assertSafeGitAttributesAtCommit, assertWorktreeBinding, git, gitForGitHub, sourceState } from "./workspace.js";
+import { assertSafeGitAttributesAtCommit, assertWorktreeBinding, git, gitRaw, gitForGitHub, sourceState } from "./workspace.js";
 
 type Repository = DraftPublicationRequest["scope"]["repository"];
 type Mode = DraftPublicationRequest["mode"];
@@ -17,7 +25,7 @@ export type DraftSelection = { intentId: string; sessionId: string; repository: 
   sourceHead: string; targetHead: string; expectedRemoteHead: string | null; publicText: DraftPublicationText;
   existingPullNumber?: number; checkpoint?: DraftCheckpoint };
 
-type DraftTransport = { host: Omit<DraftPublicationHost, "pushRef">; publishRef: typeof publishExactRef };
+type DraftTransport = { signer?: DraftSigner; ready?: ReadyServices; actions?: DraftPublicationDependencies["actions"]; host: Omit<DraftPublicationHost, "pushRef">; publishRef: typeof publishExactRef };
 const approvalsBucket = "draft-publication-selections";
 const policyPath = ".captain-sdlc/publication-policy.json";
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -40,7 +48,12 @@ async function origin(run: Run, repository: Repository) {
 
 async function readPublicationPolicy(run: Run, repository: Repository, targetRef: string): Promise<{ mode: Mode; authority?: string }> {
   const pathAtBase = await git(["ls-tree", run.baseHead, "--", policyPath], run.projectRoot);
-  if (!pathAtBase) return { mode: "manual" };
+  if (!pathAtBase) {
+    const current = await git(["ls-tree", targetRef, "--", policyPath], run.projectRoot);
+    require(!current, "The target acquired a publication policy. Reconcile its rules before publishing.");
+    // This selects the default route only. Each effect still needs the authenticated selection.
+    return { mode: "solo", authority: "default:verified-draft-v1" };
+  }
   const objectAtBase = /^100644 blob ([a-f0-9]{40})\t\.captain-sdlc\/publication-policy\.json$/.exec(pathAtBase);
   require(objectAtBase, "The captured publication policy is not an ordinary committed file");
   const policy = JSON.parse(await git(["cat-file", "blob", objectAtBase[1]], run.projectRoot)) as {
@@ -129,7 +142,8 @@ export async function verifiedSourcePublication(run: Run, head: string) {
   return await git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], run.worktreePath) === "";
 }
 
-async function publishExactRef(run: Run, url: string, ref: string, head: string, expected: string | null) {
+async function publishExactRef(run: Run, url: string, ref: string, head: string, expected: string | null, repository: Repository,
+  authorize?: () => Promise<boolean>) {
   require(!await assertSafeGitAttributesAtCommit(run.worktreePath, head), "Use the existing approved publication route for the Git LFS source.");
   const parent = await realpath(tmpdir());
   const isolated = await mkdtemp(path.join(parent, "captain-draft-transport-"));
@@ -138,7 +152,9 @@ async function publishExactRef(run: Run, url: string, ref: string, head: string,
     await git(["config", "--local", "http.followRedirects", "false"], isolated);
     await git(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", run.worktreePath, head], isolated);
     require(await git(["rev-parse", "--verify", `${head}^{commit}`], isolated) === head, "The isolated publication transport lacks the approved commit.");
-    await gitForGitHub(["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, url, `${head}:${ref}`], isolated);
+    require(await github.draft.readRef(repository, ref) === expected, "The draft source changed before publication.");
+    if (authorize) require(await authorize(), "Publication authority changed before push");
+    await gitForGitHub(["push", "--porcelain", "--no-follow-tags", url, `${head}:${ref}`], isolated);
   } finally {
     if (path.dirname(isolated) === parent && path.basename(isolated).startsWith("captain-draft-transport-")) await rm(isolated, { recursive: true });
   }
@@ -163,14 +179,37 @@ async function prepareTaskPublication(transport: DraftTransport, dataRoot: strin
     }
   }
   const readRun = () => store.draftPublicationRun(run.intentId, selection.sessionId);
+  const authorization = async (effect: DraftPublicationEffect) => {
+    const current = await readRun();
+    verifyCheckpoint(current, selection.checkpoint);
+    const active = await readPublicationPolicy(current, request.scope.repository, request.scope.targetRef);
+    if (active.mode !== policy.mode || active.authority !== policy.authority) return null;
+    await origin(current, request.scope.repository);
+    if (effect !== "comment" && current.status === "paused") return null;
+    if (automatic && effect !== "bind") {
+      const original = await verifiedAuthorization(store, current, automatic.approval, automatic.targetRef);
+      return original && active.authority ? `${active.authority}:${original}` : null;
+    }
+    return manual ? verifiedAuthorization(store, current, approval, request.scope.targetRef) : null;
+  };
+  const deps = workflowReader(run, request.scope.repository);
   const service = new DraftPublicationService(dataRoot, {
+    actions: transport.actions ?? {
+      before: input => beforeDraftWrite(input, deps),
+      after: (input, baseline) => afterDraftWrite(input, deps, baseline),
+    },
     host: { ...transport.host,
       async createDraft(input) {
         const current = await readRun();
         await origin(current, input.repository);
         require(input.sourceHead === request.sourceHead && await verifiedSourcePublication(current, input.sourceHead),
           "The exact signed source verification changed before draft creation");
+        require(await authorization("create"), "Draft creation authority was withdrawn");
         return transport.host.createDraft(input);
+      },
+      async appendComment(input) {
+        require(await authorization("comment"), "Draft comment authority was withdrawn");
+        return transport.host.appendComment(input);
       },
       async pushRef({ repository, ref, head, expectedHead }) {
         const current = await readRun();
@@ -179,7 +218,8 @@ async function prepareTaskPublication(transport: DraftTransport, dataRoot: strin
           "The authorized draft source changed before push");
         require(await verifiedSourcePublication(current, head), "The exact signed source verification changed before push");
         require(expectedHead === null || await hasAncestor(expectedHead, head, current.worktreePath), "Refusing to replace unpublished remote work");
-        await transport.publishRef(current, url, ref, head, expectedHead);
+        await transport.publishRef(current, url, ref, head, expectedHead, repository,
+          async () => !!await authorization("push") && await verifiedSourcePublication(await readRun(), head));
       },
     },
     async inspectLocal(candidate) {
@@ -191,19 +231,17 @@ async function prepareTaskPublication(transport: DraftTransport, dataRoot: strin
         containsExpectedRemoteHead: candidate.expectedRemoteHead === null || await hasAncestor(candidate.expectedRemoteHead, pinned.head, current.worktreePath) };
     },
     async verifySourcePublication(candidate) { return verifiedSourcePublication(await readRun(), candidate.sourceHead); },
-    async authorize(_candidate, effect: DraftPublicationEffect) {
-      const current = await readRun();
-      verifyCheckpoint(current, selection.checkpoint);
-      if (effect !== "comment" && current.status === "paused") return null;
-      if (automatic && effect !== "bind") {
-        const original = await verifiedAuthorization(store, current, automatic.approval, automatic.targetRef);
-        const currentPolicy = await readPublicationPolicy(current, request.scope.repository, request.scope.targetRef);
-        return original && currentPolicy.authority ? `${currentPolicy.authority}:${original}` : null;
-      }
-      return manual ? verifiedAuthorization(store, current, approval, request.scope.targetRef) : null;
-    },
+    authorize: (_candidate, effect) => authorization(effect),
   });
-  return { service, request };
+  async function publish() {
+    const result = await service.publish(request);
+    if (result.state !== "blocked" || !result.reason?.startsWith("Draft head needs [skip ci]") ||
+        (selection.expectedRemoteHead !== selection.sourceHead && result.publishedHead !== selection.sourceHead)) return result;
+    const candidate = await prepareBoundChild(transport, dataRoot, store, selection, "suppress", automatic);
+    return { ...result, reason: result.reason + ". " + candidate.reason,
+      ...(candidate.state === "candidate" ? { child: candidate.child } : {}) };
+  }
+  return { service, request, publish };
 }
 
 async function refreshBoundDraft(transport: DraftTransport, dataRoot: string, store: LifecycleStore, run: Run,
@@ -228,14 +266,19 @@ async function refreshBoundDraft(transport: DraftTransport, dataRoot: string, st
       repository: saved.repository, targetRef: saved.targetRef, sourceHead: current.head, targetHead,
       expectedRemoteHead: known?.publishedHead ?? null, publicText: saved.publicText,
       ...(saved.existingPullNumber ? { existingPullNumber: saved.existingPullNumber } : {}) };
-    const { service, request } = await prepareTaskPublication(transport, dataRoot, store, selection, saved);
-    if (!checkpoint) return await service.publish(request);
+    const { service, request, publish } = await prepareTaskPublication(transport, dataRoot, store, selection, saved);
+    if (!checkpoint) return await publish();
     const recovered = await service.reconcile(request);
     if (recovered && (recovered.state === "offline" || recovered.state === "uncertain" || recovered.state === "blocked")) return recovered;
-    const publishedHead = recovered?.pullNumber ? recovered.publishedHead : known?.publishedHead;
+    let publishedHead = recovered?.pullNumber ? recovered.publishedHead : known?.publishedHead;
     if (!publishedHead) {
-      if (checkpoint.progress === "verified" && checkpoint.verifiedHead === current.head) return await service.publish(request);
+      if (checkpoint.progress === "verified" && checkpoint.verifiedHead === current.head) return await publish();
       return recovered ?? { state: "unpushed", reason: "The task has no signed hosted draft binding yet." };
+    }
+    if (checkpoint.progress === "verified" && checkpoint.verifiedHead === current.head && current.head !== publishedHead) {
+      const advanced = await publish();
+      if (advanced.state !== "draft" || advanced.publishedHead !== current.head) return advanced;
+      publishedHead = advanced.publishedHead;
     }
     const event = await prepareTaskPublication(transport, dataRoot, store, { ...selection,
       expectedRemoteHead: publishedHead, checkpoint }, saved);
@@ -245,11 +288,145 @@ async function refreshBoundDraft(transport: DraftTransport, dataRoot: string, st
   }
 }
 
+/** Configured by a trusted host. The owner cannot inject a key, signer or approval through tool arguments. */
+export interface DraftSigner {
+  authorize(input: Readonly<ChildSelection>): Promise<string | null>;
+  sign(input: Readonly<ChildSelection>, message: string): Promise<string>;
+  verifySignature(input: Readonly<ChildSelection>, head: string): Promise<boolean>;
+}
+
+async function prepareBoundChild(transport: DraftTransport, dataRoot: string, store: LifecycleStore,
+  selection: DraftSelection, purpose: ChildSelection["purpose"], watch?: WatchedDraft) {
+  const blocked = (reason: string) => ({ state: "blocked" as const, reason });
+  const signer = transport.signer;
+  if (!signer) return blocked("A separately authorized configured signer is required for a same-tree candidate.");
+  try {
+    const { run, request, approval } = await prepare(store, selection);
+    const tree = run.committedState?.tree;
+    if (!tree || request.mode !== "solo" || selection.checkpoint) return blocked("Missing clean signed parent or eligible draft policy.");
+    const pins: ChildSelection = { task: run.intentId, owner: run.sessionId, repository: request.scope.repository,
+      ref: request.scope.sourceRef, parent: selection.sourceHead, tree, base: selection.targetHead, purpose };
+    const child = await prepareDraftChild(dataRoot, pins, {
+      async inspect() {
+        const active = await prepare(store, selection);
+        const { run: current } = active;
+        const authority = await verifiedAuthorization(store, current, watch?.approval ?? approval, selection.targetRef);
+        require(authority && active.approval === approval && current.runId === run.runId &&
+          current.revision === run.revision && current.status !== "paused" &&
+          await verifiedSourcePublication(current, pins.parent), "Missing verified publication owner");
+        const [remote, base, local] = await Promise.all([
+          transport.host.readRef(pins.repository, pins.ref), transport.host.readRef(pins.repository, selection.targetRef),
+          git(["rev-parse", "HEAD"], run.worktreePath),
+        ]);
+        require(remote === pins.parent && base === pins.base && local === remote, "The remote child pins changed");
+        const marked = (await git(["show", "-s", "--format=%B", local], run.worktreePath)).includes("[skip ci]");
+        require(marked === (purpose === "integration"), "A child is not applicable to this parent");
+        const permit = await signer!.authorize(structuredClone(pins));
+        return { ...pins, local, remote, authorization: permit && digest([authority, permit]), eligible: !!permit };
+      },
+      sign: message => signer.sign(structuredClone(pins), message),
+      async verify(head) {
+        const raw = await git(["show", "-s", "--format=%P%n%T%n%B", head], run.worktreePath);
+        const [parents, childTree, ...message] = raw.split("\n");
+        return { head, parents: parents.split(" "), tree: childTree,
+          signed: await signer!.verifySignature(structuredClone(pins), head), message: message.join("\n") };
+      },
+    });
+    return { state: "candidate" as const, child,
+      reason: "Use the approved adoption route and repeat exact local checks and independent review before publication." };
+  } catch {
+    return blocked("Reconcile the exact signed parent, owner, child purpose, independent approval and configured signature.");
+  }
+}
+
+type ReadyServices = {
+  provider?: ReadyEvidenceProvider;
+  dispatch?(observation: ReadyObservation, authorize: () => Promise<boolean>): Promise<void>;
+};
+
+async function advancePrepared(services: ReadyServices | undefined, dataRoot: string, store: LifecycleStore,
+  prep: MergeStatus, draft: SignedDraftPublication) {
+  const { scope, pullNumber, publishedHead } = draft;
+  const blocked = (reason: string) => ({ state: "blocked" as const, merge: false as const, reason });
+  const finalHead = prep.ready_inputs?.source.head;
+  const base = prep.target_binding.head;
+  if (!finalHead || prep.state !== "ready" || prep.source_binding.head !== finalHead ||
+      (prep.hosted_repository && (prep.hosted_repository.id !== scope.repository.id ||
+        prep.hosted_repository.fullName !== scope.repository.fullName)) ||
+      "refs/heads/" + prep.source_binding.branch !== scope.sourceRef ||
+      "refs/heads/" + prep.target_branch !== scope.targetRef || base !== draft.targetHead)
+    return blocked("Refresh signed Prep for this exact draft, source and target.");
+  if (!services?.provider) return blocked("Missing authenticated grant and independent review provider.");
+  try {
+    const owner = () => store.draftPublicationRun(scope.intentId, prep.session_id);
+    const run = await owner();
+    const { intentId, runId, sessionId, revision } = run;
+    const selector = { key: { repository: scope.repository, pullNumber }, run: { intentId, runId, sessionId, revision },
+      mergeId: prep.merge_id, mergeRevision: prep.revision, sourceRef: scope.sourceRef,
+      targetRef: scope.targetRef, publishedHead, base, finalHead };
+    const deps = workflowReader(run, scope.repository);
+    return await driveReadyDraft(dataRoot, selector, {
+      provider: services.provider,
+      async inspectLocal() {
+        const current = await owner();
+        if (current.runId !== runId || current.revision !== revision || current.status !== "green" ||
+            current.worktreePath !== prep.source_worktree || current.commonGitDir !== prep.source_binding.commonGitDir ||
+            (await readPublicationPolicy(current, scope.repository, scope.targetRef)).mode !== "solo" ||
+            !await verifiedSourcePublication(current, finalHead)) return false;
+        await origin(current, scope.repository);
+        await assertWorktreeBinding(prep.target_worktree, prep.target_branch, current.commonGitDir, base, true, prep.target_binding.gitDir);
+        const links = await readRepositoryDraftPublications(dataRoot, current.commonGitDir);
+        const pending = await readRepositoryDraftAttempts(dataRoot, current.commonGitDir);
+        return links.some(item => digest(item) === digest(draft)) &&
+          !pending.some(item => item.scope.intentId === intentId && item.state === "pending");
+      },
+      async observeGitHub(trusted) {
+        const decision = evaluateReadiness(trusted);
+        if (decision.route === "dispatch" && !services.dispatch)
+          throw Error("Readiness unverified: missing authorized dispatch adapter");
+        if (trusted.binding.finalHead !== trusted.binding.sourceHead) {
+          const raw = await git(["show", "-s", "--format=%P%n%T%n%B", finalHead], run.worktreePath);
+          const [parent, tree, ...message] = raw.split("\n");
+          require(parent === publishedHead && tree === trusted.binding.tree &&
+            !/\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]/i.test(message.join("\n")),
+            "Unverified integration child");
+          await git(["verify-commit", finalHead], run.worktreePath);
+        }
+        return observeReadyGitHub(trusted, deps);
+      },
+      async apply(binding, effect, observed, authorize) {
+        if (effect === "dispatch") {
+          require(services.dispatch, "Missing trusted dispatch adapter");
+          return services.dispatch(observed, authorize);
+        }
+        if (effect === "push") {
+          require(observed.child?.signed && !observed.child.marked && observed.head === publishedHead &&
+            observed.child.parent === publishedHead && observed.child.head === finalHead && observed.child.tree === binding.tree &&
+            binding.finalHead === finalHead && !observed.draft, "Invalid signed integration child");
+          const url = await origin(run, scope.repository);
+          return publishExactRef(run, url, scope.sourceRef, finalHead, publishedHead, scope.repository, authorize);
+        }
+        require(observed.mergeHead, "Unknown PR test merge");
+        await github.changeDraft({ repository: scope.repository, pullNumber, sourceRef: scope.sourceRef,
+          sourceHead: observed.head, targetRef: scope.targetRef, targetHead: base, mergeHead: observed.mergeHead }, effect, authorize);
+      },
+    });
+  } catch {
+    return blocked("Reconcile the current owner, signed draft, validated source and merge evidence.");
+  }
+}
+
 export function createDraftPublicationBindings(transport: DraftTransport) {
   return {
+    prepareTaskChild(dataRoot: string, store: LifecycleStore, selection: DraftSelection, purpose: ChildSelection["purpose"]) {
+      return prepareBoundChild(transport, dataRoot, store, selection, purpose);
+    },
+    advancePreparedDraft(dataRoot: string, store: LifecycleStore, prep: MergeStatus, draft: SignedDraftPublication) {
+      return advancePrepared(transport.ready, dataRoot, store, prep, draft);
+    },
     async publishTaskDraft(dataRoot: string, store: LifecycleStore, selection: DraftSelection) {
-      const { service, request } = await prepareTaskPublication(transport, dataRoot, store, selection);
-      return selection.checkpoint ? service.checkpoint(request, selection.checkpoint) : service.publish(request);
+      const { service, request, publish } = await prepareTaskPublication(transport, dataRoot, store, selection);
+      return selection.checkpoint ? service.checkpoint(request, selection.checkpoint) : publish();
     },
     refreshTaskDraft(dataRoot: string, store: LifecycleStore, run: Run, checkpoint?: DraftCheckpoint) {
       return refreshBoundDraft(transport, dataRoot, store, run, checkpoint);
@@ -257,6 +434,40 @@ export function createDraftPublicationBindings(transport: DraftTransport) {
   };
 }
 
-export const { publishTaskDraft, refreshTaskDraft } = createDraftPublicationBindings({
-  host: createGitHubHostTransport().draft, publishRef: publishExactRef,
+const github = createGitHubHostTransport();
+function workflowReader(run: Run, repository: Repository): DraftReadDeps {
+  return { git: args => gitRaw(args, run.worktreePath), gh: github.draftReader(repository) };
+}
+
+/** Compute a staged message only for the signed watched selection. Any missing
+ * coverage keeps the commit local. No authorization is inferred from a remote. */
+export async function planTaskDraftCommit(dataRoot: string, store: LifecycleStore, owner: Run, tree: string,
+  reader = workflowReader): Promise<"local-only" | "suppress" | "no-match"> {
+  try {
+    const saved = await readAuthorizedReadOnly<WatchedDraft>(dataRoot, approvalsBucket, owner.intentId);
+    const run = await store.draftPublicationRun(owner.intentId, owner.sessionId);
+    if (saved.schemaVersion !== 1 || saved.intentId !== run.intentId || saved.commonGitDir !== run.commonGitDir ||
+        run.runId !== owner.runId || run.status === "paused" || run.branch !== owner.branch ||
+        !await verifiedAuthorization(store, run, saved.approval, saved.targetRef)) return "local-only";
+    await origin(run, saved.repository);
+    if ((await readPublicationPolicy(run, saved.repository, saved.targetRef)).mode !== "solo") return "local-only";
+    const sourceRef = "refs/heads/" + run.branch;
+    const targetHead = await git(["rev-parse", "--verify", saved.targetRef + "^{commit}"], run.projectRoot);
+    const records = await readRepositoryDraftPublications(dataRoot, run.commonGitDir);
+    const previous = records.find(item => item.scope.intentId === run.intentId &&
+      item.scope.repository.id === saved.repository.id && item.scope.sourceRef === sourceRef && item.scope.targetRef === saved.targetRef);
+    return await planDraftCommit({ repository: saved.repository, sourceRef, targetRef: saved.targetRef, sourceHead: tree,
+      targetHead, expectedRemoteHead: previous?.publishedHead ?? null, effect: "push",
+      pullNumber: previous?.pullNumber ?? saved.existingPullNumber }, reader(run, saved.repository));
+  } catch {
+    // A local commit must remain possible offline. The independent publication
+    // fence requires coverage and a marked actual head wherever applicable.
+    return "local-only";
+  }
+}
+
+export const { publishTaskDraft, refreshTaskDraft, advancePreparedDraft } = createDraftPublicationBindings({
+  host: github.draft, publishRef: publishExactRef,
 });
+
+export { driveReadyDraft } from "./draft-prepared.js";

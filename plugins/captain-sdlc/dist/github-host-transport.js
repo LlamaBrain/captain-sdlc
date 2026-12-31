@@ -198,7 +198,7 @@ export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = ru
             const { status, body: result, rateLimited } = readHttp(response.stdout);
             if (rateLimited)
                 control?.exhaustedRateLimit();
-            if (status === (method === "POST" ? 201 : 200) && response.exitCode === 0 && result !== undefined)
+            if (status === (method === "POST" && endpoint !== "graphql" ? 201 : 200) && response.exitCode === 0 && result !== undefined)
                 return result;
             if (method === "POST") {
                 const refused = status !== undefined && [400, 401, 403, 404, 409, 422].includes(status);
@@ -451,6 +451,39 @@ export function createGitHubHostTransport(invoke = runGhApi, invokeEvidence = ru
     const readProject = createGitHubNativeProjectReader(invoke);
     return {
         openActionsRepository,
+        async changeDraft(input, effect, authorize) {
+            const { repository, pullNumber } = input;
+            assertRepository(repository);
+            assertNumber(pullNumber);
+            const restoring = effect === "restore";
+            const p = object(await api("GET", "/repos/" + repository.fullName + "/pulls/" + pullNumber), "Missing PR");
+            const exact = (side, ref, head) => {
+                const value = object(side, "Invalid PR branch");
+                return object(value.repo, "Missing PR repository").id === repository.id &&
+                    value.ref === branchName(ref) && value.sha === head && oidPattern.test(head);
+            };
+            assert((restoring || effect === "ready") && p.number === pullNumber && p.state === "open" && p.auto_merge === null &&
+                p.draft === !restoring && typeof p.node_id === "string" && /^[A-Za-z0-9_=-]+$/.test(p.node_id) &&
+                p.merge_commit_sha === input.mergeHead && oidPattern.test(input.mergeHead) &&
+                exact(p.head, input.sourceRef, input.sourceHead) && exact(p.base, input.targetRef, input.targetHead), "Draft transition pins changed");
+            const action = restoring ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
+            const query = "mutation($id:ID!){" + action + "(input:{pullRequestId:$id}){pullRequest{id isDraft}}}";
+            assert(await authorize(), "Draft transition authority withdrawn");
+            const outcome = object(await api("POST", "graphql", { query, variables: { id: p.node_id } }), "Unknown draft status");
+            const data = object(outcome.data, "Missing transition readback");
+            const changed = object(object(data[action], "Missing transition").pullRequest, "Missing changed PR");
+            assert(!outcome.errors && changed.id === p.node_id && changed.isDraft === restoring, "Unconfirmed draft transition");
+        },
+        draftReader(repository) {
+            assertRepository(repository);
+            const root = "repos/" + repository.fullName;
+            return async (args) => {
+                const [apiName, endpoint] = args;
+                assert(apiName === "api" && args.length === 2 && (endpoint === root || endpoint.startsWith(root + "/")) &&
+                    !/[\s\\#]|\.\.|%(?:25|2e|5c|00|0a|0d)/i.test(endpoint), "Invalid draft repository read");
+                return JSON.stringify(await api("GET", "/" + endpoint));
+            };
+        },
         readPullRequest,
         readTopicHead,
         tasks: { readIssue, readProject, readPolicyBlob },
