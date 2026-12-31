@@ -32,7 +32,10 @@ export declare function readOnlyWorktreeStatus(worktree: string, includeIgnored?
     status: string;
     uninspected: string[];
 }>;
-export declare function loadPolicy(projectRoot: string, baseHead: string, planPaths?: string[], hitlChecks?: HitlCheck[]): Promise<ProjectPolicy>;
+export declare function loadPolicy(projectRoot: string, baseHead: string, planPaths?: string[], hitlChecks?: HitlCheck[], merge?: {
+    targetHead: string;
+    strictness: "low" | "standard" | "strict";
+}): Promise<ProjectPolicy>;
 /** Resolve the registered primary checkout, validating it against Git's common directory. */
 export declare function primaryRepositoryRoot(projectRoot: string, expectedCommonGitDir?: string): Promise<string>;
 /** Read the committed path policy without requiring the local release checker. */

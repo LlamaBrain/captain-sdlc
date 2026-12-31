@@ -245,8 +245,10 @@ export class MergeWorkflowStore {
         const source = await assertWorktreeBinding(sourceRoot), target = await assertWorktreeBinding(targetRoot, args.target_branch, source.commonGitDir);
         if (source.branch === target.branch) throw new Error("source and target branches must differ");
         await assertNoOperation(sourceRoot); await assertNoOperation(targetRoot); await repositoryIdentity(sourceRoot); await repositoryIdentity(targetRoot);
-        const policy = await loadPolicy(sourceRoot, source.head), mergePolicyText = await committedFile(sourceRoot, source.head, ".captain-sdlc/merge-policy.json"), mergePolicy = JSON.parse(mergePolicyText ?? '{"schema_version":1,"strictness":"low"}');
+        const mergePolicyText = await committedFile(sourceRoot, source.head, ".captain-sdlc/merge-policy.json"), mergePolicy = JSON.parse(mergePolicyText ?? '{"schema_version":1,"strictness":"low"}');
         if (mergePolicy.schema_version !== 1 || !["low", "standard", "strict"].includes(mergePolicy.strictness)) throw new Error("trusted merge policy must configure schema_version 1 and low, standard, or strict");
+        const policy = await loadPolicy(sourceRoot, source.head, undefined, undefined,
+          { targetHead: target.head, strictness: mergePolicy.strictness });
         const targetPolicyText = await committedFile(targetRoot, target.head, ".captain-sdlc/merge-policy.json");
         const targetPolicy = targetPolicyText ? JSON.parse(targetPolicyText) : {};
         const hostedPolicy = targetPolicy.hosted_squash;

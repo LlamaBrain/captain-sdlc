@@ -55,7 +55,7 @@ export type CompatibilityFeedbackInput = { choice: "confirm-major" | "reject-maj
 export type HitlCheck = { id: string; criterionId: string; setup: string; action: string; expected: string; evidence: string };
 export type HitlFeedbackInput = { decision: "accept" | "needs_changes"; humanFeedback: string; checkIds: string[]; evidenceReferences: string[]; reviewedRevision?: string };
 export type HitlFeedback = HitlFeedbackInput & { kind: "hitl_feedback"; recordedAt: string; recordedSource: SourceState };
-export type ProjectPolicy = { releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; retainedStorage?: RetainedStoragePolicy; redGate?: { expectedExitCodes: number[]; outputPattern: string }; dependencyPreparation?: DependencyPreparationPolicy; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[]; repositoryNative?: RepositoryNativePolicy };
+export type ProjectPolicy = { qualificationImpact?: 1; releaseIntentChecker?: ReleaseIntentChecker; hitlChecks?: HitlCheck[]; approvedPlans?: Array<{ path: string; sha256: string }>; profile: Profile; profiles?: Profile[]; visualRequired: boolean; commands: Record<string, string>; artifactPaths?: Record<string, string>; outputRetention?: OutputRetention; retainedStorage?: RetainedStoragePolicy; redGate?: { expectedExitCodes: number[]; outputPattern: string }; dependencyPreparation?: DependencyPreparationPolicy; commitPolicyPath?: string; commitPolicySha256?: string; commit?: CommitPolicy; sourceManifestExcludes?: string[]; sourceManifestRootFileExcludes?: string[]; repositoryNative?: RepositoryNativePolicy };
 export type PlanReference = { label: string; sha256: string };
 export type ExternalTaskReference = { provider: string; key: string };
 export type Intent = { issuedAt?: string; intentId: string; sessionId: string; turnId: string; projectRoot: string; prompt: string; taskId?: string; taskTitle?: string; milestone?: string; generatedBranch?: string; requestedProfile?: Profile; capability?: string; consumed?: boolean; resumeOf?: string; targetBranch?: string; targetOid?: string; hostedRef?: string; commonGitDir?: string; planReference?: PlanReference; externalTaskReference?: ExternalTaskReference };
@@ -85,6 +85,38 @@ export type LifecycleHooks = { metrics?: { gate(event: CheckpointGate & { run: R
 export function approvedPlanDigest(content: string): string { return digest(content.replaceAll("\r\n", "\n")); }
 export function proofScopes(run: Pick<Run, "profile" | "visualRequired"> & { policy?: ProjectPolicy }): string[] { return [...(run.profile === "low" ? ["build"] : ["build", "ticket", "feature-smoke", "affected-regression", ...(run.profile === "pre-release" ? ["super-smoke"] : [])]), ...(run.visualRequired ? ["visual"] : []), ...(run.policy?.commit?.mode === "branch_driven" ? ["release-intent"] : [])]; }
 export { executionHead, isPendingPlanReview } from "./run-validation.js";
+// Only the committed native selector supports impact arguments. Never reinterpret a frozen npm test.
+export const impactTicket = "npm --prefix plugins/captain-sdlc run test:impact";
+function developmentTicket(run: Run) {
+  const command = run.policy.commands.ticket;
+  if (run.policy.qualificationImpact !== 1) return command;
+  return command + " --prepare";
+}
+
+// Require the same failing cases to pass even when production changes widen the ticket.
+function impactEvidence(run: Run, scope: string, result: GateResult) {
+  if (run.policy.qualificationImpact !== 1 || scope !== "ticket") return {};
+  const red = run.phase === "tdd_red";
+  if (!red && result.exitCode !== 0) return {};
+  const prior = run.evidence.find(item => item.kind === "tdd_red");
+  if (!red && !prior && run.documentationScope) return {};
+  const lines = result.stdout.split(/\r?\n/).filter(line => line.startsWith("CAPTAIN_IMPACT="));
+  if (lines.length !== 1) throw new Error("Missing or ambiguous regression selection receipt.");
+  const receipt = JSON.parse(lines[0].slice("CAPTAIN_IMPACT=".length));
+  const hash = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  const valid = (values: unknown): values is string[] => Array.isArray(values) && values.every(hash) &&
+    new Set(values).size === values.length;
+  if (receipt?.base !== run.baseHead || !hash(receipt.selection) || !valid(receipt.failed) || !valid(receipt.passed)) {
+    throw new Error("Invalid regression selection receipt.");
+  }
+  const required = red ? receipt.failed : prior?.impactRegressions;
+  if (!valid(required) || !required.length || (!red && (receipt.failed.length ||
+      required.some(id => !receipt.passed.includes(id))))) {
+    throw new Error("Missing, changed or skipped Red regression. Restore the original case and rerun the ticket.");
+  }
+  return { impactSelection: receipt.selection, impactRegressions: required };
+}
+
 export function effectiveGateDisclosure(run: Run) {
   const bindings: Record<string, string> = { build: "build", "feature-smoke": "smoke", visual: "visual" };
   const planReview = run.evidence.filter(item => item.kind === "plan_review").at(-1);
@@ -107,14 +139,14 @@ export function effectiveGateDisclosure(run: Run) {
     phaseAcceptance: humanReviewStatus.needsChangesCheckIds.length ? `human requested changes for ${humanReviewStatus.needsChangesCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : humanReviewStatus.acceptedCheckIds.length ? `human accepted ${humanReviewStatus.acceptedCheckIds.length}/${declaredIds.length} declared checks; automated proof status remains separate` : pendingReview ? "awaiting declared human review" : "not inferred from proof status",
     ...(run.documentationScope ? { workKind: "documentation", documentationScope: run.documentationScope } : {}),
     taskTicket: run.taskTicket ?? null,
-    ticketCommand: run.taskTicket?.command ?? run.policy.commands.ticket ?? null,
+    ticketCommand: run.taskTicket?.command ?? developmentTicket(run) ?? null,
     gates: proofScopes(run).map(scope => ({ scope, command: run.policy.commands[scope] ?? null, artifactPath: run.policy.artifactPaths?.[bindings[scope]] ?? null }))
   };
 }
 
 /** Derive a task-owned scalar selector while preserving the captured policy command. */
 function taskTicketCommand(run: Run, scope: string, requestedFilter?: string): { command: string; binding?: TaskTicket } {
-  const configured = run.policy.commands[scope];
+  const configured = scope === "ticket" ? developmentTicket(run) : run.policy.commands[scope];
   if (requestedFilter !== undefined && scope !== "ticket") throw new Error("ticket filter is only supported for the ticket scope");
   if (scope !== "ticket" || (requestedFilter === undefined && !run.taskTicket)) return { command: configured };
   if (run.profile !== "low" || run.policy.profile !== "low") throw new Error("task ticket filters are supported only by the LOW profile");
@@ -763,6 +795,10 @@ export class LifecycleStore {
       }
     }
     const profile = (await this.load<Intent>("intents", operation.intentId)).requestedProfile ?? policy.profile; if (!(policy.profiles ?? [policy.profile]).includes(profile)) throw new Error(`requested ${profile} sequence is not allowed by trusted policy`); if (policy.commit?.require_task_trailer && (!operation.taskId || !/^[A-Za-z0-9._#-]+$/.test(operation.taskId))) throw new Error("trusted commit policy requires a safe task id");
+    // A requested release may be stricter than the default profile captured at Begin.
+    if (policy.qualificationImpact === 1 && profile === "pre-release" && policy.commands.ticket === impactTicket + " -- " + workspace.baseHead) {
+      policy = { ...policy, commands: { ...policy.commands, ticket: policy.commands.ticket + " --full" } };
+    }
     const run: Run = { schemaVersion: 1, revision: 0, runId: operation.runId, operationToken: operation.operationToken, intentId: operation.intentId, sessionId: operation.sessionId, turnId: operation.turnId, activationToken: operation.operationToken, ...(operation.taskId ? { taskId: operation.taskId } : {}), objective: operation.objective, projectRoot: workspace.projectRoot, worktreePath: workspace.worktreePath, baseHead: workspace.baseHead, branch: workspace.branch, ...(operation.targetBranch ? { targetBranch: operation.targetBranch } : {}), commonGitDir: workspace.commonGitDir, gitDir: workspace.gitDir, ...(lease.leaseId ? { leaseId: lease.leaseId, leaseToken: lease.leaseToken } : {}), profile, visualRequired: policy.visualRequired, startedAt: operation.startedAt, phase: "tdd_red", status: "running", policy, evidence: [] };
     await putAuthorizedOnceExact(this.dataRoot, "run-revisions", `${operation.intentId}-0`, run); const authoritative = await this.run(operation.intentId); await this.reconcileRunProjections(authoritative); return authoritative;
   }
@@ -1159,7 +1195,7 @@ export class LifecycleStore {
         }] });
         throw new Error("TDD red gate must be an expected failing test result, not an infrastructure failure");
       }
-      await this.update({ ...current, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(output) }] });
+      await this.update({ ...current, ...(selected.binding ? { taskTicket: selected.binding } : {}), phase: "implement", evidence: [...current.evidence, { kind: "tdd_red", ...impactEvidence(current, "ticket", result), commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode, outputSha256: digest(output) }] });
       const checked = await this.run(intentId);
       return storageIssue ? { ...checked, storage_compaction: storageIssue } : checked;
     });
@@ -1499,7 +1535,7 @@ export class LifecycleStore {
       () => this.runner(selected.command, run.worktreePath), authority));
     if (this.probe) this.assertWorktreeBinding(run, await this.probe(run.worktreePath, run.policy), this.expectedHead(run));
     await assertDocumentationScope(run);
-    const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
+    const checked = await this.update({ ...run, ...(selected.binding && (run.taskTicket || result.exitCode === 0) ? { taskTicket: selected.binding } : {}), evidence: [...run.evidence, { kind: "iteration", scope, ...impactEvidence(run, scope, result), commandSha256: digest(selected.command), ...(selected.binding ? { ticketFilter: selected.binding.filter, policyCommandSha256: selected.binding.policyCommandSha256 } : {}), exitCode: result.exitCode }] });
     const reported = await this.retainedStorageResult(checked, checked, "checkpoint");
     return storageIssue ? { ...reported, storage_compaction: { ...reported.storage_compaction, ...storageIssue } } : reported;
   }
@@ -1566,6 +1602,7 @@ export class LifecycleStore {
       if (JSON.stringify(await this.proofSourceRepairFence(run)) !== JSON.stringify(fence))
         throw new Error("checkpoint verification session ownership changed");
       const receipt: CheckpointVerification = { kind: "checkpoint_verification", checkpointKind, head: expectedHead,
+        ...impactEvidence(run, scope, result),
         tree: checkpointTree, scope, commandSha256, inputArtifacts, ...(producerGeneration ? { producerGeneration } : {}),
         ...(after.manifest ? { sourceManifest: after.manifest } : {}),
         ...(after.productManifest ? { productManifest: after.productManifest } : {}),
@@ -1793,6 +1830,7 @@ export class LifecycleStore {
     }
     await assertOwner();
     const receipt = { scope, commandSha256: digest(command), exitCode: result.exitCode,
+      ...impactEvidence(run, scope, result),
       proofReceiptVersion: 1, head: source.head, tree: source.tree, inputArtifacts,
       ...(source.manifest ? { sourceManifest: source.manifest } : {}),
       ...(source.productManifest ? { productManifest: source.productManifest } : {}),

@@ -1,6 +1,6 @@
 {
   "name": "@captain-sdlc/codex-plugin",
-  "version": "0.25.4",
+  "version": "0.25.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,11 +11,31 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "pretest": "node -e \"require('node:fs').mkdirSync('Temp/automation-scratch', { recursive: true })\"",
     "test": "npm run build && node scripts/package-test-runner.mjs",
+    "test:impact": "node scripts/package-test-runner.mjs --impact",
     "test:package": "npm run pretest && node scripts/package-test-runner.mjs",
     "smoke": "node scripts/mcp-smoke.mjs && node scripts/bookkeeping-mcp-smoke.mjs && node scripts/orphan-lease-mcp-smoke.mjs && node scripts/failed-begin-mcp-smoke.mjs && node scripts/storage-mcp-smoke.mjs && node scripts/lfs-mcp-smoke.mjs",
     "smoke:lfs": "node scripts/lfs-mcp-smoke.mjs",
     "smoke:merge": "node scripts/merge-mcp-smoke.mjs && node scripts/merge-lifecycle-mcp-smoke.mjs",
     "test:pending-work": "node --import tsx --test tests/pending-work.test.ts"
+  },
+  "impact": {
+    "dynamicTests": [
+      "tests/begin-diagnostics-capability.test.ts",
+      "tests/begin-diagnostics-sdk-fixture.test.ts",
+      "tests/begin-diagnostics-signed-fixture.test.ts",
+      "tests/bookkeeping-finalization.test.ts",
+      "tests/failed-begin-cancellation-capability.test.ts",
+      "tests/failed-begin-cancellation-race.test.ts",
+      "tests/failed-begin-cancellation-sdk-fixture.test.ts",
+      "tests/historical-merge.test.ts",
+      "tests/hosted-actions-collector.test.ts",
+      "tests/lifecycle.test.ts",
+      "tests/native-release-intent.test.ts",
+      "tests/ordinary-storage-compaction.test.ts",
+      "tests/release-activation.test.ts",
+      "tests/supervisor.test.ts",
+      "tests/windows-filesystem.test.ts"
+    ]
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.17.4",

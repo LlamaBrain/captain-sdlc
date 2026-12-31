@@ -1,5 +1,6 @@
 {
   "profile": "feature",
+  "qualificationImpact": 1,
   "profiles": [
     "feature",
     "pre-release"
@@ -10,10 +11,10 @@
   },
   "commands": {
     "build": "npm --prefix plugins/captain-sdlc run build",
-    "ticket": "npm --prefix plugins/captain-sdlc test",
+    "ticket": "npm --prefix plugins/captain-sdlc run test:impact",
     "feature-smoke": "npm --prefix plugins/captain-sdlc run smoke",
     "affected-regression": "npm --prefix plugins/captain-sdlc run typecheck",
-    "super-smoke": "npm --prefix plugins/captain-sdlc test && npm --prefix plugins/captain-sdlc run typecheck && npm --prefix plugins/captain-sdlc run smoke"
+    "super-smoke": "npm --prefix plugins/captain-sdlc run smoke:merge"
   },
   "artifactPaths": {
     "build": "plugins/captain-sdlc/dist",

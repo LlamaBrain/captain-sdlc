@@ -213,6 +213,9 @@ repository root. Keep durable evidence, policy and handoffs in their documented 
 1. Call `captain_begin_implementation` with the intent id, exact objective, repository root, and the repository task id when the trusted commit policy requires a task trailer. Profile and visual requirements come from trusted policy, not caller input.
 2. Switch all implementation work to the canonical worktree returned by Captain.
 3. Write the ticket test first, then call `captain_record_red`. The trusted ticket command must fail for the expected missing behavior.
+For a captured Captain package impact ticket, inspect the compared commits, selected files and exclusions
+before accepting the result. Keep the failed cases through Green and include any new consumers.
+Follow [Captain package selection](../../docs/quota-aware-verification.md#captain-package-selection).
 For a LOW run whose captured ticket selects an unrelated Unity fixture, pass the
 smallest task-relevant class or method as `ticket_filter` to `captain_record_red`.
 Captain binds only the trusted runner's literal filter argument; subsequent

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { approvedPlanDigest } from "./lifecycle.js";
+import { approvedPlanDigest, impactTicket } from "./lifecycle.js";
 import { isNamedIntentBranch } from "./intent-display.js";
 import type { CommitPolicy, GateRunner, ProjectPolicy, HitlCheck } from "./lifecycle.js";
 import { npmPackageRoot } from "./dependency-preparation.js";
@@ -220,13 +220,22 @@ export function readOnlyWorktreeStatus(worktree: string, includeIgnored = false,
   });
 }
 
-export async function loadPolicy(projectRoot: string, baseHead: string, planPaths?: string[], hitlChecks?: HitlCheck[]): Promise<ProjectPolicy> {
+export async function loadPolicy(projectRoot: string, baseHead: string, planPaths?: string[], hitlChecks?: HitlCheck[],
+  merge?: { targetHead: string; strictness: "low" | "standard" | "strict" }): Promise<ProjectPolicy> {
   const text = await boundedGitShow(projectRoot, `${baseHead}:.captain-sdlc/codex-policy.json`, "trusted Codex policy"), raw = parseObject(text, "trusted Codex policy"), profile = raw.profile;
   if (profile !== "low" && profile !== "feature" && profile !== "pre-release") throw new Error("trusted base policy has an invalid profile");
   if (typeof raw.visualRequired !== "boolean") throw new Error("trusted base policy must configure visualRequired");
   const commands = stringRecord(raw.commands, "trusted policy commands");
   for (const scope of ["build", "ticket", "feature-smoke", "affected-regression", ...(raw.visualRequired ? ["visual"] : [])]) if (!commands[scope]) throw new Error(`trusted base policy is missing ${scope}`);
+  if (raw.qualificationImpact !== undefined) {
+    if (raw.qualificationImpact !== 1 || commands.ticket !== impactTicket) throw new Error("Unsupported impact qualification policy.");
+    const compared = merge?.targetHead ?? baseHead;
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(compared)) throw new Error("Impact selection requires an exact base commit.");
+    const full = profile === "pre-release" || merge?.strictness === "strict";
+    commands.ticket += " -- " + compared + (full ? " --full" : "");
+  }
   const parsed: ProjectPolicy = { profile, visualRequired: raw.visualRequired, commands };
+  if (raw.qualificationImpact === 1) parsed.qualificationImpact = 1;
   const repositoryNative = readRepositoryNativePolicy(raw.repositoryNative);
   if (repositoryNative) parsed.repositoryNative = repositoryNative;
   if (raw.hitlChecks !== undefined || hitlChecks !== undefined) {
