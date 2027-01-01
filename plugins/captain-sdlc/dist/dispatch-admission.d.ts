@@ -61,6 +61,6 @@ export declare function admitIndependentWork(data: string, key: Selection, host:
     parts: Outcome[];
 }>;
 export declare function observeDispatchRequests(data: string, host: DispatchHost): Promise<{
-    close(): Promise<void>;
+    close: () => Promise<void>;
 }>;
 export {};

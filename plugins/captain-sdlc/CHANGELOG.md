@@ -4,6 +4,8 @@
 
 ### Added
 
+- Let a managed host verify delivery against the original worker history and wake a waiting receiver when another process releases capacity. The host still supplies the signed assignment and execution authority (v0.29.0).
+
 - Let a trusted host reserve a fresh tester for a signed request, verify its first restricted turn and reconcile interrupted delivery before running the test. The embedded receiver stops watching when its controller disconnects (v0.28.0).
 
 - Inspect signed dispatch status with `captain_dispatch_status`. Connected, preauthorized test recipients now distinguish offers, acceptance and verified ticket results across restarts (v0.27.0).

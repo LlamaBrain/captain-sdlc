@@ -16668,15 +16668,32 @@ async function observeDispatchRequests(data, host2) {
     if (!name2 || name2.endsWith(".json")) wake();
   });
   watcher.on("error", host2.onError);
-  const unsubscribe = host2.subscribe?.(wake);
-  wake();
-  await active2;
-  return { async close() {
-    closed = true;
-    watcher.close();
-    unsubscribe?.();
+  let unsubscribe;
+  const close = async () => {
+    if (!closed) {
+      closed = true;
+      watcher.close();
+      try {
+        unsubscribe?.();
+      } catch (error2) {
+        try {
+          host2.onError(error2);
+        } catch {
+          process.emitWarning("Dispatch observer cleanup reporting failed");
+        }
+      }
+    }
     await active2;
-  } };
+  };
+  try {
+    unsubscribe = host2.subscribe?.(wake);
+    wake();
+    await active2;
+    return { close };
+  } catch (error2) {
+    await close();
+    throw error2;
+  }
 }
 
 // src/dispatch-receiver.ts
@@ -47760,7 +47777,7 @@ async function startCaptainMcp(dispatchHost) {
   const merges = new MergeWorkflowStore(dataRoot, gateRunner);
   const branchLeases = new BranchLeaseRecoveryStore(dataRoot);
   const finalizations = new BookkeepingFinalizationStore(dataRoot);
-  const server = new McpServer({ name: "captain-sdlc", version: "0.28.3" });
+  const server = new McpServer({ name: "captain-sdlc", version: "0.29.0" });
   const runDisplay = async (run) => {
     const intent = await store.intentRecord(run.intentId).catch(() => void 0);
     return formatIntentDisplay({ ...run, taskTitle: intent?.taskTitle, milestone: intent?.milestone });

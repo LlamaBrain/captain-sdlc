@@ -254,8 +254,35 @@ export async function observeDispatchRequests(data, host) {
     const watcher = watch(dir, (_, name) => { if (!name || name.endsWith(".json"))
         wake(); });
     watcher.on("error", host.onError);
-    const unsubscribe = host.subscribe?.(wake);
-    wake();
-    await active;
-    return { async close() { closed = true; watcher.close(); unsubscribe?.(); await active; } };
+    let unsubscribe;
+    const close = async () => {
+        if (!closed) {
+            closed = true;
+            watcher.close();
+            try {
+                unsubscribe?.();
+            }
+            catch (error) {
+                // EOF has no RPC caller to handle cleanup failures. Drain any active
+                // scan even if the embedding host's error reporter also fails.
+                try {
+                    host.onError(error);
+                }
+                catch {
+                    process.emitWarning("Dispatch observer cleanup reporting failed");
+                }
+            }
+        }
+        await active;
+    };
+    try {
+        unsubscribe = host.subscribe?.(wake);
+        wake();
+        await active;
+        return { close };
+    }
+    catch (error) {
+        await close();
+        throw error;
+    }
 }
